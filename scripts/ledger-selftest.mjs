@@ -11,6 +11,36 @@ assert.equal(entry.validTax, 10);
 assert.equal(entry.typeLabel, "增值税专用发票");
 assert.equal(entry.selectionTime, "2026-05-18 11:40:39");
 assert.equal(entry.verified, true);
+assert.equal(entry.total, 113, "缺少价税合计时使用不含税金额与票面税额");
+
+const report = XLSX.utils.book_new();
+const sourceNumber = "26442000000000000008";
+const noBuyerName = "26442000000000000009";
+const buyerTaxId = "91440000TESTCODE01";
+XLSX.utils.book_append_sheet(report, XLSX.utils.aoa_to_sheet([
+  ["发票清单"],
+  ["纳税人识别号", buyerTaxId, "纳税人名称", "测试购买公司"],
+  ["数电发票号码", "开票日期*", "购买方识别号*", "金额*", "票面税额*", "有效抵扣税额*"],
+  [sourceNumber, "2025-04-01", buyerTaxId, -30, -3.9, 0],
+  [noBuyerName, "2025-04-02", "91440000TESTCODE02", 100, 0, 0],
+]), "发票");
+const importedReport = importInputInvoiceWorkbookBytes({}, XLSX.write(report, { type: "array", bookType: "xlsx" }));
+assert.equal(importedReport.ledger[sourceNumber].buyer, "测试购买公司");
+assert.equal(importedReport.ledger[sourceNumber].total, -33.9);
+assert.equal(importedReport.ledger[noBuyerName].buyer || "", "", "不同税号不可沿用表头抬头");
+assert.equal(importedReport.ledger[noBuyerName].total, 100);
+
+const amountOnly = importInputInvoiceRows({}, [
+  ["发票号码", "开票日期", "购方名称", "金额", "有效抵扣税额"],
+  [sourceNumber, "2025-04-01", buyerTaxId, 100, 13],
+]).ledger[sourceNumber];
+assert.equal(amountOnly.buyer || "", "", "税号不可作为公司名称");
+assert.equal(amountOnly.total || "", "", "不能用有效抵扣税额计算价税合计");
+const reviewedTotal = importInputInvoiceRows({ [sourceNumber]: { ...amountOnly, total: 114 } }, [
+  ["发票号码", "开票日期", "金额", "税额"],
+  [sourceNumber, "2025-04-01", 100, 13],
+]).ledger[sourceNumber];
+assert.equal(reviewedTotal.total, 114, "缺少价税合计的表不覆盖已有合计");
 assert.equal(deductionStatus({ selectionTime: "2026-05-18 11:40:39" }), "已抵税");
 assert.equal(deductionStatus({ officialSelection: "已勾选" }), "已抵税");
 assert.equal(deductionStatus({ officialSelection: "否", selectionTime: "2026-05-18" }), "已抵税");

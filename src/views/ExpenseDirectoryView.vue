@@ -49,6 +49,11 @@ const projectOptions = computed(() => optionsFor('project', directory.projects))
 const allocationOptions = computed(() => optionsFor('allocation', directory.allocations));
 const summaryOptions = computed(() => ({ groupBy: groupBy.value, projectFilter: projectFilter.value, allocationFilter: allocationFilter.value }));
 const summary = computed(() => expenseSummary(entries.value, bySeller.value, summaryOptions.value));
+function outsideArchive(key, value) {
+  if (key === 'buyer' && value !== '未归属公司') return !directory.buyers.includes(resolveArchiveName('buyers', value));
+  if (key === 'project' && !['未指定工地', '待分配'].includes(value)) return !directory.projects.includes(resolveArchiveName('projects', value));
+  return false;
+}
 const columns = computed(() => [
   ['buyer', '购买方'], ...(groupBy.value !== 'allocation' ? [['project', '工地']] : []),
   ...(groupBy.value !== 'project' ? [['allocation', '费用归属']] : []), ...(bySeller.value ? [['seller', '厂家']] : []),
@@ -129,7 +134,12 @@ const stats = computed(() => {
                 <thead><tr><th v-for="[key, label] in columns" :key="key" scope="col">{{ label }}</th><th scope="col" class="text-right">笔数</th><th scope="col" class="text-right">采购 / 费用金额</th><th scope="col" class="text-right">已报销金额</th><th scope="col">明细</th></tr></thead>
                 <tbody>
                   <tr v-for="record in summary" :key="groupKey(record)" class="cursor-pointer hover:bg-brand-soft" @click="detailGroup = record">
-                    <td v-for="[key] in columns" :key="key"><MiddleEllipsis :text="record[key]" class="max-w-56" /></td>
+                    <td v-for="[key] in columns" :key="key">
+                      <span class="inline-flex items-center gap-1.5">
+                        <MiddleEllipsis :text="record[key]" class="max-w-56" />
+                        <UiTag v-if="outsideArchive(key, record[key])" tone="amber">档案外</UiTag>
+                      </span>
+                    </td>
                     <td class="ui-money text-right">{{ record.count }}</td><td class="ui-money text-right">¥ {{ formatMoney(record.total) }}</td><td class="ui-money text-right">¥ {{ formatMoney(record.reimbursed) }}</td>
                     <td><button type="button" class="ui-btn-ghost h-7 px-1 text-brand" @click.stop="detailGroup = record">查看明细</button></td>
                   </tr>

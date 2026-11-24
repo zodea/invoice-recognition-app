@@ -4,6 +4,17 @@
 import { A4, planSlots, perPageCount } from "./print-layout.js";
 import { isPdf } from './file-utils.js';
 
+function visiblePageBox(page) {
+  const media = page.getMediaBox();
+  const crop = page.getCropBox();
+  const left = Math.max(media.x, crop.x);
+  const bottom = Math.max(media.y, crop.y);
+  const right = Math.min(media.x + media.width, crop.x + crop.width);
+  const top = Math.min(media.y + media.height, crop.y + crop.height);
+  return right > left && top > bottom ? { left, bottom, right, top }
+    : { left: media.x, bottom: media.y, right: media.x + media.width, top: media.y + media.height };
+}
+
 // 把一个尺寸 (w,h) 的页/图，按顺时针 rot 度旋转后等比放进槽位 s，居中。
 // pdf-lib 的 rotate 为逆时针正，故用 degrees(-rot)；x/y 为旋转后让可见框左下角落在居中位置。
 function placeRotated(d, s, rot) {
@@ -41,8 +52,9 @@ export async function buildPrintLayout(invoices, { perPage = 2, margin = 18, gap
       const bytes = new Uint8Array(await inv.blob.arrayBuffer());
       if (isPdf(inv)) {
         const src = await PDFDocument.load(bytes);
-        const eps = await out.embedPdf(src, src.getPageIndices());
-        for (const ep of eps) drawables.push({ w: ep.width, h: ep.height, type: "page", ep, rot });
+        const sourcePages = src.getPages();
+        const embeddedPages = await out.embedPages(sourcePages, sourcePages.map(visiblePageBox));
+        for (const ep of embeddedPages) drawables.push({ w: ep.width, h: ep.height, type: "page", ep, rot });
       } else {
         const t = inv.blob.type || "";
         const img = /png/i.test(t) ? await out.embedPng(bytes) : await out.embedJpg(bytes);

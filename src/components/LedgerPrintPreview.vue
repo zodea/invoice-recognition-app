@@ -1,8 +1,10 @@
 <script setup>
-import { onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
 import { getLedgerAttachment } from '../lib/ledger-attachments.js';
 import { buildPrintLayout, openForPrint } from '../lib/invoice-layout.js';
 import { downloadBytes } from '../lib/file-utils.js';
+import { saveBytesToChosenDir } from '../lib/invoice-export-package.js';
+import { isTauri } from '../lib/platform.js';
 import { invoiceStore } from '../invoiceStore.js';
 
 const props = defineProps({ entries: { type: Array, required: true } });
@@ -11,9 +13,51 @@ const perPage = ref(invoiceStore.perPage);
 const files = shallowRef(null), missing = ref([]), skipped = ref([]);
 const output = shallowRef(null), pages = ref(0), page = ref(1);
 const image = ref(''), notice = ref(''), loading = ref(true);
+const sheet = ref(null), targetWidth = ref(0);
+const exporting = ref(false), exportNotice = ref('');
+const previewFile = computed(() => output.value && new Blob([output.value], { type: 'application/pdf' }));
 let alive = true;
-onUnmounted(() => { alive = false; });
+let resizeObserver;
+
+function measureSheet() {
+  const width = sheet.value?.clientWidth || 0;
+  targetWidth.value = Math.ceil(width * (window.devicePixelRatio || 1) / 128) * 128;
+}
+
+async function exportMergedPdf() {
+  const bytes = output.value;
+  if (!bytes || exporting.value) return;
+  const name = '历史进项台账-合并排版.pdf';
+  exporting.value = true;
+  exportNotice.value = '';
+  try {
+    if (isTauri()) {
+      const { saved } = await saveBytesToChosenDir(bytes, name);
+      if (saved) exportNotice.value = `已保存 ${saved}`;
+    } else {
+      downloadBytes(bytes, name);
+    }
+  } catch (error) {
+    exportNotice.value = `导出失败：${error?.message || error}`;
+  } finally {
+    exporting.value = false;
+  }
+}
+
+watch(sheet, element => {
+  resizeObserver?.disconnect();
+  if (!element) return;
+  resizeObserver = new ResizeObserver(measureSheet);
+  resizeObserver.observe(element);
+  measureSheet();
+});
+onUnmounted(() => {
+  alive = false;
+  resizeObserver?.disconnect();
+  window.removeEventListener('resize', measureSheet);
+});
 onMounted(async () => {
+  window.addEventListener('resize', measureSheet);
   const originals = [], unavailable = [];
   for (const entry of props.entries) {
     if (!alive) return;
@@ -28,7 +72,7 @@ onMounted(async () => {
 watch([files, perPage], async ([originals, count], _, onCleanup) => {
   let active = true;
   onCleanup(() => { active = false; });
-  output.value = null; pages.value = 0; page.value = 1; skipped.value = []; notice.value = '';
+  output.value = null; pages.value = 0; page.value = 1; skipped.value = []; notice.value = ''; exportNotice.value = '';
   if (!originals) return;
   loading.value = true;
   try {
@@ -41,19 +85,21 @@ watch([files, perPage], async ([originals, count], _, onCleanup) => {
   } catch (error) { if (active) notice.value = '排版失败：' + error.message; }
   finally { if (active) loading.value = false; }
 });
-watch([output, page], async ([bytes, number], _, onCleanup) => {
-  let active = true, url = '';
-  onCleanup(() => { active = false; if (url) URL.revokeObjectURL(url); });
-  image.value = ''; notice.value = '';
-  if (!bytes) return;
+watch([previewFile, page, targetWidth], async ([file, number, width], _, onCleanup) => {
+  const controller = new AbortController();
+  let url = '';
+  onCleanup(() => { controller.abort(); if (url) URL.revokeObjectURL(url); });
+  image.value = '';
+  if (!file || !width) return;
+  notice.value = '';
   try {
     const { renderPdfPages } = await import('../lib/pdftext.js');
-    const [result] = await renderPdfPages(new Blob([bytes], {type:'application/pdf'}), { firstPage: number, maxPages: 1, scale: 1.3 });
-    if (!active) { if (result) URL.revokeObjectURL(result); return; }
+    const [result] = await renderPdfPages(file, { firstPage: number, maxPages: 1, scale: 1, targetWidth: width, signal: controller.signal });
+    if (controller.signal.aborted) { if (result) URL.revokeObjectURL(result); return; }
     url = result;
     if (url) image.value = url;
     else notice.value = '本页无法显示，请核对原件。';
-  } catch (error) { if (active) notice.value = '预览失败：' + error.message; }
+  } catch (error) { if (!controller.signal.aborted) notice.value = '预览失败：' + error.message; }
 });
 </script>
 <template>
@@ -68,15 +114,20 @@ watch([output, page], async ([bytes, number], _, onCleanup) => {
         <button class="btn" :disabled="page <= 1" @click="page--">上一页</button>
         <span aria-live="polite">{{ pages ? page + ' / ' + pages + ' 页' : '—' }}</span>
         <button class="btn" :disabled="page >= pages" @click="page++">下一页</button>
-        <button class="ui-btn" :disabled="!output" @click="downloadBytes(output, '历史进项台账-合并排版.pdf')">导出合并 PDF</button>
+        <button class="ui-btn" :disabled="!output || exporting" @click="exportMergedPdf">{{ exporting ? '正在导出…' : '导出合并 PDF' }}</button>
         <button class="ui-btn-primary" :disabled="!output || !image" @click="openForPrint(output)">打印 {{ files ? files.length - skipped.length : 0 }} 张发票</button>
+        <span v-if="exportNotice" role="status">{{ exportNotice }}</span>
       </div>
       <UiDisclosure v-if="missing.length || skipped.length" class="ledger-print-warning"><template #label>有 {{ missing.length + skipped.length }} 张未排入打印，查看原因</template>
         <p v-if="missing.length">缺少可读取的发票原件（可在详情中补传）：{{ missing.join('、') }}</p>
         <p v-if="skipped.length">无法排版的文件：{{ skipped.join('、') }}</p>
       </UiDisclosure>
-      <div class="ledger-print-paper" aria-live="polite"><img v-if="image" :src="image" :alt="'打印排版第 '+page+' 页'" />
-        <p v-else>{{ notice || (loading || output ? '正在生成打印预览…' : '所选发票均无可打印的原件。') }}</p></div>
+      <div class="ledger-print-paper" aria-live="polite">
+        <div ref="sheet" class="ledger-print-sheet">
+          <img v-if="image" :src="image" :alt="'打印排版第 '+page+' 页'" />
+          <p v-else>{{ notice || (loading || output ? '正在生成打印预览…' : '所选发票均无可打印的原件。') }}</p>
+        </div>
+      </div>
     </DialogContent>
   </DialogPortal></DialogRoot>
 </template>
@@ -86,5 +137,6 @@ watch([output, page], async ([bytes, number], _, onCleanup) => {
 .ledger-print-tools label{display:flex;align-items:center;gap:.4rem}
 .ledger-print-warning{padding:.5rem 1rem;color:#81520f;background:#fff8e8;overflow:auto;max-height:22vh;overflow-wrap:anywhere}
 .ledger-print-paper{flex:1;min-height:0;overflow:auto;background:#e9edf2;padding:1rem;text-align:center}
-.ledger-print-paper img{display:block;margin:0 auto;width:auto;max-width:100%;height:auto;box-shadow:0 1px 8px #19283b33}
+.ledger-print-sheet{width:min(100%,794px);margin-inline:auto}
+.ledger-print-sheet img{display:block;width:100%;height:auto;box-shadow:0 1px 8px #19283b33}
 </style>

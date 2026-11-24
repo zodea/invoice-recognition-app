@@ -30,7 +30,8 @@ const COLUMN_ALIASES = {
   typeLabel: ["票种标签"],
   date: ["开票日期", "发票日期"],
   seller: ["销方名称", "销售方名称", "销售方纳税人名称", "销售方"],
-  buyer: ["购方名称", "购买方名称", "购买方"],
+  buyer: ["购方名称", "购买方名称", "购买方", "购方纳税人名称", "购买方纳税人名称"],
+  buyerTaxId: ["购方识别号", "购买方识别号", "购方纳税人识别号", "购买方纳税人识别号", "购方税号", "购买方税号"],
   inputType: ["进项类型"],
   service: ["货物、应税劳务及服务", "货物或应税劳务名称", "货物应税劳务及服务", "项目名称", "商品和服务名称"],
   specification: ["规格型号"],
@@ -67,18 +68,31 @@ function findHeader(rows) {
   return { rowIndex: -1, map: {} };
 }
 
-function buyerFromTitle(rows, headerIndex) {
+function taxId(value) {
+  const id = normHeader(value).normalize("NFKC").toUpperCase();
+  return /^(?=.*\d)[0-9A-Z]{15,20}$/.test(id) ? id : "";
+}
+
+function buyerName(value) {
+  return taxId(value) ? "" : cellText(value);
+}
+
+function taxpayerFromTitle(rows, headerIndex) {
   for (let i = 0; i < Math.max(0, headerIndex); i++) {
-    for (const c of rows[i] || []) {
+    const row = rows[i] || [];
+    const label = row.findIndex((c) => normHeader(c) === "纳税人名称");
+    const name = label < 0 ? "" : buyerName(row[label + 1]);
+    if (name) {
+      const idLabel = row.findIndex((c) => normHeader(c) === "纳税人识别号");
+      return { name, id: idLabel < 0 ? "" : taxId(row[idLabel + 1]) };
+    }
+    for (const c of row) {
       const s = cellText(c);
       const m = s.match(/^(.+?)进项发票清单$/);
-      if (m) return m[1].trim();
+      if (m && buyerName(m[1])) return { name: buyerName(m[1]), id: "" };
     }
-    const row = rows[i] || [];
-    const label = row.findIndex((c) => cellText(c) === "纳税人名称");
-    if (label >= 0 && cellText(row[label + 1])) return cellText(row[label + 1]);
   }
-  return "";
+  return { name: "", id: "" };
 }
 
 function pick(row, map, key) {
@@ -98,21 +112,24 @@ function invoiceNumber(row, map) {
 export function parseInputInvoiceRows(rows, { sourceName = "进项发票导入", importedAt = today() } = {}) {
   const { rowIndex, map } = findHeader(rows);
   if (rowIndex < 0 || map.number == null) return [];
-  const defaultBuyer = buyerFromTitle(rows, rowIndex);
+  const taxpayer = taxpayerFromTitle(rows, rowIndex);
   const entries = [];
   for (const row of rows.slice(rowIndex + 1)) {
     const number = invoiceNumber(row, map);
     if (!number) continue;
+    const buyerCell = pick(row, map, "buyer");
+    const buyerTaxId = taxId(pick(row, map, "buyerTaxId")) || taxId(buyerCell);
+    const inferredBuyer = !buyerTaxId || buyerTaxId === taxpayer.id ? taxpayer.name : "";
     entries.push({
       key: number,
       number,
       code: cellText(pick(row, map, "code")),
       date: dateText(pick(row, map, "date")),
       seller: cellText(pick(row, map, "seller")),
-      buyer: cellText(pick(row, map, "buyer")) || defaultBuyer,
-      amount: money(pick(row, map, "amount")),
-      tax: money(pick(row, map, "tax")),
-      total: money(pick(row, map, "total")),
+      buyer: buyerName(buyerCell) || inferredBuyer,
+      amount: money(cellText(pick(row, map, "amount"))),
+      tax: money(cellText(pick(row, map, "tax"))),
+      total: money(cellText(pick(row, map, "total"))),
       rate: cellText(pick(row, map, "rate")),
       type: cellText(pick(row, map, "invoiceType")),
       typeLabel: cellText(pick(row, map, "typeLabel")),
@@ -161,6 +178,10 @@ function mergeInputEntries(ledger, imported) {
       verifiedAt: prev?.verifiedAt || item.verifiedAt,
       printedAt: prev?.printedAt || item.printedAt,
     };
+    // 勾选表可没有含税金额。仅用同一来源的票面金额和税额补空值。
+    if (!prev?.reviewedAt && (entry.total === "" || entry.total == null) && item.amount !== "" && item.tax !== "") {
+      entry.total = round2(item.amount + item.tax);
+    }
     next[item.key] = entry;
     if (prev) updated++; else added++;
   }
