@@ -9,20 +9,18 @@ import { intakeFile, isSystemFile, paymentEvidenceFolder, pickDesktopIntakeFolde
 import { isTauri } from '../lib/platform.ts';
 
 const emit = defineEmits<{'payment-batch':[files:File[]];'invoice-workbooks':[books:InvoiceSourceWorkbook[]]}>();
-const input = ref<HTMLInputElement|null>(null);
-const folderInput = ref<HTMLInputElement|null>(null);
 const progress = ref<{label:string;done?:number;total?:number}|null>(null);
 function report(label:string, done:number|undefined=undefined, total:number|undefined=undefined) { progress.value = { label, done, total }; }
 
-async function chooseFolder() {
-  if (!isTauri()) return folderInput.value?.click();
-  await intake(async () => {
+async function readDesktopFolder() {
+  try {
+    report('读取文件夹');
     const selection = await pickDesktopIntakeFolder((done, total) => report('读取文件夹', done, total));
-    if (!selection) return [];
+    if (!selection) return null;
     if (selection.skipped) toastWarn(`已跳过 ${selection.skipped} 个无法读取、超出大小限制或指向其他目录的项目。`);
     if (!selection.files.length) toastWarn('所选目录没有可导入的文件。');
     return selection.files;
-  });
+  } finally { progress.value = null; }
 }
 
 async function intake(source:File[]|(()=>Promise<File[]>)) {
@@ -78,21 +76,17 @@ async function importFiles(files:File[]) {
 }
 
 defineExpose({ intake, progress });
-function onPick(e:Event) {
-  if (!(e.target instanceof HTMLInputElement)) return;
-  const files = Array.from(e.target.files || []);
-  e.target.value = "";
-  intake(files);
-}
 </script>
 
 <template>
-  <div class="invoice-upload-actions">
-    <input ref="input" type="file" multiple accept=".pdf,image/*,.xlsx,.xls" hidden @change="onPick" />
-    <input ref="folderInput" type="file" v-bind="{webkitdirectory:true}" multiple hidden @change="onPick" />
-    <button type="button" class="ui-btn-primary" :disabled="invoiceStore.busy || !!progress" @click="input?.click()">＋ 导入文件</button>
-    <button type="button" class="ui-btn" :disabled="invoiceStore.busy || !!progress" @click="chooseFolder">导入文件夹</button>
-  </div>
+  <UiFileDropzone folders multiple accept=".pdf,image/*,.xlsx,.xls" class="invoice-upload-actions"
+    :disabled="invoiceStore.busy || !!progress" :pick-folder="isTauri() ? readDesktopFolder : undefined"
+    @files="intake" @invalid="toastWarn($event)">
+    <template #default="{pickFiles,pickDirectory,reading}">
+      <button type="button" class="ui-btn-primary" :disabled="invoiceStore.busy || !!progress || reading" @click="pickFiles">＋ 导入文件</button>
+      <button type="button" class="ui-btn" :disabled="invoiceStore.busy || !!progress || reading" @click="pickDirectory">导入文件夹</button>
+    </template>
+  </UiFileDropzone>
 </template>
 <style scoped>
 .invoice-upload-actions { flex: none; flex-wrap: nowrap; }

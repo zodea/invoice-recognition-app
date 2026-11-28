@@ -33,14 +33,11 @@ async function transfer() {
     <button v-if="decision.state==='receipt' && invoice.blob" class="btn" @click="emit('match-payment',[invoice.blob])">核对付款清单</button>
     <button v-if="decision.state==='payment-saved'" class="btn" @click="emit('open-payment',invoice.paymentId)">查看付款记录</button>
     <InvoiceSupplementLink v-if="supplementType(invoice.fields)" :invoice="invoice" :fields="invoice.fields" :file="invoice.blob" />
-    <PopoverRoot v-if="!finished">
-      <PopoverTrigger as-child><button type="button" class="intake-more" aria-label="更多票据处理操作">更多 ▾</button></PopoverTrigger>
-      <PopoverPortal><PopoverContent class="intake-menu" side="bottom" align="end" :side-offset="7">
+    <UiPopover v-if="!finished" position="bottom span-left" label="更多票据处理操作" class="intake-menu"><template #trigger>更多 ▾</template>
         <button v-if="['ready','review'].includes(decision.state)" class="btn" @click="emit('classify',invoice.id,'行程及费用明细')">作为发票附件保存</button>
         <button v-if="['review','ready'].includes(decision.state)" class="btn" :disabled="invoiceStore.savingIntake" @click="markOther">标记为其他票据</button>
         <template v-if="decision.state==='receipt'"><button class="btn" @click="emit('classify',invoice.id,'付款凭证附件')">作为附件关联主发票</button><button class="btn" @click="emit('classify',invoice.id,'重核发票')">这是发票，重新核对</button></template>
-      </PopoverContent></PopoverPortal>
-    </PopoverRoot>
+      </UiPopover>
   </div>
 </template>
 <style>
@@ -53,6 +50,6 @@ async function transfer() {
 .intake-more:hover{background:#f1f5f9}
 .intake-tag:focus-visible,.intake-more:focus-visible{outline:2px solid #1769c2;outline-offset:2px}
 .intake-tooltip{z-index:2100;max-width:min(300px,calc(100vw - 24px));padding:8px 11px;border:1px solid #e6d5b2;border-radius:6px;background:#fffbef;color:#755422;box-shadow:0 4px 16px #23334d18;font-size:12px;line-height:1.6;overflow-wrap:anywhere}
-.intake-menu{z-index:2050;display:flex;flex-direction:column;gap:7px;width:max-content;max-width:min(360px,calc(100vw - 24px));max-height:var(--reka-popover-content-available-height);overflow:auto;padding:10px;border:1px solid #dce4ee;border-radius:7px;background:white;box-shadow:0 6px 22px #23334d20}
+.intake-menu{z-index:2050;display:flex;flex-direction:column;gap:7px;width:max-content;max-width:min(360px,calc(100vw - 24px));max-height:76dvh;overflow:auto;padding:10px;border:1px solid #dce4ee;border-radius:7px;background:white;box-shadow:0 6px 22px #23334d20}
 .intake-menu button{font-size:12px;padding:6px 10px;min-height:30px}
 </style>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { UiModal } from './ui/modal'
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
 import { getLedgerAttachment } from '../lib/ledger-attachments.ts';
 import { buildPrintLayout, openForPrint } from '../lib/invoice-layout.ts';
@@ -107,12 +108,12 @@ watch([previewFile, page, targetWidth], async ([file, number, width], _, onClean
 });
 </script>
 <template>
-  <DialogRoot :open="true" @update:open="value => { if (!value) emit('close') }"><DialogPortal>
-    <DialogOverlay class="print-layout-overlay" />
-    <DialogContent class="print-layout-modal ledger-print">
-      <header class="print-layout-header"><div><DialogTitle class="print-layout-title">所选发票打印预览</DialogTitle>
-        <DialogDescription>已选 {{ entries.length }} 张<span v-if="files">，可打印 {{ files.length - skipped.length }} 张</span></DialogDescription>
-      </div><DialogClose class="btn">关闭</DialogClose></header>
+  <UiModal.Root :model-value="true" @update:model-value="value => { if (!value) emit('close') }">
+    
+    <UiModal.Content class="print-layout-modal ledger-print">
+      <header class="print-layout-header"><div><UiModal.Title class="print-layout-title">所选发票打印预览</UiModal.Title>
+        <UiModal.Description>已选 {{ entries.length }} 张<span v-if="files">，可打印 {{ files.length - skipped.length }} 张</span></UiModal.Description>
+      </div><UiModal.Close class="btn">关闭</UiModal.Close></header>
       <div class="ledger-print-tools">
         <label>排版 <select v-model.number="perPage"><option v-for="n in [1,2,4]" :key="n" :value="n">每页 {{ n }} 张</option></select></label>
         <button class="btn" :disabled="page <= 1" @click="page--">上一页</button>
@@ -132,8 +133,8 @@ watch([previewFile, page, targetWidth], async ([file, number, width], _, onClean
           <p v-else>{{ notice || (loading || output ? '正在生成打印预览…' : '所选发票均无可打印的原件。') }}</p>
         </div>
       </div>
-    </DialogContent>
-  </DialogPortal></DialogRoot>
+    </UiModal.Content>
+  </UiModal.Root>
 </template>
 <style scoped>
 .ledger-print{display:flex;flex-direction:column;overflow:hidden}

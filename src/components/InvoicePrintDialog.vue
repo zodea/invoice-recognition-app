@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { UiModal } from './ui/modal'
 import { errorText } from '../lib/invoice-ui-types.ts'
 import type { InvoiceSourceWorkbook, FileMatches } from '../lib/invoice-ui-types.ts'
 import { appStorage } from '../lib/app-storage.ts';
@@ -209,13 +210,13 @@ defineExpose({ exportExcel: () => runAction(exportExcel) });
 </script>
 
 <template>
-  <DialogRoot :open="open" @update:open="closeDialog">
-    <DialogPortal>
-      <DialogOverlay class="ui-overlay print-layout-overlay" />
-      <DialogContent class="print-layout-modal print-workbench" @interact-outside.prevent>
+  <UiModal.Root :model-value="open" @update:model-value="closeDialog">
+    
+      
+      <UiModal.Content :lock-dismiss="busy || runningAction" class="print-layout-modal print-workbench" :close-on-click-outside="false">
         <header class="print-layout-header">
-          <div><DialogTitle class="print-layout-title">打印排版与批量导出</DialogTitle><DialogDescription class="print-layout-description">已勾选 {{ summary.count }} 张，价税合计 ¥{{ summary.total.toFixed(2) }}</DialogDescription></div>
-          <DialogClose as-child><button type="button" class="ui-btn" :disabled="busy || runningAction">关闭</button></DialogClose>
+          <div><UiModal.Title class="print-layout-title">打印排版与批量导出</UiModal.Title><UiModal.Description class="print-layout-description">已勾选 {{ summary.count }} 张，价税合计 ¥{{ summary.total.toFixed(2) }}</UiModal.Description></div>
+          <button type="button" class="ui-btn" :disabled="busy || runningAction" @click="closeDialog(false)">关闭</button>
         </header>
         <section v-if="blocked.length" class="print-blocked mx-3 mt-3 rounded-md border border-warn-line bg-warn-soft px-3 py-2 text-warn" aria-label="待核对票据">
           <strong>{{ blocked.length }} 张待修正，暂不能打印或导出</strong>
@@ -254,9 +255,9 @@ defineExpose({ exportExcel: () => runAction(exportExcel) });
             <p v-if="busy && msg" role="status">{{ msg }}</p>
           </section>
         </div>
-      </DialogContent>
-    </DialogPortal>
-  </DialogRoot>
+      </UiModal.Content>
+    
+  </UiModal.Root>
   <ReimbursementPanel v-if="templateOpen" kind="invoice" :records="included" @close="templateOpen = false; open = true" />
   <ConfirmAction :request="confirmation" @answer="answerConfirmation" />
 </template>

@@ -1,8 +1,10 @@
 <script setup lang="ts">
+import { UiModal } from './ui/modal'
 import { errorText } from '../lib/invoice-ui-types.ts'
 import { useConfirmation } from '../composables/useConfirmation.ts';
 const { confirmation, requestConfirmation, answerConfirmation } = useConfirmation();
 import { computed, ref } from "vue";
+const manageOpen = ref(false);
 const expenseImportOpen = ref(false);
 import { invoiceStore, invoiceActions } from "../invoiceStore.ts";
 import { currentInputReportName, historyReportName, ledgerStats } from "../lib/invoice-ledger-state.ts";
@@ -92,27 +94,22 @@ async function clearLedger() {
       <button class="ui-btn" @click="expenseImportOpen = true">导入报销记录</button>
       <ExpenseAssignmentImport compact />
       <button class="ui-btn" :disabled="!stats.total" @click="reconciliationOpen = true">历史报销核对</button>
-      <DropdownMenuRoot :modal="false">
-        <DropdownMenuTrigger class="ui-btn" :disabled="busy">导出与管理</DropdownMenuTrigger>
-        <DropdownMenuPortal>
-          <DropdownMenuContent class="ui-popover z-45 grid min-w-42 gap-1 p-1" align="end" :side-offset="6">
-            <DropdownMenuItem class="ui-btn-ghost justify-start" :disabled="!stats.total" @select="exportHistory">导出历史台账</DropdownMenuItem>
-            <DropdownMenuItem class="ui-btn-ghost justify-start" :disabled="!invoiceStore.invoices.length" @select="exportCurrentInputStatus">导出当前进项状态</DropdownMenuItem>
-            <DropdownMenuItem class="ui-btn-ghost justify-start text-danger" :disabled="!stats.total" @select="clearLedger">清空历史台账</DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenuPortal>
-      </DropdownMenuRoot>
+      <UiPopover v-model:open="manageOpen" label="导出与管理" position="bottom span-left" :disabled="busy" class="grid min-w-42 gap-1 p-1">
+            <button type="button" class="ui-btn-ghost justify-start" :disabled="!stats.total" @click="manageOpen=false; exportHistory()">导出历史台账</button>
+            <button type="button" class="ui-btn-ghost justify-start" :disabled="!invoiceStore.invoices.length" @click="manageOpen=false; exportCurrentInputStatus()">导出当前进项状态</button>
+            <button type="button" class="ui-btn-ghost justify-start text-danger" :disabled="!stats.total" @click="manageOpen=false; clearLedger()">清空历史台账</button>
+          </UiPopover>
     </div>
     <span v-if="dragging || busy" class="min-w-0 truncate text-xs text-brand-deep" role="status" :title="msg">{{ dragging ? '松开即可导入进项 Excel' : msg }}</span>
   </section>
   <InvoiceReconciliation v-model:open="reconciliationOpen" />
-  <DialogRoot v-model:open="expenseImportOpen">
-    <DialogPortal><DialogOverlay class="ui-overlay z-60" />
-      <DialogContent class="ui-dialog z-61 w-[min(1000px,94vw)] max-h-[84vh] p-4">
-        <header class="flex items-center justify-between gap-2"><DialogTitle class="text-base font-semibold">导入报销记录</DialogTitle><button class="ui-btn" @click="expenseImportOpen = false">关闭</button></header>
-        <DialogDescription class="text-xs text-ink-secondary">选择报销表，核对匹配结果后确认导入。</DialogDescription>
+  <UiModal.Root v-model="expenseImportOpen">
+    
+      <UiModal.Content class="ui-dialog z-61 w-[min(1000px,94vw)] max-h-[84vh] p-4">
+        <header class="flex items-center justify-between gap-2"><UiModal.Title class="text-base font-semibold">导入报销记录</UiModal.Title><button class="ui-btn" @click="expenseImportOpen = false">关闭</button></header>
+        <UiModal.Description class="text-xs text-ink-secondary">选择报销表，核对匹配结果后确认导入。</UiModal.Description>
         <ExpenseImportReview standalone />
-      </DialogContent>
-    </DialogPortal>
-  </DialogRoot>
+      </UiModal.Content>
+    
+  </UiModal.Root>
 </template>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { UiModal } from './ui/modal'
 import type { ProjectShare } from '../lib/invoice-domain.ts'
 import { errorText } from '../lib/invoice-ui-types.ts'
 import type { InvoiceFact } from '../lib/invoice-domain.ts'
@@ -53,11 +54,11 @@ function save() {
 </script>
 
 <template>
-  <DialogRoot :open="true" @update:open="value => { if (!value) emit('close'); }">
-    <DialogPortal>
-      <DialogOverlay class="allocation-overlay" />
-      <DialogContent class="allocation-dialog" @pointer-down-outside.prevent>
-        <header class="allocation-header"><DialogTitle class="allocation-title">工地分配</DialogTitle><button class="btn" @click="emit('close')">关闭</button></header>
+  <UiModal.Root :model-value="true" @update:model-value="value => { if (!value) emit('close'); }">
+    
+      
+      <UiModal.Content class="allocation-dialog" :close-on-click-outside="false">
+        <header class="allocation-header"><UiModal.Title class="allocation-title">工地分配</UiModal.Title><button class="btn" @click="emit('close')">关闭</button></header>
         <div class="allocation-body">
           <div class="invoice-context"><span>发票号码 <b>{{ entry.number || '—' }}</b></span><span>价税合计 <b>¥{{ money(entry.total) }}</b></span><span :title="entry.seller">销售方 <b>{{ entry.seller || '—' }}</b></span><span :title="entry.buyer">购买方 <b>{{ entry.buyer || '—' }}</b></span></div>
           <div class="allocation-mode"><span>费用归属</span><label><input v-model="mode" type="radio" value="single" name="project-allocation-mode" />单一工地</label><label><input v-model="mode" type="radio" value="multi" name="project-allocation-mode" />多工地分配</label><small>按含税金额分配</small></div>
@@ -70,13 +71,13 @@ function save() {
             <div class="allocation-totals"><button class="btn" @click="rows.push(makeRow())">＋ 添加工地</button><span>已分配 <b>{{ money(state.allocated / 100) }}</b></span><span>剩余 <b :class="state.complete ? 'allocation-ok' : 'allocation-pending'">{{ money(state.remaining === null ? null : state.remaining / 100) }}</b></span></div>
             <p v-if="state.errors.length" class="allocation-errors" role="alert">{{ state.errors.join('；') }}</p>
           </template>
-          <DialogDescription class="allocation-description">发票保留一张，各工地按分配金额统计。未分完可先保存，剩余金额列为待分配。</DialogDescription>
+          <UiModal.Description class="allocation-description">发票保留一张，各工地按分配金额统计。未分完可先保存，剩余金额列为待分配。</UiModal.Description>
           <p v-if="message" class="allocation-errors" role="alert">{{ message }}</p>
         </div>
         <footer class="allocation-footer"><span :class="mode === 'single' || state.complete ? 'allocation-ok' : 'allocation-pending'">{{ mode === 'single' ? '整张发票归属一个工地' : state.complete ? '✓ 分配金额与发票一致' : '剩余金额待分配' }}</span><button class="btn" @click="emit('close')">取消</button><button class="btn-primary" :disabled="!canSave" @click="save">保存分配</button></footer>
-      </DialogContent>
-    </DialogPortal>
-  </DialogRoot>
+      </UiModal.Content>
+    
+  </UiModal.Root>
 </template>
 
 <style scoped>

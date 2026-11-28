@@ -12,7 +12,6 @@ import { isMultiProject, projectNames, projectExpenseRows, projectAllocationStat
 import { useExpenseOptions } from "../composables/useExpenseOptions";
 const expenseChoices = useExpenseOptions();
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
-import { createPreviewPan } from '../lib/preview-pan.ts';
 import { invoiceActions } from "../invoiceStore.ts";
 import { deductionStatus, missingReimbursementFields, redInvoiceStatus } from "../lib/invoice-ledger-state.ts";
 import { getLedgerAttachment, saveLedgerAttachment } from "../lib/ledger-attachments";
@@ -32,21 +31,17 @@ const attachmentTab = ref(props.initialSupplement ? 'supplements' : 'original');
 const isTrip = (item:import('../lib/legacy-ledger-attachments.ts').FileMetadata) => /行程单/.test([item.type, item.name].filter(Boolean).join(' '));
 const trips = computed(() => (attachmentBundle.value?.supplements || []).filter(isTrip));
 const others = computed(() => (attachmentBundle.value?.supplements || []).filter(item => !isTrip(item)));
+const attachmentTabs = computed(() => [
+  {value:'original',label:'主发票原件'},
+  {value:'supplements',label:'行程单附件 (' + trips.value.length + ')'},
+  ...(others.value.length ? [{value:'others',label:'其他附件 (' + others.value.length + ')'}] : []),
+]);
 const rotation = ref(0);
-const preview = ref<HTMLElement|null>(null), panning = ref(false);
-const pan = createPreviewPan(() => preview.value, value => { panning.value = value; });
-function changeZoom(delta:number) { zoom.value = Math.max(75, Math.min(400, zoom.value + delta)); }
-function onWheel(event:WheelEvent) {
-  if (!(event.ctrlKey || event.metaKey) || !images.value.length) return;
-  event.preventDefault();
-  changeZoom(event.deltaY < 0 ? 25 : -25);
-}
 watch(attachmentTab, value => {
   const files = value === 'original' ? [] : value === 'supplements' ? trips.value : others.value;
   if (!files.some(file => file.hash === selectedAttachment.value)) selectedAttachment.value = files[0]?.hash || '';
   rotation.value = 0;
   zoom.value = 100;
-  preview.value?.scrollTo(0, 0);
 });
 const images = ref<(string|null)[]>([]);
 const message = ref("");
@@ -127,7 +122,7 @@ async function loadAttachment() {
 watch(() => props.entry.key, () => { selectedAttachment.value=props.initialSupplement; attachmentBundle.value=null; });
 watch([() => props.entry.key, () => props.version, attachmentTab, selectedAttachment, rotation], loadAttachment, { immediate: true });
 watch(() => props.entry.key, () => { formMessage.value = ""; zoom.value = 100; });
-onBeforeUnmount(() => { generation++; pan.cancel(); clearImages(); });
+onBeforeUnmount(() => { generation++; clearImages(); });
 async function attach([file]:File[]) {
   if (!file) return;
   const key = props.entry.key;
@@ -159,48 +154,47 @@ function update(key:keyof InvoiceFact, event:Event) {
       </div>
     </header>
     <div class="comparison-body">
-      <section class="preview-pane" aria-label="发票原件预览">
+      <section :aria-busy="loading" class="preview-pane" aria-label="发票原件预览">
         <div class="border-b border-line bg-panel px-3 py-2">
-          <TabsRoot v-model="attachmentTab">
-            <TabsList as-child><div class="flex flex-wrap gap-1" aria-label="选择原件类型">
-              <TabsTrigger value="original" class="ui-btn-sm data-[state=active]:bg-brand-soft data-[state=active]:text-brand-deep">主发票原件</TabsTrigger>
-              <TabsTrigger value="supplements" class="ui-btn-sm data-[state=active]:bg-brand-soft data-[state=active]:text-brand-deep">行程单附件 ({{ trips.length }})</TabsTrigger>
-              <TabsTrigger v-if="others.length" value="others" class="ui-btn-sm data-[state=active]:bg-brand-soft data-[state=active]:text-brand-deep">其他附件 ({{ others.length }})</TabsTrigger>
-            </div></TabsList>
-            <TabsContent value="original" />
-            <TabsContent value="supplements">
+          <UiTabs v-model="attachmentTab" label="选择原件类型" :items="attachmentTabs">
+            <template #default="{item}"><template v-if="item.value === 'supplements'">
               <select v-if="trips.length" v-model="selectedAttachment" class="ui-input mt-2 max-w-full" aria-label="选择行程单附件">
                 <option v-for="file in trips" :key="file.hash" :value="file.hash" :title="file.name">{{ optionName(file.name) }}</option>
               </select>
               <p v-else class="mt-2 text-xs text-ink-soft">暂无行程单附件。</p>
-            </TabsContent>
-            <TabsContent v-if="others.length" value="others">
+            </template>
+            <template v-else-if="item.value === 'others'">
               <select v-model="selectedAttachment" class="ui-input mt-2 max-w-full" aria-label="选择其他附件">
                 <option v-for="file in others" :key="file.hash" :value="file.hash" :title="file.name">{{ file.type }} · {{ optionName(file.name) }}</option>
               </select>
-            </TabsContent>
-          </TabsRoot>
+            </template></template>
+          </UiTabs>
         </div>
+        <UiDocumentViewport v-model:zoom="zoom" class="flex-1" :ready="!!images.length" :min-zoom="75"
+          :reset-zoom-key="entry.key + ':' + attachmentTab" :reset-key="selectedAttachment + ':' + rotation"
+          canvas-class="preview-scroll" label="票面预览，拖动平移，Ctrl 加滚轮缩放">
+          <template #toolbar="{changeZoom,resetZoom}">
         <div class="preview-toolbar">
           <MiddleEllipsis class="min-w-0 flex-1 text-xs text-ink-secondary" :text="attachment?.name || (attachmentTab === 'original' ? '尚未关联原件' : '未选择附件')" :tail="14" />
           <div class="preview-actions shrink-0">
             <button class="ui-btn-sm" :disabled="zoom <= 75" aria-label="缩小发票" @click="changeZoom(-25)">−</button>
-            <button class="ui-btn-sm ui-money" aria-label="重置发票缩放" @click="zoom=100; preview?.scrollTo(0,0)">{{ zoom }}%</button>
+            <button class="ui-btn-sm ui-money" aria-label="重置发票缩放" @click="resetZoom">{{ zoom }}%</button>
             <button class="ui-btn-sm" :disabled="zoom >= 400" aria-label="放大发票" @click="changeZoom(25)">＋</button>
             <button class="ui-btn-sm" :disabled="!attachment" aria-label="旋转发票 90 度" @click="rotation = (rotation + 90) % 360">旋转</button>
             <ImportFileDialog v-if="attachmentTab === 'original'" compact :label="attachmentBundle?.blob ? '更换原件' : '关联原件'" accept=".pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp" @files="attach" />
           </div>
         </div>
-        <div ref="preview" class="preview-scroll" :class="{ 'can-pan': images.length, panning }"
-          :aria-busy="loading" tabindex="0" aria-label="票面预览，拖动平移，Ctrl 加滚轮缩放"
-          @pointerdown="images.length && pan.down($event)" @pointermove="pan.move" @pointerup="pan.up" @pointercancel="pan.up" @lostpointercapture="pan.up" @wheel="onWheel">
+          </template>
+          <template #empty>
           <div v-if="!loading && !attachment && !message && attachmentTab === 'original'" class="preview-empty"><strong>还没有关联发票原件</strong><p>识别发票后可自动匹配，也可手动关联 PDF 或图片。</p></div>
           <p v-if="loading || message" class="preview-loading" role="status">{{ message || '正在加载预览…' }}</p>
-          <div v-for="(url, index) in images" :key="index" class="preview-page" :style="{ width: `${zoom}%` }">
+          </template>
+          <template #default><div v-for="(url, index) in images" :key="index" class="preview-page">
             <DocumentImage :file="attachment?.blob" :name="attachment?.name" :src="url ?? undefined" :page-number="index + 1" :rotation="rotation" :alt="`发票原件第 ${index + 1} 页`" draggable="false" />
           </div>
           <p v-if="isPdfAttachment && images.length === 20" class="preview-note">预览最多显示前 20 页。</p>
-        </div>
+          </template>
+        </UiDocumentViewport>
 
       </section>
       <aside class="detail-scroll" aria-label="票面和报销信息" tabindex="0">
@@ -257,7 +251,7 @@ function update(key:keyof InvoiceFact, event:Event) {
 
 <style scoped>
 .allocation-detail-row{display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-bottom:1px solid #edf1f5;font-size:12px}.allocation-detail-row small{display:block;margin-top:3px;color:#64748b}.allocation-detail-row b{white-space:nowrap;font-variant-numeric:tabular-nums}
-.detail-pane{width:100%;height:100%;display:flex;flex-direction:column;min-height:0;background:#fff}.detail-heading{flex:none;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 20px;border-bottom:1px solid #dfe5ed}.detail-heading strong{font-size:14px;overflow-wrap:anywhere}.detail-heading .btn{flex:none}.detail-eyebrow{font-size:11px;color:#64748b;margin-bottom:3px}.comparison-body{display:flex;flex:1;min-height:0;min-width:0}.preview-pane{flex:1;min-width:0;display:flex;flex-direction:column;background:#f1f4f8}.preview-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;background:#fff;border-bottom:1px solid #e3e9f0}.preview-title{display:flex;flex-direction:column;min-width:0;gap:2px}.preview-title strong{font-size:13px}.preview-title span{font-size:11px;color:#64748b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.preview-actions{display:flex;align-items:center;gap:5px;flex:none;font-size:12px}.preview-scroll{position:relative;scrollbar-gutter:stable;flex:1;min-height:0;overflow:auto;padding:20px}.preview-page{margin:0 auto 16px;min-width:75%;background:white;border:1px solid #dce3eb;box-shadow:0 2px 10px rgba(15,23,42,.08)}.preview-page img{display:block;width:100%;height:auto}.preview-empty{display:grid;justify-items:center;align-content:center;min-height:250px;color:#475569;text-align:center}.preview-empty p,.preview-note,.preview-foot,.section-note{font-size:12px;color:#64748b;line-height:1.6}.preview-foot{flex:none;padding:7px 16px;background:#fff;border-top:1px solid #e3e9f0}.detail-scroll{scrollbar-gutter:stable;flex:none;width:45%;min-width:0;overflow:auto;padding:20px 22px;border-left:1px solid #e3e9f0}.detail-scroll h3{font-size:14px;margin:22px 0 10px}.detail-status{display:flex;gap:6px;flex-wrap:wrap;font-size:11px}.detail-status span{padding:4px 7px;background:#f1f5f9;border-radius:4px;color:#475569}.detail-status .deducted{background:#edf9f1;color:#166534}.detail-status .red-tag{background:#fef2f2;color:#b91c1c}.detail-grid,.detail-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:0;font-size:12px}.detail-grid .wide,.detail-fields .wide{grid-column:span 2}.detail-grid>div,.detail-fields label{min-width:0}.detail-grid dt,.detail-fields label{color:#64748b}.detail-grid dd{margin:4px 0 0;color:#172033;overflow-wrap:anywhere}.detail-fields label{display:grid;gap:5px}.detail-fields input,.detail-fields select{width:100%;min-width:0}.detail-lines{overflow-x:auto}.detail-lines table{border-collapse:collapse;width:max-content;min-width:100%;font-size:11px}.detail-lines th,.detail-lines td{text-align:left;padding:8px;border-bottom:1px solid #edf1f5;vertical-align:top;white-space:nowrap}.detail-lines td:first-child{white-space:normal;min-width:140px;max-width:220px;overflow-wrap:anywhere}.detail-lines small{display:block;color:#64748b}.detail-total{text-align:right;padding:10px 8px;font-size:12px}.detail-total strong{margin-left:8px}.form-notice{padding:8px;background:#fffbeb;color:#92400e;font-size:12px;border-radius:5px}.section-note{margin:8px 0}.preview-actions .btn{padding:5px 8px}
+.detail-pane{width:100%;height:100%;display:flex;flex-direction:column;min-height:0;background:#fff}.detail-heading{flex:none;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 20px;border-bottom:1px solid #dfe5ed}.detail-heading strong{font-size:14px;overflow-wrap:anywhere}.detail-heading .btn{flex:none}.detail-eyebrow{font-size:11px;color:#64748b;margin-bottom:3px}.comparison-body{display:flex;flex:1;min-height:0;min-width:0}.preview-pane{flex:1;min-width:0;display:flex;flex-direction:column;background:#f1f4f8}.preview-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;background:#fff;border-bottom:1px solid #e3e9f0}.preview-title{display:flex;flex-direction:column;min-width:0;gap:2px}.preview-title strong{font-size:13px}.preview-title span{font-size:11px;color:#64748b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.preview-actions{display:flex;align-items:center;gap:5px;flex:none;font-size:12px}:deep(.preview-scroll){position:relative;scrollbar-gutter:stable;flex:1;min-height:0;overflow:auto;padding:20px}.preview-page{margin:0 auto 16px;min-width:75%;background:white;border:1px solid #dce3eb;box-shadow:0 2px 10px rgba(15,23,42,.08)}.preview-page img{display:block;width:100%;height:auto}.preview-empty{display:grid;justify-items:center;align-content:center;min-height:250px;color:#475569;text-align:center}.preview-empty p,.preview-note,.preview-foot,.section-note{font-size:12px;color:#64748b;line-height:1.6}.preview-foot{flex:none;padding:7px 16px;background:#fff;border-top:1px solid #e3e9f0}.detail-scroll{scrollbar-gutter:stable;flex:none;width:45%;min-width:0;overflow:auto;padding:20px 22px;border-left:1px solid #e3e9f0}.detail-scroll h3{font-size:14px;margin:22px 0 10px}.detail-status{display:flex;gap:6px;flex-wrap:wrap;font-size:11px}.detail-status span{padding:4px 7px;background:#f1f5f9;border-radius:4px;color:#475569}.detail-status .deducted{background:#edf9f1;color:#166534}.detail-status .red-tag{background:#fef2f2;color:#b91c1c}.detail-grid,.detail-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:0;font-size:12px}.detail-grid .wide,.detail-fields .wide{grid-column:span 2}.detail-grid>div,.detail-fields label{min-width:0}.detail-grid dt,.detail-fields label{color:#64748b}.detail-grid dd{margin:4px 0 0;color:#172033;overflow-wrap:anywhere}.detail-fields label{display:grid;gap:5px}.detail-fields input,.detail-fields select{width:100%;min-width:0}.detail-lines{overflow-x:auto}.detail-lines table{border-collapse:collapse;width:max-content;min-width:100%;font-size:11px}.detail-lines th,.detail-lines td{text-align:left;padding:8px;border-bottom:1px solid #edf1f5;vertical-align:top;white-space:nowrap}.detail-lines td:first-child{white-space:normal;min-width:140px;max-width:220px;overflow-wrap:anywhere}.detail-lines small{display:block;color:#64748b}.detail-total{text-align:right;padding:10px 8px;font-size:12px}.detail-total strong{margin-left:8px}.form-notice{padding:8px;background:#fffbeb;color:#92400e;font-size:12px;border-radius:5px}.section-note{margin:8px 0}.preview-actions .btn{padding:5px 8px}
 @media(max-width:900px){.detail-scroll{width:45%}.preview-toolbar{align-items:flex-start;flex-wrap:wrap}.preview-actions{flex-wrap:wrap}}
 .preview-loading{position:sticky;top:0;z-index:2;margin:0;height:0;overflow:visible;font-size:12px;color:#475569;pointer-events:none}
 .detail-heading { flex-wrap:wrap; padding:8px 12px; }

@@ -39,10 +39,7 @@ function chooseDates({ months, offset }:{months:number;offset:number}) {
     <select v-model="filters.buyer" class="ui-input w-39 max-w-full" aria-label="购买方">
       <option value="">全部购买方</option><option v-for="value in buyers" :key="value">{{ value }}</option>
     </select>
-    <PopoverRoot>
-      <PopoverTrigger class="ui-btn">更多筛选</PopoverTrigger>
-      <PopoverPortal>
-        <PopoverContent class="ui-popover z-45 w-[min(450px,94vw)] max-h-[min(75vh,530px)] overflow-auto" align="start" :side-offset="6">
+    <UiPopover label="更多筛选" class="w-[min(450px,94vw)] max-h-[min(75vh,530px)] overflow-auto">
           <div class="flex flex-col gap-3">
             <div class="flex flex-wrap gap-1.5">
               <button v-for="item in dateShortcuts" :key="item.label" type="button" class="ui-btn-sm" @click="chooseDates(item)">{{ item.label }}</button>
@@ -62,9 +59,7 @@ function chooseDates({ months, offset }:{months:number;offset:number}) {
             <InvoiceBuyerCheck compact v-model="filters.buyerCheck" :configured="buyersConfigured" :counts="buyerCounts" @scan="emit('scan')" />
             <label class="flex items-center gap-2 text-xs"><input v-model="filters.supplementOnly" type="checkbox" aria-label="仅看有附件" />仅看补充附件</label>
           </div>
-        </PopoverContent>
-      </PopoverPortal>
-    </PopoverRoot>
+        </UiPopover>
     <button v-if="hasFilters" type="button" class="ui-btn-ghost" @click="emit('reset')">重置全部条件</button>
     <slot />
   </div>

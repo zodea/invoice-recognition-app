@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { UiModal } from './ui/modal'
 import { errorText } from '../lib/invoice-ui-types.ts'
 import type { KeyedInvoice } from '../lib/invoice-ui-types.ts'
 import { computed, ref } from 'vue';
@@ -34,24 +35,24 @@ function submit() {
 </script>
 
 <template>
-  <DialogRoot :open="true" @update:open="value => { if (!value) emit('close'); }">
-    <DialogPortal>
-      <DialogOverlay class="ui-overlay z-60" />
-      <DialogContent class="ui-dialog z-61 w-[min(420px,94vw)] p-4">
-        <DialogTitle class="text-base font-semibold">{{ changingProject ? '批量改工地' : '批量标记已报销' }}</DialogTitle>
-        <DialogDescription class="my-2 text-xs text-ink-secondary">
+  <UiModal.Root :model-value="true" @update:model-value="value => { if (!value) emit('close'); }">
+    
+      
+      <UiModal.Content class="ui-dialog z-61 w-[min(420px,94vw)] p-4">
+        <UiModal.Title class="text-base font-semibold">{{ changingProject ? '批量改工地' : '批量标记已报销' }}</UiModal.Title>
+        <UiModal.Description class="my-2 text-xs text-ink-secondary">
           {{ changingProject ? '可更新 ' + eligible.length + ' 张。' + (eligible.length < entries.length ? '已有多工地分摊的 ' + (entries.length - eligible.length) + ' 张需进入详情逐张调整。' : '') : '为 ' + entries.length + ' 张所选发票登记报销日期。' }}
-        </DialogDescription>
+        </UiModal.Description>
         <form class="grid gap-3" @submit.prevent="submit">
           <label v-if="changingProject" class="ui-label">目标工地<select v-model="project" class="ui-input" required><option value="">选择工地</option><option v-for="name in directory.projects" :key="name">{{ name }}</option></select></label>
           <label v-else class="ui-label">报销日期<input v-model="date" class="ui-input" type="date" required /></label>
           <p v-if="message" class="text-xs text-danger" role="alert">{{ message }}</p>
           <footer class="flex justify-end gap-2">
-            <DialogClose as-child><button type="button" class="ui-btn">取消</button></DialogClose>
+            <UiModal.Close class="ui-btn">取消</UiModal.Close>
             <button type="submit" class="ui-btn-primary" :disabled="invoiceStore.savingIntake || (changingProject ? !project || !eligible.length : !date)">确认</button>
           </footer>
         </form>
-      </DialogContent>
-    </DialogPortal>
-  </DialogRoot>
+      </UiModal.Content>
+    
+  </UiModal.Root>
 </template>

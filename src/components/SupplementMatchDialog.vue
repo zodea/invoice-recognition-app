@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { UiModal } from './ui/modal'
 import { errorText } from '../lib/invoice-ui-types.ts'
 import { useDebouncedFilter } from '../composables/useDebouncedFilter.ts';
 import { computed, shallowRef, watch } from 'vue';
@@ -46,10 +47,10 @@ async function retry() {
 </script>
 
 <template>
-  <DialogRoot :open="!!record" @update:open="open => { if (!open) close(); }">
-    <DialogPortal><DialogOverlay class="print-layout-overlay" />
-      <DialogContent class="print-layout-modal supplement-workbench" @interact-outside.prevent>
-        <header class="print-layout-header"><div><DialogTitle class="print-layout-title">附件与主票对照关联</DialogTitle><DialogDescription class="print-layout-description">附件单独保留，不计入主票金额。关联信息会同步到历史台账。</DialogDescription></div><DialogClose class="ui-btn">关闭</DialogClose></header>
+  <UiModal.Root :model-value="!!record" @update:model-value="open => { if (!open) close(); }">
+    
+      <UiModal.Content class="print-layout-modal supplement-workbench" :close-on-click-outside="false">
+        <header class="print-layout-header"><div><UiModal.Title class="print-layout-title">附件与主票对照关联</UiModal.Title><UiModal.Description class="print-layout-description">附件单独保留，不计入主票金额。关联信息会同步到历史台账。</UiModal.Description></div><UiModal.Close class="ui-btn">关闭</UiModal.Close></header>
         <div class="flex items-center gap-2 border-b border-line p-3"><div class="flex flex-1 gap-2 overflow-auto" aria-label="附件队列"><button v-for="item in queue" :key="item.hash" class="ui-btn" :class="{ 'bg-brand-soft': item.hash === record?.hash }" :aria-pressed="item.hash === record?.hash" :title="item.relativePath || item.name" @click="invoiceStore.matchSupplementHash = item.hash"><MiddleEllipsis class="max-w-45" :text="item.name" :tail="14" /><span :class="item.ledgerKey ? 'ui-badge-ok' : 'ui-badge-warn'">{{ item.ledgerKey ? '已关联' : '待匹配' }}</span></button></div><button class="ui-btn" :disabled="invoiceStore.savingIntake" @click="retry">重新自动匹配</button></div>
         <div class="supplement-columns">
           <section class="overflow-auto p-3" aria-label="附件预览">
@@ -68,9 +69,9 @@ async function retry() {
             <button v-else class="ui-btn-primary self-end" :disabled="!chosen || invoiceStore.savingIntake" @click="link">确认关联</button>
           </section>
         </div>
-      </DialogContent>
-    </DialogPortal>
-  </DialogRoot>
+      </UiModal.Content>
+    
+  </UiModal.Root>
   <ConfirmAction :request="confirmation" @answer="answerConfirmation" />
 </template>
 

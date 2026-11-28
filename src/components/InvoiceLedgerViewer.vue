@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { UiModal } from './ui/modal'
 import type { InvoiceFact } from '../lib/invoice-domain.ts'
 import type { KeyedInvoice } from '../lib/invoice-ui-types.ts'
 import { errorText } from '../lib/invoice-ui-types.ts'
@@ -278,10 +279,10 @@ onMounted(refreshAttachments);
     <InvoiceLedgerBatchDialog v-if="batch" :action="batch.action" :entries="batch.entries" @close="batch=null" @saved="notice=$event; batch=null" />
     <InvoiceLedgerRecycleBin v-model="trashOpen" :records="invoiceStore.ledgerTrash" :ledger="invoiceStore.ledger" :message="trashNotice" :busy="invoiceStore.purgingTrash" :pending-cleanup="pendingCleanup" @restore="restoreEntries" @purge="purgeEntries" @retry="purgeEntries([])" />
     <LedgerPrintPreview v-if="printEntries.length" :entries="printEntries" @close="printEntries=[]" />
-    <DialogRoot :open="!!selected" @update:open="value => { if (!value) selectedKey = '' }">
-      <DialogPortal><DialogOverlay class="ui-overlay z-50" />
-        <DialogContent class="ui-dialog ledger-detail-dialog z-51 flex flex-col overflow-hidden w-[92vw] max-w-[1120px] h-[86vh]">
-          <DialogTitle class="sr-only">发票详情</DialogTitle>
+    <UiModal.Root :model-value="!!selected" @update:model-value="value => { if (!value) selectedKey = '' }">
+      
+        <UiModal.Content class="ui-dialog ledger-detail-dialog z-51 flex flex-col overflow-hidden w-[92vw] max-w-[1120px] h-[86vh]">
+          <UiModal.Title class="sr-only">发票详情</UiModal.Title>
           <InvoiceLedgerDetail v-if="selected" :key="selectedKey" :entry="selected" :initial-supplement="initialSupplement"
             :edit-initially="editInitially" :version="attachmentVersion" @close="selectedKey = ''" @attachment-change="refreshAttachments">
             <template #navigation>
@@ -292,9 +293,9 @@ onMounted(refreshAttachments);
               </nav>
             </template>
           </InvoiceLedgerDetail>
-        </DialogContent>
-      </DialogPortal>
-    </DialogRoot>
+        </UiModal.Content>
+      
+    </UiModal.Root>
   </section>
 </template>
 

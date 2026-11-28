@@ -91,13 +91,13 @@ function changeTag(event:Event) {
       <label class="ui-label">费用标签<select :value="expenseTag" class="ui-input" @change.stop="changeTag"><option value="">未分类</option><option v-for="tag in EXPENSE_TAGS" :key="tag">{{ tag }}</option></select></label>
       <InvoiceProjectAllocationDialog v-if="allocationOpen" :entry="allocationEntry" :draft="!previous" @apply="applyAllocation" @close="allocationOpen = false" />
     </section>
-    <CollapsibleRoot class="ui-section" :class="filledCount ? 'filled-section' : 'border-dashed'">
-      <CollapsibleTrigger class="ui-focus flex w-full items-center justify-between gap-2 text-left font-semibold">经手、付款与备注 <span :class="filledCount ? 'ui-badge-brand' : 'ui-badge-neutral'">{{ filledCount ? `已填 ${filledCount} 项` : '未填写' }} ▾</span></CollapsibleTrigger>
-      <CollapsibleContent class="mt-3 grid grid-cols-2 gap-2">
+    <UiDisclosure class="ui-section" :class="filledCount ? 'filled-section' : 'border-dashed'">
+      <template #label>经手、付款与备注 <span :class="filledCount ? 'ui-badge-brand' : 'ui-badge-neutral'">{{ filledCount ? `已填 ${filledCount} 项` : '未填写' }}</span></template>
+      <div class="mt-3 grid grid-cols-2 gap-2">
         <label v-for="[key, label] in extraFields" :key="key" class="ui-label">{{ label }}<input :type="key === 'paymentDate' ? 'date' : 'text'" :value="assignment[key] || ''" class="ui-input" @change="setAssignment(key, ($event.target as HTMLInputElement).value)" /></label>
         <label class="ui-label col-span-2">票面备注<textarea v-model="fields.remark" class="ui-textarea" /></label>
-      </CollapsibleContent>
-    </CollapsibleRoot>
+      </div>
+    </UiDisclosure>
     <label class="flex items-center gap-2 text-xs text-ink-secondary"><input type="checkbox" :checked="reimbursementSelected" @input.stop @change="emit('select-reimbursement', invoice.id, ($event.target as HTMLInputElement).checked)" /> 加入批量报销操作</label>
   </article>
 </template>
