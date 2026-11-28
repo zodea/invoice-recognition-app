@@ -123,7 +123,7 @@ function readSheet(ws, sheet, source, epoch) {
       const sourceIssues=[...new Set(values('issue').map(text))];
       const originalStatus=text(get('status'));
       records.push({attachmentRefs,sourceFile:source,sourceSheet:sheet,firstRow:start+1,lastRow:end+1,sourceIssues,originalStatus,id:[source,sheet,start+1].join('|'), source:source+' / '+sheet+' / 行'+(start+1)+(end>start?'-'+(end+1):''),
-        date,dateRange:dateRange || (reimbursementBatch && dates.length ? dates[0]+'至'+dates.at(-1) : ''),recordType,sourceRecordType:originalType,cashWithoutEvidence:cash,seller,total,payer,
+        date,dateRange:dateRange || (reimbursementBatch && dates.length ? dates[0]+'至'+dates.at(-1) : ''),recordType,sourceRecordType:originalType,cashWithoutEvidence:cash,paymentMethod:cash?'现金':'',seller,total,payer,
         project:text(get('project')),purpose:lines.map(l=>l.purpose).filter(Boolean).join(' / '),lines,rawRows,
         team:text(get('team')),deliveryNumber:text(get('number')),buyer:'',refund:get('refund'),note:[...new Set(values('note').map(text))].join(' / '),
         reimbursement:'未核对',evidenceHash:'',evidenceConfirmed:false,importWarnings:warnings,explicitTotal,lineTotal});

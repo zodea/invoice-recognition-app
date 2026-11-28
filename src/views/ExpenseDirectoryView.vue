@@ -4,6 +4,7 @@ import { computed, ref } from 'vue';
 import { useConfirmation } from '../composables/useConfirmation.js';
 import { directory, saveDirectory, deleteArchive, resolveArchiveName } from '../lib/expense-directory.js';
 import { invoiceStore } from '../invoiceStore.js';
+import { dailyJournalStore, countJournalExpense } from '../lib/daily-journal-store.js';
 import { paymentStore, countPaymentExpense } from '../lib/payment-store.js';
 import { expenseSummary } from '../lib/expense-summary.js';
 import { formatMoney } from '../lib/format.js';
@@ -39,6 +40,7 @@ async function remove(kind, value) {
 const sources = computed(() => [
   ...Object.entries(invoiceStore.ledger).map(([key, entry]) => ({ kind: 'invoice', key, entry })),
   ...paymentStore.rows.filter(countPaymentExpense).map(entry => ({ kind: 'payment', key: entry.id, entry })),
+  ...dailyJournalStore.rows.filter(countJournalExpense).map(entry => ({ kind: 'journal', key: entry.id, entry })),
 ]);
 const entries = computed(() => sources.value.map(row => row.entry));
 const groups = computed(() => expenseSummary(entries.value, false, { groupBy: 'both' }));

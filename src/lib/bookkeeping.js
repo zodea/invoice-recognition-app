@@ -1,5 +1,6 @@
 import { appStorage } from './app-storage.js';
 import { countPaymentExpense, isInflowPayment, isPendingInvoicePayment, needsPaymentEvidence } from './payment-store.js';
+import { reconcileEvidenceTransactions } from './payment-transactions.js';
 import { matchSupplierExact, normalizeCompanyName } from './supplier-directory.js';
 
 const PREFS_KEY = 'bookkeepingPrefs.v1';
@@ -36,6 +37,17 @@ export function saveBookkeepingPrefs(next) {
 export function toCents(value) {
   const num = Number(value);
   return Number.isFinite(num) ? Math.round(num * 100) : 0;
+}
+
+export function isCashExemptRecord(record) {
+  return Boolean(record && (record.cashWithoutEvidence || record.recordType === '现金无凭证'));
+}
+
+export function effectivePaymentMethod(record) {
+  if (!record) return '微信';
+  if (record.paymentMethod) return record.paymentMethod;
+  if (isCashExemptRecord(record)) return '现金';
+  return '';
 }
 
 export function calcLineSubtotal(line = {}) {
@@ -88,9 +100,10 @@ export function recordDisplayProject(record) {
   return record.project || record.allocation || '未指定工地';
 }
 
-export function formatPayerMethod(payer = '', method = '') {
+export function formatPayerMethod(payer = '', method = '', record = null) {
+  const resolvedMethod = method || (record ? effectivePaymentMethod(record) : '');
   const cleanPayer = String(payer || '').trim().replace(/（/g, '(').replace(/）/g, ')');
-  const cleanMethod = String(method || '').trim();
+  const cleanMethod = String(resolvedMethod || '').trim();
   if (cleanPayer && cleanMethod) {
     if (cleanPayer.includes(cleanMethod)) return cleanPayer;
     return `${cleanPayer} · ${cleanMethod}`;
@@ -111,6 +124,9 @@ export function formatLinesSummary(lines = [], fallbackPurpose = '') {
 
 export function recordStatusCapsule(record) {
   if (!record) return null;
+  if (record.transferredPaymentId) {
+    return { key: 'transferred', label: '已转付款单', tone: 'brand' };
+  }
   if (isInflowPayment(record)) {
     return { key: 'inflow', label: record.inflowKind || '资金流入', tone: 'ok' };
   }
@@ -121,7 +137,7 @@ export function recordStatusCapsule(record) {
   if (invState === 'linked_invoice') {
     return { key: 'linked_invoice', label: '已联发票', tone: 'brand' };
   }
-  if (record.recordType === '现金无凭证' || record.cashWithoutEvidence) {
+  if (isCashExemptRecord(record)) {
     return { key: 'cash', label: '现金免凭', tone: 'neutral' };
   }
   if (needsPaymentEvidence(record)) {
@@ -131,6 +147,81 @@ export function recordStatusCapsule(record) {
     return { key: 'verified', label: '已有凭证', tone: 'ok' };
   }
   return { key: 'normal', label: record.reimbursement || '未核对', tone: 'neutral' };
+}
+
+export function checkReimbursementEligibility(record) {
+  if (!record) return { ok: false, missingFields: ['record'], reason: '记录不存在' };
+  if (isInflowPayment(record)) {
+    return { ok: false, missingFields: ['direction'], reason: '备用金或回款记录无需报销' };
+  }
+  if (record.linkedLedgerKey) {
+    return { ok: false, missingFields: ['linkedLedgerKey'], reason: '已关联主发票，请在发票台账侧处理报销' };
+  }
+  const missingNames = [];
+  const missingFields = [];
+  if (!String(record.payer || '').trim()) {
+    missingNames.push('付款人');
+    missingFields.push('payer');
+  }
+  const isPersonal = entryCategoryOf(record) === 'personal_expense';
+  const proj = String(record.project || '').trim();
+  if (!isPersonal && (!proj || proj === '未指定工地')) {
+    missingNames.push('使用工地');
+    missingFields.push('project');
+  }
+  if (missingNames.length) {
+    return {
+      ok: false,
+      missingFields,
+      reason: `请先补全「${missingNames.join('、')}」后再标记为已报销`,
+    };
+  }
+  if (!isCashExemptRecord(record) && !record.evidenceHash && !record.evidenceName) {
+    return {
+      ok: false,
+      missingFields: ['evidence'],
+      reason: '缺少支付凭证（若为现金支付请先勾选现金免凭）',
+    };
+  }
+  return { ok: true, missingFields: [], reason: '' };
+}
+
+export function paginateRecords(records = [], page = 1, pageSize = 20) {
+  const size = Math.max(1, Number(pageSize) || 20);
+  const total = records.length;
+  const totalPages = Math.max(1, Math.ceil(total / size));
+  const safePage = Math.min(Math.max(1, Number(page) || 1), totalPages);
+  const start = (safePage - 1) * size;
+  return {
+    items: records.slice(start, start + size),
+    page: safePage,
+    pageSize: size,
+    total,
+    totalPages,
+  };
+}
+
+export function planBatchReimbursement(records = [], selectedIds = [], targetStatus = '已报销') {
+  const idSet = new Set(selectedIds);
+  const targets = (records || []).filter(r => idSet.has(r.id));
+  if (targetStatus !== '已报销') {
+    const updatable = targets.filter(r => !isInflowPayment(r) && !r.linkedLedgerKey);
+    const totalCents = updatable.reduce((s, r) => s + toCents(r.total), 0);
+    return { eligible: updatable, blocked: [], totalAmount: totalCents / 100 };
+  }
+  const eligible = [];
+  const blocked = [];
+  let totalCents = 0;
+  for (const r of targets) {
+    const check = checkReimbursementEligibility(r);
+    if (check.ok) {
+      eligible.push(r);
+      totalCents += toCents(r.total);
+    } else {
+      blocked.push({ record: r, reason: check.reason });
+    }
+  }
+  return { eligible, blocked, totalAmount: totalCents / 100 };
 }
 
 let dailySeq = 0;
@@ -195,7 +286,8 @@ export function buildDailyBookkeepingRecord(draft, options = {}) {
       }];
 
   const purpose = finalLines.map(l => l.purpose).filter(Boolean).join(' / ');
-  const cashWithoutEvidence = kind !== 'inflow' && Boolean(draft.cashWithoutEvidence || draft.paymentMethod === '现金' && draft.cashWithoutEvidence);
+  const cashWithoutEvidence = kind !== 'inflow' && Boolean(draft.cashWithoutEvidence);
+  const resolvedPaymentMethod = cashWithoutEvidence ? '现金' : String(draft.paymentMethod || '微信').trim();
   const invoiceState = kind === 'site_expense' && ['none', 'pending_invoice', 'linked_invoice'].includes(draft.invoiceState)
     ? draft.invoiceState
     : 'none';
@@ -208,7 +300,7 @@ export function buildDailyBookkeepingRecord(draft, options = {}) {
   return {
     id,
     createdVia: 'daily',
-    source: `日常记账 / ${date}`,
+    source: `每日记账 / ${date}`,
     date,
     dateRange: '',
     direction: kind === 'inflow' ? 'inflow' : 'outflow',
@@ -217,7 +309,7 @@ export function buildDailyBookkeepingRecord(draft, options = {}) {
     recordType: cashWithoutEvidence ? '现金无凭证' : '',
     cashWithoutEvidence,
     payer: String(draft.payer || '').trim(),
-    paymentMethod: String(draft.paymentMethod || '微信').trim(),
+    paymentMethod: resolvedPaymentMethod,
     seller,
     buyer: kind === 'personal_expense' ? (String(draft.buyer || '').trim() || '') : String(draft.buyer || '').trim(),
     project,
@@ -256,18 +348,24 @@ export function recordMatchesMonth(record, month = '') {
 }
 
 export function filterBookkeepingRecords(records = [], filters = {}) {
-  const { month = '', filter = 'all', query = '' } = filters;
+  const { month = '', filter = 'all', reimbursementFilter = 'all', projectFilter = '', query = '' } = filters;
   const q = String(query || '').trim().toLowerCase();
   return (records || []).filter(r => {
     if (!r || r.duplicateOf || r.supplementOnly || r.recordType === '合计') return false;
     if (month && !recordMatchesMonth(r, month)) return false;
+    if (projectFilter && recordDisplayProject(r) !== projectFilter) return false;
+    if (reimbursementFilter !== 'all') {
+      if (reimbursementFilter === 'reimbursed' && r.reimbursement !== '已报销') return false;
+      if (reimbursementFilter === 'unreimbursed' && (isInflowPayment(r) || r.reimbursement === '已报销')) return false;
+      if (reimbursementFilter === 'unchecked' && r.reimbursement !== '未核对') return false;
+    }
     if (filter === 'pending_invoice' && !isPendingInvoicePayment(r)) return false;
     if (filter === 'missing_evidence' && !needsPaymentEvidence(r)) return false;
     if (filter === 'personal' && entryCategoryOf(r) !== 'personal_expense') return false;
     if (filter === 'inflow' && !isInflowPayment(r)) return false;
     if (q) {
       const lineText = (r.lines || []).map(l => l?.purpose || '').join(' ');
-      const hay = [r.seller, r.payer, r.project, r.purpose, r.buyer, r.paymentMethod, r.note, lineText]
+      const hay = [r.seller, r.payer, r.project, r.purpose, r.buyer, effectivePaymentMethod(r), r.note, lineText]
         .filter(Boolean)
         .join(' ')
         .toLowerCase();
@@ -354,7 +452,7 @@ export function recentProjectsList(configuredProjects = [], storedRecent = [], r
   }
   for (const r of records || []) {
     const p = String(r?.project || '').trim();
-    if (p && p !== PERSONAL_PROJECT_LABEL && (validSet.size === 0 || validSet.has(p)) && !candidates.includes(p)) {
+    if (p && p !== PERSONAL_PROJECT_LABEL && p !== '未指定工地' && (validSet.size === 0 || validSet.has(p)) && !candidates.includes(p)) {
       candidates.push(p);
     }
     if (candidates.length >= 2) break;
@@ -364,6 +462,141 @@ export function recentProjectsList(configuredProjects = [], storedRecent = [], r
     if (candidates.length >= 2) break;
   }
   return candidates.slice(0, 2);
+}
+
+// --- 批量导入配图排他过滤与金额配平判断（解决重复候选与已平账继续弹出问题） ---
+
+export function collectSavedEvidenceHashes(existingRows = []) {
+  const hashes = new Set();
+  for (const r of existingRows || []) {
+    const pending = new Set((r?.pendingCopies || []).map(p => p.hash));
+    for (const h of [r?.evidenceHash, r?.evidenceOriginalHash, ...(r?.evidenceSelection || []).map(p => p.hash)]) {
+      if (h && !pending.has(h)) hashes.add(h);
+    }
+  }
+  return hashes;
+}
+
+export function collectClaimedEvidenceMap(reviewedItems = [], getSelectedFor) {
+  const claimed = new Map();
+  for (const item of reviewedItems || []) {
+    const rowId = item?.record?.id;
+    if (!rowId) continue;
+    const choices = getSelectedFor(rowId) || [];
+    for (const choice of choices) {
+      if (choice && typeof choice.index === 'number' && !claimed.has(choice.index)) {
+        claimed.set(choice.index, rowId);
+      }
+    }
+  }
+  return claimed;
+}
+
+export function isImportSelectionBalanced(record, choices = [], allFiles = []) {
+  if (!record) return false;
+  if (isCashExemptRecord(record)) return true;
+  const paymentChoices = (choices || []).filter(c => c.kind === '付款凭证' && allFiles[c.index]);
+  if (!paymentChoices.length) return false;
+  const targetCents = toCents(record.total);
+  if (targetCents <= 0) return false;
+
+  if (record.recordType === '阶段汇总') {
+    const txs = paymentChoices.flatMap(sel => {
+      const candidate = allFiles[sel.index];
+      const list = candidate?.transactions?.length ? candidate.transactions.map(t => t.fields || t) : [candidate?.fields || {}];
+      return list.filter((_, idx) => !(sel.omit || []).includes(idx));
+    });
+    if (reconcileEvidenceTransactions(txs, record.total, record.dateRange).matches) {
+      return true;
+    }
+    // 单笔截图被人工勾选关联且合计金额精确等于阶段清单金额时，同样视为已配平
+    const allSingle = paymentChoices.every(sel => !(allFiles[sel.index]?.transactions?.length > 1));
+    if (allSingle && txs.length > 0 && txs.every(t => t.direction !== 'income' && !['failed', 'pending'].includes(t.paymentStatus) && t.total !== '' && t.total != null)) {
+      const manualSum = txs.reduce((s, t) => s + toCents(t.total), 0);
+      return manualSum === targetCents;
+    }
+    return false;
+  }
+
+  let sumCents = 0;
+  for (const sel of paymentChoices) {
+    const f = allFiles[sel.index]?.fields || {};
+    if (f.total !== '' && f.total != null && Number.isFinite(Number(f.total))) {
+      sumCents += toCents(f.total);
+    }
+  }
+  return sumCents === targetCents;
+}
+
+export function buildRowEvidenceOptions({
+  record,
+  candidates = [],
+  choices = [],
+  allFiles = [],
+  claimedByIndex = new Map(),
+  savedHashes = new Set(),
+  showUnassigned = false,
+}) {
+  const rowId = record?.id || '';
+  const selectedByIndex = new Map((choices || []).map(c => [c.index, c]));
+  const hintMap = new Map();
+  for (const c of candidates || []) {
+    const target = c.file?.file || c.file;
+    if (target) hintMap.set(target, c.hint || '自动匹配候选');
+  }
+
+  const balanced = isImportSelectionBalanced(record, choices, allFiles);
+  const availableMatched = [];
+  const unassignedOthers = [];
+
+  allFiles.forEach((candidate, index) => {
+    const ownChoice = selectedByIndex.get(index);
+    const owner = claimedByIndex.get(index);
+    const claimedElsewhere = owner !== undefined && owner !== rowId;
+    const alreadyInLedger = candidate?.hash && savedHashes.has(candidate.hash);
+
+    if (ownChoice) {
+      availableMatched.push({
+        candidate,
+        index,
+        choice: ownChoice,
+        hint: ownChoice.reason || hintMap.get(candidate.file) || '已关联此笔款项',
+      });
+      return;
+    }
+
+    // 已被其他款项勾选或已在历史台账中的照片不再重复放出
+    if (claimedElsewhere || alreadyInLedger) return;
+
+    const hint = hintMap.get(candidate.file);
+    if (hint) {
+      // 若当前记录已选凭证且金额已对上，不再展示多余未选候选，避免干扰
+      if (!balanced) {
+        availableMatched.push({ candidate, index, choice: null, hint });
+      } else {
+        unassignedOthers.push({ candidate, index, choice: null, hint });
+      }
+    } else if ( candidate?.fields?.direction !== 'income' ) {
+      unassignedOthers.push({ candidate, index, choice: null, hint: '未关联凭证' });
+    }
+  });
+
+  return {
+    balanced,
+    matchedList: availableMatched,
+    unassignedList: unassignedOthers,
+    visibleList: showUnassigned ? [...availableMatched, ...unassignedOthers] : availableMatched,
+  };
+}
+
+export function classifyImportRow(item, choices = [], allFiles = []) {
+  if (!item?.record) return 'skipped';
+  if (item.record.recordType === '合计') return 'skipped';
+  if (item.existing && !choices.length) return 'existing';
+  if (item.canImport && isImportSelectionBalanced(item.record, choices, allFiles)) {
+    return 'ready';
+  }
+  return 'pending';
 }
 
 function sameSellerEntity(sellerA, sellerB, suppliers = []) {

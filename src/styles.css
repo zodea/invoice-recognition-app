@@ -49,19 +49,6 @@ button {
 }
 
 /* 应用框架与发票工作区 */
-.app-shell { display:grid;grid-template-columns:200px minmax(0,1fr);min-height:100%;align-items:start }
-.app-sidebar { position: sticky; top: 0; width: 200px; height: 100vh; flex: none; display: flex; flex-direction: column; padding: 20px 10px 14px; background: #fff; border-right: 1px solid #e2e7ed; }
-.app-brand { display: flex; align-items: center; gap: 10px; padding: 0 10px 24px; color: #1d2939; font-size: 16px; font-weight: 700; }
-.app-brand small { display: block; font-size: 11px; color: #7a8796; font-weight: 400; }
-.app-brand-mark { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 8px; color: #fff; background: #1867c0; font-size: 22px; }
-.app-navigation, .app-sidebar-bottom { display: flex; flex-direction: column; gap: 4px; }
-.app-sidebar-bottom { margin-top: auto; padding-top: 14px; border-top: 1px solid #edf0f3; }
-.app-nav-item { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 42px; padding: 0 12px; border: 0; border-radius: 7px; color: #37475a; background: transparent; text-align: left; font-weight: 600; white-space: nowrap; transition: background .18s, color .18s; }
-.app-nav-item > span { display: inline-grid; place-items: center; width: 22px; color: #62748a; font-size: 20px; }
-.app-nav-item:hover { background: #f3f7fb; }
-.app-nav-item[data-state=active], .app-nav-item.is-enabled { background: #e7f1fb; color: #1867c0; }
-.app-nav-item[data-state=active] > span { color: #1867c0; }
-.app-main { flex: 1; min-width: 0; padding: 20px; background: #f5f7fa; }
 .invoice-workspace { display: flex; flex-direction: column; gap: 12px; padding-bottom:0;min-height:calc(100dvh - 40px); font-variant-numeric: tabular-nums; }
 .workspace-top { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .workspace-top h1 { margin: 0; color: #1b293a; font-size: 21px; line-height: 1.3; }

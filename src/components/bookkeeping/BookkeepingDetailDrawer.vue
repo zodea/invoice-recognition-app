@@ -8,9 +8,12 @@ import { formatMoney } from '../../lib/format.js';
 import {
   calcDraftLinesTotal,
   calcLineSubtotal,
+  checkReimbursementEligibility,
+  effectivePaymentMethod,
   findMatchingLedgerInvoices,
   formatPayerMethod,
   invoiceStateOf,
+  isCashExemptRecord,
   isInflowPayment,
   linkPaymentToInvoice,
   recordDisplayProject,
@@ -22,15 +25,16 @@ import { linkPaymentFile, paymentAttachmentItems } from '../../lib/payment-attac
 import { recognizePaymentEvidenceFile } from '../../lib/payment-evidence-import.js';
 import { supplierStore } from '../../lib/supplier-directory.js';
 import { invoiceStore } from '../../invoiceStore.js';
-import { toast, toastError, toastInfo } from '../../lib/toast.js';
+import { toast, toastError, toastInfo, toastWarn } from '../../lib/toast.js';
 
 const open = defineModel('open', { type: Boolean, default: false });
 
 const props = defineProps({
   record: { type: Object, default: null },
+  allowTransferToPayment: { type: Boolean, default: false },
 });
 
-const emit = defineEmits(['save', 'delete']);
+const emit = defineEmits(['save', 'delete', 'transferToPayment']);
 
 const uploadInputRef = useTemplateRef('uploadInput');
 const editing = shallowRef(false);
@@ -40,6 +44,7 @@ const selectedInvoiceKey = shallowRef('');
 const uploading = shallowRef(false);
 const attachments = shallowRef([]);
 const previewBlob = shallowRef(null);
+let loadToken = 0;
 
 const draft = reactive({
   date: '',
@@ -59,30 +64,41 @@ const draft = reactive({
   lines: [],
 });
 
+// 原子替换附件列表，不先清空数组，避免点击「已核对」或切单时高度塌陷与重排闪动
 async function loadRecordAttachments(rec) {
-  attachments.value = [];
-  previewBlob.value = null;
-  if (!rec?.id) return;
+  const currentToken = ++loadToken;
+  if (!rec?.id) {
+    attachments.value = [];
+    previewBlob.value = null;
+    return;
+  }
   try {
     const stored = await getLedgerAttachment('payment:' + rec.id);
+    if (currentToken !== loadToken) return;
     const items = paymentAttachmentItems(rec, stored);
     attachments.value = items;
-    if (items[0]?.blob) previewBlob.value = items[0].blob;
-  } catch { /* ignore attachment read issue */ }
+    previewBlob.value = items[0]?.blob || null;
+  } catch {
+    if (currentToken === loadToken) {
+      attachments.value = [];
+      previewBlob.value = null;
+    }
+  }
 }
 
 function hydrateDraft(rec) {
   if (!rec) return;
+  const cashExempt = isCashExemptRecord(rec);
   draft.date = rec.date || '';
   draft.seller = rec.seller || '';
   draft.payer = rec.payer || '';
-  draft.paymentMethod = rec.paymentMethod || '微信';
+  draft.paymentMethod = cashExempt ? (rec.paymentMethod || '现金') : (effectivePaymentMethod(rec) || '微信');
   draft.project = rec.project || '';
   draft.buyer = rec.buyer || '';
   draft.total = rec.total ?? '';
   draft.reimbursement = rec.reimbursement || '未报销';
   draft.invoiceState = invoiceStateOf(rec);
-  draft.cashWithoutEvidence = Boolean(rec.cashWithoutEvidence || rec.recordType === '现金无凭证');
+  draft.cashWithoutEvidence = cashExempt;
   draft.evidenceConfirmed = Boolean(rec.evidenceConfirmed);
   draft.team = rec.team || '';
   draft.deliveryNumber = rec.deliveryNumber || '';
@@ -91,23 +107,37 @@ function hydrateDraft(rec) {
     .map(l => ({ ...l }));
 }
 
+// 仅当切换记录 ID 或开关抽屉时重置视图与读取磁盘原件；同一条记录勾选「已核对」绝不触发重排或重读图片！
 watch(
-  () => [props.record, open.value],
-  ([rec, isOpen]) => {
-    editing.value = false;
-    fullPreviewOpen.value = false;
-    linkingPickerOpen.value = false;
-    selectedInvoiceKey.value = '';
-    if (rec && isOpen) {
-      hydrateDraft(rec);
-      loadRecordAttachments(rec);
+  () => [props.record?.id || '', open.value],
+  ([recId, isOpen], prev) => {
+    const prevId = prev?.[0] || '';
+    const prevOpen = prev?.[1] || false;
+    if (!isOpen || !recId) return;
+    if (recId !== prevId || !prevOpen) {
+      editing.value = false;
+      fullPreviewOpen.value = false;
+      linkingPickerOpen.value = false;
+      selectedInvoiceKey.value = '';
+      if (props.record) {
+        hydrateDraft(props.record);
+        loadRecordAttachments(props.record);
+      }
     }
   },
   { immediate: true }
 );
 
+function onDraftCashChange(checked) {
+  draft.cashWithoutEvidence = checked;
+  if (checked) {
+    draft.paymentMethod = '现金';
+  }
+}
+
 const statusPill = computed(() => (props.record ? recordStatusCapsule(props.record) : null));
 const invState = computed(() => invoiceStateOf(props.record));
+const eligibility = computed(() => (props.record ? checkReimbursementEligibility(props.record) : { ok: true, reason: '' }));
 
 const candidateInvoices = computed(() => {
   if (!props.record) return [];
@@ -136,6 +166,15 @@ function handleUnlinkInvoice() {
 
 function toggleReimbursement(nextStatus) {
   if (!props.record) return;
+  if (nextStatus === '已报销') {
+    const check = checkReimbursementEligibility(props.record);
+    if (!check.ok) {
+      toastWarn(check.reason);
+      hydrateDraft(props.record);
+      editing.value = true;
+      return;
+    }
+  }
   emit('save', { ...props.record, reimbursement: nextStatus });
 }
 
@@ -179,14 +218,16 @@ function saveEdits() {
       unitPrice: l.unitPrice ?? '',
       lineAmount: calcLineSubtotal(l) || amt,
     }));
+  const resolvedMethod = draft.cashWithoutEvidence ? (draft.paymentMethod || '现金') : draft.paymentMethod;
   const next = {
     ...props.record,
     date: draft.date,
     seller: String(draft.seller || '').trim(),
     payer: String(draft.payer || '').trim(),
-    paymentMethod: draft.paymentMethod,
-    project: draft.project,
-    buyer: draft.buyer,
+    paymentMethod: resolvedMethod,
+    project: String(draft.project || '').trim(),
+    allocation: String(draft.project || '').trim() ? '指定工地' : props.record.allocation,
+    buyer: String(draft.buyer || '').trim(),
     total: Math.round(amt * 100) / 100,
     reimbursement: draft.reimbursement,
     invoiceState: props.record.linkedLedgerKey ? 'linked_invoice' : draft.invoiceState,
@@ -199,6 +240,15 @@ function saveEdits() {
     lines: cleanLines,
     purpose: cleanLines.map(l => l.purpose).filter(Boolean).join(' / ') || props.record.purpose,
   };
+
+  if (next.reimbursement === '已报销') {
+    const check = checkReimbursementEligibility(next);
+    if (!check.ok) {
+      toastWarn(check.reason);
+      return;
+    }
+  }
+
   emit('save', next);
   editing.value = false;
   toast('已保存账目修改');
@@ -246,6 +296,14 @@ async function onUploadFile(event) {
               </p>
             </div>
             <div class="header-actions">
+              <button
+                v-if="allowTransferToPayment && !record.transferredPaymentId && !isInflowPayment(record)"
+                type="button"
+                class="outline-sm-btn"
+                @click="emit('transferToPayment', record)"
+              >
+                转入付款报销台账
+              </button>
               <button type="button" class="ghost-btn" @click="editing ? (editing = false) : (hydrateDraft(record), (editing = true))">
                 {{ editing ? '取消编辑' : '编辑' }}
               </button>
@@ -268,6 +326,12 @@ async function onUploadFile(event) {
               <div class="hero-amount ui-money" :class="{ 'is-inflow': isInflowPayment(record) }">
                 {{ isInflowPayment(record) ? '+' : '' }}¥{{ formatMoney(record.total) }}
               </div>
+            </div>
+
+            <!-- 报销缺失提示条（如现金免凭尚未填付款人或使用工地） -->
+            <div v-if="!editing && !isInflowPayment(record) && !eligibility.ok && eligibility.missingFields?.some(k => k === 'payer' || k === 'project')" class="missing-gate-hint">
+              <span>{{ eligibility.reason }}</span>
+              <button type="button" class="text-xs font-semibold text-amber-800 underline shrink-0" @click="hydrateDraft(record); editing = true">立即补全</button>
             </div>
 
             <!-- 待收发票跟踪与一键核销防重横幅 -->
@@ -327,7 +391,11 @@ async function onUploadFile(event) {
                 <label><span>发生日期</span><input v-model="draft.date" type="date" class="edit-input ui-money" /></label>
                 <label><span>实付金额</span><input v-model="draft.total" type="number" step="0.01" class="edit-input ui-money" /></label>
                 <label class="col-span-2"><span>收款方</span><input v-model="draft.seller" class="edit-input" /></label>
-                <label><span>付款人</span><input v-model="draft.payer" class="edit-input" /></label>
+                <label>
+                  <span>付款人 <b class="text-rose-600">*</b></span>
+                  <input v-model="draft.payer" list="drawer-payers" placeholder="报销必填" class="edit-input" />
+                  <datalist id="drawer-payers"><option v-for="p in directory.people" :key="p" :value="p" /></datalist>
+                </label>
                 <label>
                   <span>付款方式</span>
                   <select v-model="draft.paymentMethod" class="edit-input">
@@ -335,8 +403,8 @@ async function onUploadFile(event) {
                   </select>
                 </label>
                 <label>
-                  <span>使用工地</span>
-                  <input v-model="draft.project" list="drawer-projects" class="edit-input" />
+                  <span>使用工地 <b class="text-rose-600">*</b></span>
+                  <input v-model="draft.project" list="drawer-projects" placeholder="报销必填" class="edit-input" />
                   <datalist id="drawer-projects"><option v-for="p in directory.projects" :key="p" :value="p" /></datalist>
                 </label>
                 <label>
@@ -359,6 +427,11 @@ async function onUploadFile(event) {
                 <label class="col-span-2"><span>备注</span><input v-model="draft.note" class="edit-input" /></label>
               </div>
 
+              <label v-if="!isInflowPayment(record)" class="flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
+                <input :checked="draft.cashWithoutEvidence" type="checkbox" @change="onDraftCashChange($event.target.checked)" />
+                <span>现金免凭（勾选后自动将付款方式设为现金）</span>
+              </label>
+
               <div class="space-y-2">
                 <div class="flex items-center justify-between text-xs font-medium text-slate-600">
                   <span>编辑材料明细</span>
@@ -379,7 +452,7 @@ async function onUploadFile(event) {
               </div>
             </section>
 
-            <!-- 查看态：材料与费用明细表（表头与数字不换行） -->
+            <!-- 查看态：材料与费用明细表 -->
             <template v-else>
               <section class="detail-section">
                 <h4 class="section-heading">材料与费用明细</h4>
@@ -461,14 +534,14 @@ async function onUploadFile(event) {
                 </div>
 
                 <div v-else class="voucher-empty">
-                  <span>{{ record.cashWithoutEvidence || record.recordType === '现金无凭证' ? '已标记为现金无凭证，免除截图核对' : '暂未上传付款截图或回单' }}</span>
+                  <span>{{ isCashExemptRecord(record) ? '现金免凭（付款方式：现金）' : '暂未上传付款截图或回单' }}</span>
                   <button type="button" class="outline-sm-btn" @click="uploadInputRef?.click()">选择截图</button>
                 </div>
               </section>
 
               <!-- 双列元数据 -->
               <section class="meta-grid">
-                <div><span class="meta-label">付款人与方式：</span><strong class="meta-val">{{ formatPayerMethod(record.payer, record.paymentMethod) }}</strong></div>
+                <div><span class="meta-label">付款人与方式：</span><strong class="meta-val">{{ formatPayerMethod(record.payer, record.paymentMethod, record) }}</strong></div>
                 <div><span class="meta-label">归属公司：</span><strong class="meta-val">{{ record.buyer || '未指定' }}</strong></div>
                 <div><span class="meta-label">使用班组：</span><strong class="meta-val">{{ record.team || '未填写' }}</strong></div>
                 <div><span class="meta-label">送货单号：</span><strong class="meta-val ui-money">{{ record.deliveryNumber || '未填写' }}</strong></div>
@@ -501,432 +574,87 @@ async function onUploadFile(event) {
 
 <style scoped>
 .drawer-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 65;
+  position: fixed; inset: 0; z-index: 65;
   background: rgba(15, 23, 42, 0.16);
-  backdrop-filter: blur(1px);
 }
 .detail-drawer {
-  position: fixed;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  z-index: 66;
-  width: min(480px, 95vw);
-  background: #ffffff;
-  border-left: 1px solid #e2e8f0;
-  box-shadow: -12px 0 36px rgba(15, 23, 42, 0.08);
-  display: flex;
-  flex-direction: column;
-  outline: none;
+  position: fixed; top: 0; right: 0; bottom: 0; z-index: 66;
+  width: min(490px, 95vw); background: #ffffff; border-left: 1px solid #e2e8f0;
+  box-shadow: -12px 0 36px rgba(15, 23, 42, 0.08); display: flex; flex-direction: column; outline: none;
 }
 .drawer-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 16px 24px;
-  border-bottom: 1px solid #e2e8f0;
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 16px 24px; border-bottom: 1px solid #e2e8f0; flex-shrink: 0;
 }
-.drawer-title {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 650;
-  color: #0f172a;
-}
-.drawer-sub {
-  margin: 4px 0 0;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  color: #64748b;
-}
-.reimb-capsule {
-  padding: 1px 8px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 550;
-  white-space: nowrap;
-}
-.reimb-capsule.is-pending {
-  background: #fffbeb;
-  color: #b45309;
-}
-.reimb-capsule.is-done {
-  background: #ecfdf5;
-  color: #047857;
-}
-.header-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.ghost-btn {
-  height: 30px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: #475569;
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-.ghost-btn:hover {
-  background: #f1f5f9;
-  color: #0f172a;
-}
-.icon-close {
-  width: 30px;
-  height: 30px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: #64748b;
-  display: grid;
-  place-items: center;
-}
-.icon-close:hover {
-  background: #f1f5f9;
-  color: #0f172a;
-}
+.drawer-title { margin: 0; font-size: 16px; font-weight: 650; color: #0f172a; }
+.drawer-sub { margin: 4px 0 0; display: flex; align-items: center; gap: 8px; font-size: 12px; color: #64748b; }
+.reimb-capsule { padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 550; white-space: nowrap; }
+.reimb-capsule.is-pending { background: #fffbeb; color: #b45309; }
+.reimb-capsule.is-done { background: #ecfdf5; color: #047857; }
+.header-actions { display: flex; align-items: center; gap: 6px; }
+.ghost-btn { height: 30px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; color: #475569; font-size: 12px; font-weight: 500; white-space: nowrap; }
+.ghost-btn:hover { background: #f1f5f9; color: #0f172a; }
+.icon-close { width: 30px; height: 30px; border: 0; border-radius: 6px; background: transparent; color: #64748b; display: grid; place-items: center; }
+.icon-close:hover { background: #f1f5f9; color: #0f172a; }
 .drawer-body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 20px 24px;
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
+  flex: 1; min-height: 0; overflow-y: auto; padding: 20px 24px;
+  display: flex; flex-direction: column; gap: 18px; scrollbar-gutter: stable;
 }
-.hero-block {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 16px;
-  padding-bottom: 16px;
-  border-bottom: 1px solid #f1f5f9;
-}
-.hero-tags {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 6px;
-}
-.site-pill {
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: #f1f5f9;
-  color: #475569;
-  font-size: 11px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-.mini-status {
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 550;
-  white-space: nowrap;
-}
+.hero-block { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; padding-bottom: 14px; border-bottom: 1px solid #f1f5f9; }
+.hero-tags { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.site-pill { padding: 2px 8px; border-radius: 999px; background: #f1f5f9; color: #475569; font-size: 11px; font-weight: 500; white-space: nowrap; }
+.mini-status { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 550; white-space: nowrap; }
 .mini-status.tone-warn { background: #fffbeb; color: #b45309; }
 .mini-status.tone-ok { background: #ecfdf5; color: #047857; }
 .mini-status.tone-brand { background: #eff6ff; color: #1d4ed8; }
 .mini-status.tone-danger { background: #fff1f2; color: #be123c; }
 .mini-status.tone-neutral { background: #f1f5f9; color: #475569; }
-.hero-seller {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 650;
-  color: #0f172a;
-  line-height: 1.35;
+.hero-seller { margin: 0; font-size: 16px; font-weight: 650; color: #0f172a; line-height: 1.35; }
+.hero-amount { font-size: 22px; font-weight: 700; color: #0f172a; white-space: nowrap; }
+.hero-amount.is-inflow { color: #047857; }
+.missing-gate-hint {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 9px 12px; border-radius: 8px; background: #fffbeb; border: 1px solid #fde68a;
+  color: #92400e; font-size: 12px;
 }
-.hero-amount {
-  font-size: 22px;
-  font-weight: 700;
-  color: #0f172a;
-  white-space: nowrap;
-}
-.hero-amount.is-inflow {
-  color: #047857;
-}
-.invoice-banner {
-  padding: 12px 14px;
-  border-radius: 10px;
-  background: #eff6ff;
-  border: 1px solid #dbeafe;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.banner-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-.banner-pill {
-  display: inline-block;
-  padding: 2px 7px;
-  margin-right: 6px;
-  border-radius: 999px;
-  background: #fffbeb;
-  color: #b45309;
-  font-size: 11px;
-  font-weight: 600;
-}
-.banner-desc {
-  font-size: 12px;
-  color: #1e3a8a;
-}
-.candidate-box {
-  padding-top: 8px;
-  border-top: 1px solid #dbeafe;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.cand-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 7px 10px;
-  border-radius: 7px;
-  background: #ffffff;
-  font-size: 12px;
-}
-.manual-link-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 4px;
-}
-.linked-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 10px 14px;
-  border-radius: 10px;
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
-  font-size: 12px;
-}
-.primary-sm-btn {
-  height: 30px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 7px;
-  background: #2563eb;
-  color: #ffffff;
-  font-size: 12px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-.primary-sm-btn:hover:not(:disabled) {
-  background: #1d4ed8;
-}
-.outline-sm-btn {
-  height: 28px;
-  padding: 0 10px;
-  border: 1px solid #cbd5e1;
-  border-radius: 6px;
-  background: #ffffff;
-  color: #334155;
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-.outline-sm-btn:hover {
-  background: #f8fafc;
-}
-.detail-section {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.section-heading {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 650;
-  color: #1e293b;
-}
-.detail-table-wrap {
-  overflow-x: auto;
-  border: 1px solid #e2e8f0;
-  border-radius: 8px;
-}
-.detail-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 12px;
-}
-.detail-table th {
-  padding: 8px 10px;
-  background: #f8fafc;
-  border-bottom: 1px solid #e2e8f0;
-  color: #64748b;
-  font-weight: 500;
-  white-space: nowrap;
-  text-align: left;
-}
-.detail-table td {
-  padding: 9px 10px;
-  border-bottom: 1px solid #f1f5f9;
-  color: #1e293b;
-}
-.detail-table tbody tr:last-child td {
-  border-bottom: 0;
-}
-.purpose-cell {
-  min-width: 120px;
-}
-.nowrap-cell {
-  white-space: nowrap;
-}
-.voucher-card {
-  padding: 12px;
-  border-radius: 10px;
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.voucher-summary {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-.voucher-thumb {
-  width: 68px;
-  height: 48px;
-  border-radius: 6px;
-  overflow: hidden;
-  border: 1px solid #e2e8f0;
-  background: #ffffff;
-  flex-shrink: 0;
-  display: grid;
-  place-items: center;
-}
-.voucher-tag {
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: #ecfdf5;
-  color: #047857;
-  font-size: 11px;
-  font-weight: 550;
-}
-.full-preview-box {
-  max-height: 360px;
-  overflow: auto;
-  border-radius: 8px;
-  border: 1px solid #e2e8f0;
-  background: #ffffff;
-  padding: 8px;
-}
-.confirm-voucher-row {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 12px;
-  color: #334155;
-  cursor: pointer;
-}
-.voucher-empty {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 12px 14px;
-  border-radius: 8px;
-  background: #f8fafc;
-  border: 1px dashed #cbd5e1;
-  font-size: 12px;
-  color: #64748b;
-}
-.meta-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px 16px;
-  padding-top: 14px;
-  border-top: 1px solid #f1f5f9;
-  font-size: 12px;
-  color: #64748b;
-}
-.meta-val {
-  color: #1e293b;
-  font-weight: 500;
-}
-.edit-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 14px;
-  border-radius: 10px;
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
-}
-.edit-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-  font-size: 12px;
-  color: #475569;
-}
-.edit-grid label {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.edit-input {
-  height: 32px;
-  padding: 0 8px;
-  border-radius: 6px;
-  border: 1px solid #cbd5e1;
-  background: #ffffff;
-  color: #0f172a;
-  font-size: 12px;
-}
-.edit-line-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.drawer-footer {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 24px;
-  border-top: 1px solid #e2e8f0;
-  background: #fafbfd;
-}
-.status-switch-btn {
-  height: 26px;
-  padding: 0 9px;
-  border-radius: 999px;
-  border: 1px solid #cbd5e1;
-  background: #ffffff;
-  color: #475569;
-  font-size: 11px;
-}
-.status-switch-btn.active {
-  border-color: #2563eb;
-  background: #eff6ff;
-  color: #1d4ed8;
-  font-weight: 600;
-}
-.delete-link {
-  border: 0;
-  background: transparent;
-  color: #be123c;
-  font-size: 12px;
-  padding: 4px 6px;
-}
-.delete-link:hover {
-  text-decoration: underline;
-}
+.invoice-banner { padding: 12px 14px; border-radius: 10px; background: #eff6ff; border: 1px solid #dbeafe; display: flex; flex-direction: column; gap: 10px; }
+.banner-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.banner-pill { display: inline-block; padding: 2px 7px; margin-right: 6px; border-radius: 999px; background: #fffbeb; color: #b45309; font-size: 11px; font-weight: 600; }
+.banner-desc { font-size: 12px; color: #1e3a8a; }
+.candidate-box { padding-top: 8px; border-top: 1px solid #dbeafe; display: flex; flex-direction: column; gap: 6px; }
+.cand-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border-radius: 7px; background: #ffffff; font-size: 12px; }
+.manual-link-row { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
+.linked-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border-radius: 10px; background: #f8fafc; border: 1px solid #e2e8f0; font-size: 12px; }
+.primary-sm-btn { height: 30px; padding: 0 12px; border: 0; border-radius: 7px; background: #2563eb; color: #ffffff; font-size: 12px; font-weight: 600; white-space: nowrap; }
+.primary-sm-btn:hover:not(:disabled) { background: #1d4ed8; }
+.outline-sm-btn { height: 28px; padding: 0 10px; border: 1px solid #cbd5e1; border-radius: 6px; background: #ffffff; color: #334155; font-size: 12px; font-weight: 500; white-space: nowrap; }
+.outline-sm-btn:hover { background: #f8fafc; }
+.detail-section { display: flex; flex-direction: column; gap: 10px; }
+.section-heading { margin: 0; font-size: 13px; font-weight: 650; color: #1e293b; }
+.detail-table-wrap { overflow-x: auto; border: 1px solid #e2e8f0; border-radius: 8px; }
+.detail-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.detail-table th { padding: 8px 10px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; color: #64748b; font-weight: 500; white-space: nowrap; text-align: left; }
+.detail-table td { padding: 9px 10px; border-bottom: 1px solid #f1f5f9; color: #1e293b; }
+.detail-table tbody tr:last-child td { border-bottom: 0; }
+.purpose-cell { min-width: 120px; }
+.nowrap-cell { white-space: nowrap; }
+.voucher-card { padding: 12px; border-radius: 10px; background: #f8fafc; border: 1px solid #e2e8f0; display: flex; flex-direction: column; gap: 10px; }
+.voucher-summary { display: flex; align-items: center; gap: 12px; }
+.voucher-thumb { width: 68px; height: 48px; border-radius: 6px; overflow: hidden; border: 1px solid #e2e8f0; background: #ffffff; flex-shrink: 0; display: grid; place-items: center; }
+.voucher-tag { padding: 1px 7px; border-radius: 999px; background: #ecfdf5; color: #047857; font-size: 11px; font-weight: 550; }
+.full-preview-box { max-height: 360px; overflow: hidden; border-radius: 8px; background: #ffffff; }
+.confirm-voucher-row { display: flex; align-items: center; gap: 7px; font-size: 12px; color: #334155; cursor: pointer; }
+.voucher-empty { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 14px; border-radius: 8px; background: #f8fafc; border: 1px dashed #cbd5e1; font-size: 12px; color: #64748b; }
+.meta-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; padding-top: 14px; border-top: 1px solid #f1f5f9; font-size: 12px; color: #64748b; }
+.meta-val { color: #1e293b; font-weight: 500; }
+.edit-panel { display: flex; flex-direction: column; gap: 12px; padding: 14px; border-radius: 10px; background: #f8fafc; border: 1px solid #e2e8f0; }
+.edit-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; font-size: 12px; color: #475569; }
+.edit-grid label { display: flex; flex-direction: column; gap: 4px; }
+.edit-input { height: 32px; padding: 0 8px; border-radius: 6px; border: 1px solid #cbd5e1; background: #ffffff; color: #0f172a; font-size: 12px; }
+.edit-line-row { display: flex; align-items: center; gap: 6px; }
+.drawer-footer { display: flex; align-items: center; gap: 12px; padding: 12px 24px; border-top: 1px solid #e2e8f0; background: #fafbfd; flex-shrink: 0; }
+.status-switch-btn { height: 26px; padding: 0 9px; border-radius: 999px; border: 1px solid #cbd5e1; background: #ffffff; color: #475569; font-size: 11px; }
+.status-switch-btn.active { border-color: #2563eb; background: #eff6ff; color: #1d4ed8; font-weight: 600; }
+.delete-link { border: 0; background: transparent; color: #be123c; font-size: 12px; padding: 4px 6px; }
+.delete-link:hover { text-decoration: underline; }
 </style>

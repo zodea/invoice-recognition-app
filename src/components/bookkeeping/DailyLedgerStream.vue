@@ -69,8 +69,8 @@ const emit = defineEmits(['select', 'resetFilter']);
                 <span class="status-dot" aria-hidden="true"></span>
                 <span>{{ recordStatusCapsule(item).label }}</span>
               </span>
-              <span class="payer-meta" :title="formatPayerMethod(item.payer, item.paymentMethod)">
-                {{ formatPayerMethod(item.payer, item.paymentMethod) }}
+              <span class="payer-meta" :title="formatPayerMethod(item.payer, item.paymentMethod, item)">
+                {{ formatPayerMethod(item.payer, item.paymentMethod, item) }}
               </span>
             </div>
 

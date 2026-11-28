@@ -298,7 +298,7 @@ function invertSelect() {
           </div>
           <span v-if="invoiceStore.msg" class="block px-2 text-xs text-ink-soft" role="status">{{ invoiceStore.msg }}</span>
       </component>
-      <button type="button" class="ui-btn" @click="emit('open-bookkeeping', {})">记账与付款 <span class="ui-badge-brand">{{ (pendingPaymentCount || 0) + (pendingInvoicePaymentCount || 0) }}</span></button>
+      <button type="button" class="ui-btn" @click="emit('open-bookkeeping', {})">付款与报销 <span class="ui-badge-brand">{{ (pendingPaymentCount || 0) + (pendingInvoicePaymentCount || 0) }}</span></button>
       <button class="ui-btn" :disabled="!firstSupplement" @click="invoiceStore.matchSupplementHash = firstSupplement.hash">待匹配附件 <span class="ui-badge-brand">{{ pendingSupplements }}</span></button>
     </header>
     <div v-if="dragging" class="file-drag-notice" :class="{ rejected: dragRejected }" role="status">

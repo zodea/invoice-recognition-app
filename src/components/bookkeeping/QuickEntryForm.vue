@@ -1,6 +1,8 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, shallowRef, useTemplateRef } from 'vue';
 import AppIcon from '../AppIcon.vue';
+import EvidenceDocument from '../EvidenceDocument.vue';
+import EvidenceThumbnail from '../EvidenceThumbnail.vue';
 import SupplierMatch from '../SupplierMatch.vue';
 import { directory, saveDirectory, suggestAllocation } from '../../lib/expense-directory.js';
 import { formatMoney } from '../../lib/format.js';
@@ -29,6 +31,8 @@ const filePickerRef = useTemplateRef('filePicker');
 const recognizing = shallowRef(false);
 const dragActive = shallowRef(false);
 const pendingEvidence = shallowRef(null);
+const inlinePreviewOpen = shallowRef(true);
+const modalPreviewOpen = shallowRef(false);
 const newProjectName = shallowRef('');
 const addingProject = shallowRef(false);
 
@@ -76,6 +80,13 @@ function syncCalculatedAmount() {
 function onLineInput() {
   form.amountManual = false;
   syncCalculatedAmount();
+}
+
+function onCashCheckChange(checked) {
+  form.cashWithoutEvidence = checked;
+  if (checked) {
+    form.paymentMethod = '现金';
+  }
 }
 
 function addLine() {
@@ -131,6 +142,8 @@ function applySellerIntelligence(sellerName) {
 async function processEvidenceFile(file) {
   if (!file || recognizing.value) return;
   recognizing.value = true;
+  pendingEvidence.value = { file, fields: {}, warnings: [] };
+  inlinePreviewOpen.value = true;
   try {
     const candidate = await recognizePaymentEvidenceFile(file);
     pendingEvidence.value = candidate;
@@ -152,10 +165,10 @@ async function processEvidenceFile(file) {
       }
     }
     const hintParts = [form.seller, form.amount ? `¥${form.amount}` : ''].filter(Boolean);
-    toastInfo(hintParts.length ? `已识别凭证：${hintParts.join(' · ')}` : '已添加凭证原件，请补全金额与收款方');
+    toastInfo(hintParts.length ? `已识别凭证：${hintParts.join(' · ')}` : '已载入原件预览，可对照原图补全信息');
   } catch (err) {
     pendingEvidence.value = { file, fields: {}, warnings: [err.message] };
-    toastWarn('已附原件，自动识别未完成：' + (err?.message || err));
+    toastWarn('已载入原件预览，自动识别未完成：' + (err?.message || err));
   } finally {
     recognizing.value = false;
   }
@@ -201,7 +214,7 @@ function handleSubmit() {
       inflowKind: form.inflowKind,
       date: form.date,
       payer: form.payer,
-      paymentMethod: form.paymentMethod,
+      paymentMethod: form.cashWithoutEvidence ? '现金' : form.paymentMethod,
       project: form.kind === 'personal_expense' ? PERSONAL_PROJECT_LABEL : form.project,
       buyer: form.buyer,
       seller: form.seller,
@@ -220,6 +233,7 @@ function handleSubmit() {
       form.cashWithoutEvidence = false;
       form.lines = [emptyLine()];
       pendingEvidence.value = null;
+      modalPreviewOpen.value = false;
     },
   });
 }
@@ -256,10 +270,27 @@ function handleSubmit() {
         <button type="button" role="tab" :aria-selected="form.kind === 'inflow'" :class="{ active: form.kind === 'inflow' }" @click="form.kind = 'inflow'">备用金/回款</button>
       </div>
 
-      <div v-if="pendingEvidence" class="attached-pill">
-        <AppIcon name="paperclip" :size="13" />
-        <span class="truncate">{{ pendingEvidence.file.name }}</span>
-        <button type="button" class="pill-remove" aria-label="移除凭证" @click="pendingEvidence = null">×</button>
+      <!-- 上传文件后可直接内嵌对照原件或放大查看（解决忘记内容无法查看的问题） -->
+      <div v-if="pendingEvidence" class="attached-preview-card">
+        <div class="attached-header">
+          <button type="button" class="thumb-trigger" title="点击放大查看原件" @click="modalPreviewOpen = true">
+            <EvidenceThumbnail :file="pendingEvidence.file" />
+          </button>
+          <div class="min-w-0 flex-1">
+            <div class="attached-filename" :title="pendingEvidence.file.name">{{ pendingEvidence.file.name }}</div>
+            <div class="attached-actions">
+              <button type="button" class="link-action" @click="inlinePreviewOpen = !inlinePreviewOpen">
+                {{ inlinePreviewOpen ? '收起对照图' : '展开对照图' }}
+              </button>
+              <span>·</span>
+              <button type="button" class="link-action" @click="modalPreviewOpen = true">大图查看</button>
+            </div>
+          </div>
+          <button type="button" class="pill-remove" aria-label="移除凭证" title="移除凭证" @click="pendingEvidence = null">×</button>
+        </div>
+        <div v-if="inlinePreviewOpen" class="inline-evidence-box">
+          <EvidenceDocument :file="pendingEvidence.file" />
+        </div>
       </div>
 
       <!-- 第一行：日期 · 付款人 · 方式 -->
@@ -425,8 +456,8 @@ function handleSubmit() {
 
       <div v-if="form.kind !== 'inflow'" class="cash-row">
         <label class="cash-check">
-          <input v-model="form.cashWithoutEvidence" type="checkbox" />
-          <span>现金支付无电子凭证</span>
+          <input :checked="form.cashWithoutEvidence" type="checkbox" @change="onCashCheckChange($event.target.checked)" />
+          <span>现金免凭（自动设为现金方式）</span>
         </label>
         <span v-if="linesTotal > 0" class="ui-money text-xs text-slate-400">明细合计 ¥{{ formatMoney(linesTotal) }}</span>
       </div>
@@ -437,6 +468,23 @@ function handleSubmit() {
         {{ saving ? '正在保存…' : '保存记一笔' }}
       </button>
     </footer>
+
+    <!-- 高清大图查看弹窗 -->
+    <DialogRoot v-model:open="modalPreviewOpen">
+      <DialogPortal>
+        <DialogOverlay class="preview-modal-overlay" />
+        <DialogContent v-if="pendingEvidence" class="preview-modal-content">
+          <header class="preview-modal-head">
+            <DialogTitle class="text-sm font-semibold truncate">{{ pendingEvidence.file.name }}</DialogTitle>
+            <DialogClose class="scan-btn">关闭</DialogClose>
+          </header>
+          <DialogDescription class="sr-only">查看上传的凭证原件大图</DialogDescription>
+          <div class="preview-modal-body">
+            <EvidenceDocument :file="pendingEvidence.file" fill-height />
+          </div>
+        </DialogContent>
+      </DialogPortal>
+    </DialogRoot>
   </section>
 </template>
 
@@ -451,337 +499,118 @@ function handleSubmit() {
   min-height: 0;
   transition: background-color 0.15s ease;
 }
-.quick-entry-pane.is-dragging {
-  background: #eff6ff;
-}
+.quick-entry-pane.is-dragging { background: #eff6ff; }
 .entry-scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 20px 22px;
+  padding: 18px 22px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 13px;
+  scrollbar-gutter: stable;
 }
-.entry-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.entry-title {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 650;
-  color: #0f172a;
-}
+.entry-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.entry-title { margin: 0; font-size: 14px; font-weight: 650; color: #0f172a; }
 .scan-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 30px;
-  padding: 0 10px;
-  border-radius: 6px;
-  border: 1px solid #cbd5e1;
-  background: #ffffff;
-  color: #334155;
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
+  display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 10px;
+  border-radius: 6px; border: 1px solid #cbd5e1; background: #ffffff; color: #334155;
+  font-size: 12px; font-weight: 500; white-space: nowrap;
 }
-.scan-btn:hover:not(:disabled) {
-  background: #f8fafc;
-  border-color: #94a3b8;
-}
+.scan-btn:hover:not(:disabled) { background: #f8fafc; border-color: #94a3b8; }
 .kind-segmented {
-  display: inline-grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  padding: 3px;
-  border-radius: 999px;
-  background: #f1f5f9;
-  border: 1px solid #e2e8f0;
+  display: inline-grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 3px; border-radius: 999px; background: #f1f5f9; border: 1px solid #e2e8f0;
 }
 .kind-segmented button {
-  height: 29px;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: #475569;
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-  transition: background-color 0.15s ease, color 0.15s ease;
+  height: 29px; border: 0; border-radius: 999px; background: transparent;
+  color: #475569; font-size: 12px; font-weight: 500; white-space: nowrap;
 }
 .kind-segmented button.active {
-  background: #eff6ff;
-  color: #1d4ed8;
-  font-weight: 600;
+  background: #eff6ff; color: #1d4ed8; font-weight: 600;
   box-shadow: 0 1px 2px rgba(37, 99, 235, 0.08);
 }
-.attached-pill {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
-  border-radius: 8px;
-  background: #eff6ff;
+.attached-preview-card {
+  border-radius: 9px;
   border: 1px solid #bfdbfe;
-  color: #1d4ed8;
-  font-size: 12px;
-}
-.pill-remove {
-  margin-left: auto;
-  border: 0;
-  background: transparent;
-  color: #64748b;
-  font-size: 14px;
-  padding: 0 2px;
-}
-.row-three {
-  display: grid;
-  grid-template-columns: 1.35fr 1.05fr 0.9fr;
-  gap: 10px;
-}
-.row-two {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-.field-block {
+  background: #f8fbff;
+  padding: 8px 10px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-}
-.field-caption-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-.field-caption {
-  font-size: 12px;
-  font-weight: 500;
-  color: #475569;
-  white-space: nowrap;
-}
-.recent-pins {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-}
-.site-pin-capsule {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  height: 22px;
-  padding: 0 8px;
-  border-radius: 999px;
-  border: 1px solid #dbeafe;
-  background: #eff6ff;
-  color: #1d4ed8;
-  font-size: 11px;
-  font-weight: 500;
-  max-width: 108px;
-}
-.site-pin-capsule:hover {
-  background: #dbeafe;
-}
-.site-pin-capsule.is-selected {
-  background: #2563eb;
-  border-color: #2563eb;
-  color: #ffffff;
-}
-.pin-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.quick-add-link {
-  border: 0;
-  background: transparent;
-  color: #2563eb;
-  font-size: 11px;
-  padding: 0 2px;
-  white-space: nowrap;
-}
-.inline-project-add {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.hl-input {
-  width: 100%;
-  min-width: 0;
-  height: 35px;
-  padding: 0 10px;
-  border-radius: 7px;
-  border: 1px solid #cbd5e1;
-  background: #ffffff;
-  color: #0f172a;
-  font-size: 13px;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
-}
-.hl-input:focus {
-  outline: none;
-  border-color: #2563eb;
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
-}
-.amount-emphasis {
-  font-size: 15px;
-  font-weight: 650;
-}
-.personal-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
   gap: 8px;
-  padding: 9px 12px;
-  border-radius: 8px;
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
-  font-size: 12px;
-  color: #334155;
 }
-.personal-sub {
-  color: #64748b;
-  white-space: nowrap;
+.attached-header { display: flex; align-items: center; gap: 10px; }
+.thumb-trigger {
+  width: 52px; height: 40px; border-radius: 6px; border: 1px solid #dbeafe;
+  background: #ffffff; overflow: hidden; padding: 0; flex-shrink: 0; display: grid; place-items: center;
 }
-.add-line-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  border: 0;
-  background: transparent;
-  color: #2563eb;
-  font-size: 12px;
-  font-weight: 500;
-  padding: 0;
-  white-space: nowrap;
+.attached-filename { font-size: 12px; font-weight: 600; color: #1e3a8a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attached-actions { display: flex; align-items: center; gap: 6px; margin-top: 2px; font-size: 11px; color: #94a3b8; }
+.link-action { border: 0; background: transparent; padding: 0; color: #2563eb; font-size: 11px; font-weight: 500; }
+.link-action:hover { text-decoration: underline; }
+.inline-evidence-box { max-height: 210px; overflow: hidden; border-radius: 7px; background: #ffffff; }
+.inline-evidence-box :deep(.evidence-viewport) { max-height: 170px; min-height: 120px; }
+.pill-remove { margin-left: auto; border: 0; background: transparent; color: #64748b; font-size: 16px; padding: 0 4px; }
+.row-three { display: grid; grid-template-columns: 1.35fr 1.05fr 0.9fr; gap: 10px; }
+.row-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.field-block { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.field-caption-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.field-caption { font-size: 12px; font-weight: 500; color: #475569; white-space: nowrap; }
+.recent-pins { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.site-pin-capsule {
+  display: inline-flex; align-items: center; gap: 3px; height: 22px; padding: 0 8px;
+  border-radius: 999px; border: 1px solid #dbeafe; background: #eff6ff; color: #1d4ed8;
+  font-size: 11px; font-weight: 500; max-width: 108px;
 }
-.add-line-btn:hover {
-  color: #1d4ed8;
+.site-pin-capsule:hover { background: #dbeafe; }
+.site-pin-capsule.is-selected { background: #2563eb; border-color: #2563eb; color: #ffffff; }
+.pin-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.quick-add-link { border: 0; background: transparent; color: #2563eb; font-size: 11px; padding: 0 2px; white-space: nowrap; }
+.inline-project-add { display: flex; align-items: center; gap: 6px; }
+.hl-input {
+  width: 100%; min-width: 0; height: 35px; padding: 0 10px; border-radius: 7px;
+  border: 1px solid #cbd5e1; background: #ffffff; color: #0f172a; font-size: 13px;
 }
-.mini-lines-wrap {
-  border: 1px solid #e2e8f0;
-  border-radius: 8px;
-  overflow-x: auto;
-  background: #ffffff;
+.hl-input:focus { outline: none; border-color: #2563eb; box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12); }
+.amount-emphasis { font-size: 15px; font-weight: 650; }
+.personal-banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 9px 12px; border-radius: 8px; background: #f8fafc; border: 1px solid #e2e8f0; font-size: 12px; color: #334155;
 }
-.mini-lines-table {
-  width: 100%;
-  min-width: 320px;
-  border-collapse: collapse;
-  font-size: 12px;
-}
-.mini-lines-table th {
-  padding: 7px 6px;
-  background: #f8fafc;
-  border-bottom: 1px solid #e2e8f0;
-  color: #64748b;
-  font-weight: 500;
-  white-space: nowrap;
-  text-align: left;
-}
+.personal-sub { color: #64748b; white-space: nowrap; }
+.add-line-btn { display: inline-flex; align-items: center; gap: 3px; border: 0; background: transparent; color: #2563eb; font-size: 12px; font-weight: 500; padding: 0; white-space: nowrap; }
+.mini-lines-wrap { border: 1px solid #e2e8f0; border-radius: 8px; overflow-x: auto; background: #ffffff; }
+.mini-lines-table { width: 100%; min-width: 320px; border-collapse: collapse; font-size: 12px; }
+.mini-lines-table th { padding: 7px 6px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; color: #64748b; font-weight: 500; white-space: nowrap; text-align: left; }
 .mini-lines-table th.col-unit { width: 44px; text-align: center; }
 .mini-lines-table th.col-qty { width: 54px; text-align: right; }
 .mini-lines-table th.col-price { width: 64px; text-align: right; }
 .mini-lines-table th.col-sub { width: 64px; text-align: right; }
 .mini-lines-table th.col-del { width: 24px; }
-.mini-lines-table td {
-  padding: 4px 4px;
-  border-bottom: 1px solid #f1f5f9;
-  vertical-align: middle;
+.mini-lines-table td { padding: 4px 4px; border-bottom: 1px solid #f1f5f9; vertical-align: middle; }
+.mini-lines-table tbody tr:last-child td { border-bottom: 0; }
+.mini-lines-table td.col-sub { padding-right: 6px; text-align: right; color: #334155; font-weight: 500; white-space: nowrap; }
+.cell-input { width: 100%; min-width: 0; height: 28px; padding: 0 5px; border: 1px solid transparent; border-radius: 5px; background: transparent; color: #0f172a; font-size: 12px; }
+.cell-input:focus { outline: none; border-color: #93c5fd; background: #f8fafc; }
+.del-line-btn { width: 20px; height: 20px; border: 0; border-radius: 4px; background: transparent; color: #94a3b8; font-size: 14px; line-height: 1; }
+.del-line-btn:hover { background: #fee2e2; color: #be123c; }
+.cash-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.cash-check { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: #475569; cursor: pointer; }
+.entry-footer { padding: 14px 22px; border-top: 1px solid #e2e8f0; background: #ffffff; }
+.submit-cta { width: 100%; height: 38px; border: 0; border-radius: 999px; background: #2563eb; color: #ffffff; font-size: 13px; font-weight: 600; }
+.submit-cta:hover:not(:disabled) { background: #1d4ed8; }
+.submit-cta:disabled { opacity: 0.55; cursor: not-allowed; }
+.preview-modal-overlay { position: fixed; inset: 0; z-index: 80; background: rgba(15, 23, 42, 0.35); }
+.preview-modal-content {
+  position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 81;
+  width: min(880px, 94vw); height: min(760px, 90dvh); background: #ffffff; border-radius: 10px;
+  box-shadow: 0 20px 60px rgba(15, 23, 42, 0.25); display: flex; flex-direction: column; overflow: hidden;
 }
-.mini-lines-table tbody tr:last-child td {
-  border-bottom: 0;
-}
-.mini-lines-table td.col-sub {
-  padding-right: 6px;
-  text-align: right;
-  color: #334155;
-  font-weight: 500;
-  white-space: nowrap;
-}
-.cell-input {
-  width: 100%;
-  min-width: 0;
-  height: 28px;
-  padding: 0 5px;
-  border: 1px solid transparent;
-  border-radius: 5px;
-  background: transparent;
-  color: #0f172a;
-  font-size: 12px;
-}
-.cell-input:focus {
-  outline: none;
-  border-color: #93c5fd;
-  background: #f8fafc;
-}
-.del-line-btn {
-  width: 20px;
-  height: 20px;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: #94a3b8;
-  font-size: 14px;
-  line-height: 1;
-}
-.del-line-btn:hover {
-  background: #fee2e2;
-  color: #be123c;
-}
-.cash-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.cash-check {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 12px;
-  color: #475569;
-  cursor: pointer;
-}
-.entry-footer {
-  padding: 14px 22px;
-  border-top: 1px solid #e2e8f0;
-  background: #ffffff;
-}
-.submit-cta {
-  width: 100%;
-  height: 38px;
-  border: 0;
-  border-radius: 999px;
-  background: #2563eb;
-  color: #ffffff;
-  font-size: 13px;
-  font-weight: 600;
-  transition: background-color 0.15s ease;
-}
-.submit-cta:hover:not(:disabled) {
-  background: #1d4ed8;
-}
-.submit-cta:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
+.preview-modal-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; border-bottom: 1px solid #e2e8f0; }
+.preview-modal-body { flex: 1; min-height: 0; padding: 12px; display: flex; flex-direction: column; overflow: hidden; }
 input[type="number"]::-webkit-inner-spin-button,
-input[type="number"]::-webkit-outer-spin-button {
-  -webkit-appearance: none;
-  margin: 0;
-}
+input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 @media (max-width: 960px) {
-  .quick-entry-pane {
-    width: 100%;
-    border-right: 0;
-    border-bottom: 1px solid #e2e8f0;
-  }
+  .quick-entry-pane { width: 100%; border-right: 0; border-bottom: 1px solid #e2e8f0; }
 }
 </style>

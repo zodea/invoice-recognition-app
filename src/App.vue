@@ -6,6 +6,7 @@ import { invoiceStore } from './invoiceStore.js';
 import { loadBookkeepingPrefs, saveBookkeepingPrefs } from './lib/bookkeeping.js';
 import { pendingInvoicePaymentCount, pendingPaymentCount } from './lib/payment-store.js';
 
+const PaymentWorkbenchView = defineAsyncComponent(() => import('./views/PaymentWorkbenchView.vue'));
 const DeliveryView = defineAsyncComponent(() => import('./views/DeliveryView.vue'));
 const InvoiceLedgerView = defineAsyncComponent(() => import('./views/InvoiceLedgerView.vue'));
 const ExpenseDirectoryView = defineAsyncComponent(() => import('./views/ExpenseDirectoryView.vue'));
@@ -23,7 +24,7 @@ function tableView(loadView) {
 const SupplierView = tableView(() => import('./views/SupplierView.vue'));
 const PriceCompareView = tableView(() => import('./views/PriceCompareView.vue'));
 
-const bookkeepingRef = useTemplateRef('bookkeepingRef');
+const paymentWorkbenchRef = useTemplateRef('paymentWorkbenchRef');
 const settingsOpen = shallowRef(false);
 const initialPrefs = loadBookkeepingPrefs();
 const sidebarCollapsed = shallowRef(initialPrefs.sidebarCollapsed);
@@ -35,7 +36,7 @@ function toggleSidebar() {
 }
 
 const ledgerBuyerCheck = shallowRef('all');
-const view = shallowRef('bookkeeping'); // 默认启动进入「记账与付款」
+const view = shallowRef('bookkeeping'); // 默认启动进入「每日记账」
 watch(view, value => {
   if (value !== 'ledger') ledgerBuyerCheck.value = 'all';
 });
@@ -45,13 +46,13 @@ function inspectBuyerIssues() {
   view.value = 'ledger';
 }
 
-async function openBookkeepingTarget(payload = {}) {
-  view.value = 'bookkeeping';
+async function openPaymentTarget(payload = {}) {
+  view.value = 'payments';
   await nextTick();
-  await bookkeepingRef.value?.openExternalFilesOrRecord(payload.files, payload.id);
+  await paymentWorkbenchRef.value?.openExternalFilesOrRecord(payload.files, payload.id);
 }
 
-const bookkeepingTodoCount = computed(
+const paymentTodoCount = computed(
   () => (pendingInvoicePaymentCount.value || 0) + (pendingPaymentCount.value || 0)
 );
 
@@ -60,7 +61,8 @@ const navGroups = computed(() => [
     id: 'finance',
     title: '日常账务',
     items: [
-      { id: 'bookkeeping', label: '记账与付款', icon: 'book', badge: bookkeepingTodoCount.value },
+      { id: 'bookkeeping', label: '每日记账', icon: 'book', badge: 0 },
+      { id: 'payments', label: '付款与报销', icon: 'payment', badge: paymentTodoCount.value },
       { id: 'invoice', label: '发票工作台', icon: 'invoice', badge: 0 },
       { id: 'ledger', label: '历史进项台账', icon: 'ledger', badge: 0 },
     ],
@@ -145,7 +147,7 @@ function moveTabFocus(event) {
             @focus="view = tab.id"
             @click="view = tab.id"
           >
-            <AppIcon :name="tab.icon" :size="17" />
+            <AppIcon :name="tab.icon" :size="17" class="nav-item-icon" />
             <span v-show="!sidebarCollapsed" class="nav-item-text">{{ tab.label }}</span>
             <small v-if="!sidebarCollapsed && tab.badge > 0" class="nav-badge ui-money">{{ tab.badge }}</small>
             <span v-else-if="sidebarCollapsed && tab.badge > 0" class="nav-dot" aria-hidden="true"></span>
@@ -161,13 +163,13 @@ function moveTabFocus(event) {
           title="云识别与数据备份设置"
           @click="settingsOpen = true"
         >
-          <AppIcon name="settings" :size="17" />
+          <AppIcon name="settings" :size="17" class="nav-item-icon" />
           <span v-show="!sidebarCollapsed" class="nav-item-text">设置</span>
         </button>
       </div>
     </header>
 
-    <main class="app-main" :class="{ 'flush-main': view === 'bookkeeping' }">
+    <main class="app-main" :class="{ 'flush-main': view === 'bookkeeping' || view === 'payments' }">
       <div
         v-for="tab in allTabs"
         :key="tab.id"
@@ -181,13 +183,17 @@ function moveTabFocus(event) {
       >
         <BookkeepingView
           v-if="tab.id === 'bookkeeping'"
-          ref="bookkeepingRef"
           :active="view === 'bookkeeping'"
+          @open-payments-tab="view = 'payments'"
+        />
+        <PaymentWorkbenchView
+          v-else-if="tab.id === 'payments' && (view === 'payments' || paymentWorkbenchRef)"
+          ref="paymentWorkbenchRef"
         />
         <InvoiceView
           v-else-if="tab.id === 'invoice'"
           :active="view === 'invoice'"
-          @open-bookkeeping="openBookkeepingTarget"
+          @open-bookkeeping="openPaymentTarget"
         />
         <template v-else-if="view === tab.id">
           <InvoiceLedgerView v-if="view === 'ledger'" :initial-buyer-check="ledgerBuyerCheck" />
@@ -239,88 +245,28 @@ function moveTabFocus(event) {
   gap: 9px;
   flex-shrink: 0;
 }
-.app-shell.is-collapsed .app-brand {
-  justify-content: center;
-  padding: 0 6px;
-}
-.app-shell.is-collapsed .app-brand-mark {
-  display: none;
-}
+.app-shell.is-collapsed .app-brand { justify-content: center; padding: 0 6px; }
+.app-shell.is-collapsed .app-brand-mark { display: none; }
 .app-brand-mark {
-  width: 28px;
-  height: 28px;
-  border-radius: 7px;
-  background: #eff6ff;
-  border: 1px solid #dbeafe;
-  color: #2563eb;
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
+  width: 28px; height: 28px; border-radius: 7px;
+  background: #eff6ff; border: 1px solid #dbeafe; color: #2563eb;
+  display: grid; place-items: center; flex-shrink: 0;
 }
-.app-brand-text {
-  min-width: 0;
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  line-height: 1.2;
-}
-.app-brand-text strong {
-  font-size: 14px;
-  font-weight: 650;
-  color: #0f172a;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.app-brand-text small {
-  font-size: 11px;
-  color: #64748b;
-  font-weight: 400;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
+.app-brand-text { min-width: 0; flex: 1; display: flex; flex-direction: column; line-height: 1.2; }
+.app-brand-text strong { font-size: 14px; font-weight: 650; color: #0f172a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.app-brand-text small { font-size: 11px; color: #64748b; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sidebar-collapse-btn {
-  width: 28px;
-  height: 28px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: #64748b;
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
+  width: 28px; height: 28px; border: 0; border-radius: 6px;
+  background: transparent; color: #64748b; display: grid; place-items: center; flex-shrink: 0;
 }
-.sidebar-collapse-btn:hover {
-  background: #e2e8f0;
-  color: #0f172a;
-}
+.sidebar-collapse-btn:hover { background: #e2e8f0; color: #0f172a; }
 .app-navigation {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 12px 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
+  flex: 1; min-height: 0; overflow-y: auto; padding: 12px 10px;
+  display: flex; flex-direction: column; gap: 14px;
 }
-.nav-group {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-.nav-group-label {
-  padding: 0 10px 4px;
-  font-size: 11px;
-  font-weight: 550;
-  color: #94a3b8;
-  letter-spacing: 0.02em;
-}
-.nav-group-divider {
-  height: 1px;
-  margin: 2px 6px 6px;
-  background: #e2e8f0;
-}
+.nav-group { display: flex; flex-direction: column; gap: 3px; }
+.nav-group-label { padding: 0 10px 4px; font-size: 11px; font-weight: 550; color: #94a3b8; letter-spacing: 0.02em; }
+.nav-group-divider { height: 1px; margin: 2px 6px 6px; background: #e2e8f0; }
 .app-nav-item {
   position: relative;
   display: flex;
@@ -335,27 +281,15 @@ function moveTabFocus(event) {
   background: transparent;
   font-size: 13px;
   font-weight: 500;
+  text-align: left;
   white-space: nowrap;
   transition: background-color 0.15s ease, color 0.15s ease;
 }
-.app-shell.is-collapsed .app-nav-item {
-  justify-content: center;
-  padding: 0;
-}
-.app-nav-item:hover {
-  background: #eef2f6;
-  color: #0f172a;
-}
-.app-nav-item[data-state="active"] {
-  background: #eff6ff;
-  color: #1d4ed8;
-  font-weight: 600;
-}
-.nav-item-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
+.app-shell.is-collapsed .app-nav-item { justify-content: center; padding: 0; }
+.app-nav-item:hover { background: #eef2f6; color: #0f172a; }
+.app-nav-item[data-state="active"] { background: #eff6ff; color: #1d4ed8; font-weight: 600; }
+.nav-item-icon { flex-shrink: 0; }
+.nav-item-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
 .nav-badge {
   margin-left: auto;
   padding: 1px 7px;
@@ -365,85 +299,24 @@ function moveTabFocus(event) {
   color: #b45309;
   font-size: 11px;
   font-weight: 600;
-}
-.app-nav-item[data-state="active"] .nav-badge {
-  background: #dbeafe;
-  border-color: #bfdbfe;
-  color: #1d4ed8;
-}
-.nav-dot {
-  position: absolute;
-  top: 7px;
-  right: 9px;
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: #f59e0b;
-}
-.app-sidebar-bottom {
-  padding: 8px 10px 10px;
-  border-top: 1px solid #e2e8f0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
   flex-shrink: 0;
 }
+.app-nav-item[data-state="active"] .nav-badge { background: #dbeafe; border-color: #bfdbfe; color: #1d4ed8; }
+.nav-dot { position: absolute; top: 7px; right: 9px; width: 6px; height: 6px; border-radius: 999px; background: #f59e0b; }
+.app-sidebar-bottom { padding: 8px 10px 10px; border-top: 1px solid #e2e8f0; display: flex; flex-direction: column; gap: 2px; flex-shrink: 0; }
 .app-main {
-  min-width: 0;
-  min-height: 0;
-  height: 100dvh;
-  padding: 12px;
-  background: #f8fafc;
-  display: flex;
-  flex-direction: column;
-  overflow-y: auto;
-  box-sizing: border-box;
+  min-width: 0; min-height: 0; height: 100dvh; padding: 12px;
+  background: #f8fafc; display: flex; flex-direction: column; overflow-y: auto; box-sizing: border-box;
 }
-.app-main.flush-main {
-  padding: 0;
-  background: #ffffff;
-  overflow: hidden;
-}
-.tab-panel[data-state="active"] {
-  flex: 1 0 0;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-.tab-panel[data-state="inactive"] {
-  display: none;
-}
+.app-main.flush-main { padding: 0; background: #ffffff; overflow: hidden; }
+.tab-panel[data-state="active"] { flex: 1 0 0; min-height: 0; display: flex; flex-direction: column; }
+.tab-panel[data-state="inactive"] { display: none; }
 @media (max-width: 760px) {
-  .app-shell,
-  .app-shell.is-collapsed {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
-  }
-  .app-sidebar {
-    height: auto;
-    border-right: 0;
-    border-bottom: 1px solid #e2e8f0;
-  }
-  .app-navigation {
-    flex-direction: row;
-    overflow-x: auto;
-    padding: 6px 10px;
-    gap: 8px;
-  }
-  .nav-group {
-    flex-direction: row;
-    align-items: center;
-  }
-  .nav-group-label,
-  .nav-group-divider,
-  .sidebar-collapse-btn {
-    display: none;
-  }
-  .app-sidebar-bottom {
-    display: none;
-  }
-  .app-main {
-    height: auto;
-  }
+  .app-shell, .app-shell.is-collapsed { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .app-sidebar { height: auto; border-right: 0; border-bottom: 1px solid #e2e8f0; }
+  .app-navigation { flex-direction: row; overflow-x: auto; padding: 6px 10px; gap: 8px; }
+  .nav-group { flex-direction: row; align-items: center; }
+  .nav-group-label, .nav-group-divider, .sidebar-collapse-btn, .app-sidebar-bottom { display: none; }
+  .app-main { height: auto; }
 }
 </style>

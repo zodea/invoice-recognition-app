@@ -56,7 +56,7 @@ export function createDiskStorage(initial, write, onState = () => {}) {
 // Reject corrupt known business stores rather than silently loading empty arrays.
 export function validateStoredValues(values) {
   const objects = ['invoiceLedger.v1', 'expenseDirectory.v1', 'priceCompareManualGroups', 'expenseAssignmentBackup.v1', 'appSettings.v1', 'bookkeepingPrefs.v1'];
-  const arrays = ['paymentRecords.v1', 'supplierDb.v1', 'invoiceLedgerTrash.v1', 'invoiceSupplements.v1', 'invoiceLedgerTrashCleanup.v1', 'deliveryPartitions.v1'];
+  const arrays = ['paymentRecords.v1', 'dailyJournal.v1', 'supplierDb.v1', 'invoiceLedgerTrash.v1', 'invoiceSupplements.v1', 'invoiceLedgerTrashCleanup.v1', 'deliveryPartitions.v1'];
   for (const [key, raw] of Object.entries(values)) {
     if (!objects.includes(key) && !arrays.includes(key)) continue;
     let parsed;
