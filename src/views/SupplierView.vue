@@ -122,20 +122,20 @@ async function onImportPick([file]) {
 </script>
 
 <template>
-  <div class="flex flex-col gap-3">
-    <div class="panel p-3 flex items-center gap-2.5 flex-wrap">
-      <h2 class="m-0 text-[15px] font-700">分供方资料库</h2>
-      <span class="text-ink-soft text-xs">共 {{ db.list.length }} 家；供送货单文件夹简称映射、单价对比与对账使用</span>
-      <div class="ml-auto flex items-center gap-2 flex-wrap">
-        <select v-model="typeFilter" class="field-input supplier-type-filter" aria-label="分供方类型筛选"><option value="">全部类型</option><option v-for="type in SUPPLIER_TYPES" :key="type">{{ type }}</option></select>
-        <input v-model="query" class="field-input w-56 py-1.5" placeholder="搜索 名称/别名/税号/联系人" />
-        <button class="btn-primary px-2.75 py-1.5" @click="startAdd">＋ 新增分供方</button>
-        <button class="btn px-2.75 py-1.5" @click="collectNow">从已识别发票收集</button>
-        <button class="btn px-2.75 py-1.5" @click="downloadTemplate">下载导入模板</button>
-        <ImportFileDialog label="导入 Excel" @files="onImportPick" />
-        <button class="btn px-2.75 py-1.5" :disabled="!db.list.length" @click="exportExcel">导出 Excel</button>
+  <div class="flex min-h-0 flex-1 flex-col gap-2.5">
+    <header class="ui-toolbar min-h-11.5 flex-wrap gap-2 py-1.5">
+      <h1 class="m-0 whitespace-nowrap text-sm font-semibold">分供方库</h1>
+      <span class="text-ink-soft text-xs">共 {{ db.list.length }} 家 · 供日常记账、送货单简称映射与单价对比共用</span>
+      <div class="ml-auto flex items-center gap-1.5 flex-wrap">
+        <select v-model="typeFilter" class="ui-input supplier-type-filter" aria-label="分供方类型筛选"><option value="">全部类型</option><option v-for="type in SUPPLIER_TYPES" :key="type">{{ type }}</option></select>
+        <input v-model="query" class="ui-input w-52" placeholder="搜索 名称/别名/税号/联系人" />
+        <button class="ui-btn-primary" @click="startAdd">+ 新增分供方</button>
+        <button class="ui-btn" @click="collectNow">从已识别发票收集</button>
+        <button class="ui-btn" @click="downloadTemplate">下载模板</button>
+        <ImportFileDialog label="导入 Excel" compact @files="onImportPick" />
+        <button class="ui-btn" :disabled="!db.list.length" @click="exportExcel">导出 Excel</button>
       </div>
-    </div>
+    </header>
 
     <SupplierForm v-if="editingId" :key="draft.id" :record="draft" :is-new="editingId==='__new__'" @close="editingId=''" @saved="saved" />
     <DialogRoot :open="typeOpen" @update:open="typeOpen=$event"><DialogPortal><DialogOverlay class="supplier-choice-overlay" /><DialogContent class="supplier-choice"><DialogTitle>新建分供方</DialogTitle><DialogDescription>选择分供方类型，填写对应资料。</DialogDescription><label v-for="type in SUPPLIER_TYPES" :key="type"><input v-model="selectedType" type="radio" :value="type" name="supplier-type" />{{ type }}</label><footer><button class="btn" @click="typeOpen=false">取消</button><button class="btn-primary" @click="confirmType">确定</button></footer></DialogContent></DialogPortal></DialogRoot>
@@ -143,10 +143,10 @@ async function onImportPick([file]) {
     <ConfirmAction :request="confirmation" @answer="answerConfirmation" />
 
     <!-- 列表：vxe-table，固定表头 + 固定首列(公司全称)/尾列(操作)，超宽超高滚动 -->
-    <div class="panel p-2">
+    <div class="ui-panel min-h-[380px] flex-1 overflow-hidden p-2">
       <vxe-table
         :data="filtered"
-        height="560"
+        height="auto"
         size="small"
         border
         show-overflow

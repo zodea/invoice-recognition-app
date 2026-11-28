@@ -5,14 +5,15 @@ import { workspaceInvoiceStatus } from '../lib/invoice-workspace-status.js';
 import { matchInvoiceFiles } from '../lib/invoiceFileMatcher.js';
 import { invoiceWorkbooksWithoutExportCopies } from '../lib/invoice-workbook-links.js';
 import { ledgerKey } from '../lib/invoice-ledger-state.js';
-import { pendingPaymentCount } from '../lib/payment-store.js';
+import { findPendingPaymentsForInvoice } from '../lib/bookkeeping.js';
+import { paymentStore, pendingInvoicePaymentCount, pendingPaymentCount } from '../lib/payment-store.js';
+import { supplierStore } from '../lib/supplier-directory.js';
 import { inferExpenseTag } from "../lib/invoice-tags";
 import { toast, toastInfo, toastUndo } from "../lib/toast";
 import { filesFromDrop, dragHasSupported } from "../lib/upload";
 
 const props=defineProps({active:{type:Boolean,default:true}});
-const paymentPanel = ref(null);
-const paymentDrawer = shallowRef(null);
+const emit = defineEmits(['open-bookkeeping']);
 const filterPopover = shallowRef(null);
 const filtersOpen = ref(false);
 async function showFilters() {
@@ -43,15 +44,8 @@ function adoptPaperTotal(reason) {
 }
 function clearWorkspace() { invoiceActions.clearAll(); invoiceWorkbooks.value = []; paperTotals.value = {}; }
 const fileMatches = computed(() => invoiceWorkbooks.value.length ? matchInvoiceFiles(invoiceWorkbooks.value.flatMap(source => source.records), invoiceStore.invoices) : null);
-async function showPaymentDrawer(files, id) {
-  try {
-    if (!paymentDrawer.value) paymentDrawer.value = (await import('../components/PaymentEvidenceDrawer.vue')).default;
-    await nextTick();
-    return await paymentPanel.value.show(files, id);
-  } catch (error) { toastInfo('付款工作台加载失败：' + error.message); }
-}
-function reviewPaymentFiles(files) { return showPaymentDrawer(files); }
-function openPayment(id) { return showPaymentDrawer(null, id); }
+function reviewPaymentFiles(files) { emit('open-bookkeeping', { files }); }
+function openPayment(id) { emit('open-bookkeeping', { id }); }
 const firstSupplement = computed(() => invoiceStore.supplements.find(record => !record.ledgerKey) || invoiceStore.supplements[0]);
 const pendingSupplements = computed(() => invoiceStore.supplements.filter(record => !record.ledgerKey).length);
 const { confirmation, requestConfirmation, answerConfirmation } = useConfirmation();
@@ -66,8 +60,14 @@ const intakePending = computed(() => ['unrecognized','ready','review','receipt',
 async function saveSupplements(){let saved=0;const errors=[];for(const inv of invoiceStore.invoices.filter(inv=>invoiceActions.intakeDecision(inv).state==='supplement')){try{await invoiceActions.saveSupplement({invoice:inv});saved++;}catch(error){errors.push(error.message);}}toastInfo(`已保存 ${saved} 份附件，不增加费用。${errors.join('；')}`);}
 async function saveMatched() {
   try {
+    const readyItems = invoiceStore.invoices.filter(inv => invoiceActions.intakeDecision(inv).state === 'ready');
     const result = await invoiceActions.saveRecognizedInvoices();
-    toastInfo('已保存 '+result.saved+' 张；留下 '+result.pending+' 张待处理。'+(result.failed?'保存失败 '+result.failed+' 张：'+result.errors.join('；'):''));
+    let pendingHits = 0;
+    for (const inv of readyItems) {
+      if (findPendingPaymentsForInvoice(inv.fields, paymentStore.rows, supplierStore.list).length) pendingHits++;
+    }
+    const pendingHint = pendingHits ? `（发现 ${pendingHits} 张与「待收发票」记账流水匹配，可前往记账与付款一键核销防重）` : '';
+    toastInfo('已保存 '+result.saved+' 张；留下 '+result.pending+' 张待处理。'+pendingHint+(result.failed?'保存失败 '+result.failed+' 张：'+result.errors.join('；'):''));
   } catch(error) { toastInfo('保存失败：'+error.message); }
 }
 const search = ref("");
@@ -298,8 +298,7 @@ function invertSelect() {
           </div>
           <span v-if="invoiceStore.msg" class="block px-2 text-xs text-ink-soft" role="status">{{ invoiceStore.msg }}</span>
       </component>
-      <button v-if="!paymentDrawer" type="button" class="ui-btn" aria-haspopup="dialog" aria-expanded="false" @click="showPaymentDrawer()">付款清单与截图 <span class="ui-badge-brand">{{ pendingPaymentCount || 0 }}</span></button>
-      <component v-else :is="paymentDrawer" ref="paymentPanel" :pending="pendingPaymentCount" />
+      <button type="button" class="ui-btn" @click="emit('open-bookkeeping', {})">记账与付款 <span class="ui-badge-brand">{{ (pendingPaymentCount || 0) + (pendingInvoicePaymentCount || 0) }}</span></button>
       <button class="ui-btn" :disabled="!firstSupplement" @click="invoiceStore.matchSupplementHash = firstSupplement.hash">待匹配附件 <span class="ui-badge-brand">{{ pendingSupplements }}</span></button>
     </header>
     <div v-if="dragging" class="file-drag-notice" :class="{ rejected: dragRejected }" role="status">

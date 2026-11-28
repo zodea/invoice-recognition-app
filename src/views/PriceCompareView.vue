@@ -91,25 +91,25 @@ async function exportExcel() {
 </script>
 
 <template>
-  <div class="flex flex-col gap-3">
-    <div class="panel p-3 flex items-center gap-2.5 flex-wrap">
-      <h2 class="m-0 text-[15px] font-700">材料单价对比</h2>
-      <span class="text-ink-soft text-xs">跨供应商对比同一材料单价；归一化自动归组，拿不准的勾选后手动并组</span>
-      <div class="ml-auto flex items-center gap-2 flex-wrap">
-        <select v-model="siteFilter" class="field-input w-40 py-1.5">
+  <div class="flex min-h-0 flex-1 flex-col gap-2.5">
+    <header class="ui-toolbar min-h-11.5 flex-wrap gap-2 py-1.5">
+      <h1 class="m-0 whitespace-nowrap text-sm font-semibold">材料单价对比</h1>
+      <span class="text-ink-soft text-xs">跨分供方对比同一材料单价 · 支持勾选手动并组</span>
+      <div class="ml-auto flex items-center gap-1.5 flex-wrap">
+        <select v-model="siteFilter" class="ui-input w-42">
           <option v-for="o in siteOptions" :key="o.value" :value="o.value">{{ o.label }}</option>
         </select>
-        <button class="btn px-2.75 py-1.5" :disabled="!compare.rows.length" @click="mergeSelected">并组所选</button>
-        <ImportFileDialog label="导入历史 Excel" @files="onImportPick" />
-        <button class="btn px-2.75 py-1.5" :disabled="!compare.rows.length" @click="exportExcel">导出 Excel</button>
+        <button class="ui-btn" :disabled="!compare.rows.length" @click="mergeSelected">并组所选</button>
+        <ImportFileDialog label="导入历史 Excel" compact @files="onImportPick" />
+        <button class="ui-btn" :disabled="!compare.rows.length" @click="exportExcel">导出 Excel</button>
       </div>
-    </div>
+    </header>
 
-    <div class="panel p-2">
+    <div class="ui-panel min-h-[380px] flex-1 overflow-hidden p-2">
       <vxe-table
         ref="tableRef"
         :data="compare.rows"
-        height="600"
+        height="auto"
         size="small"
         border
         show-overflow

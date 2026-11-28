@@ -5,15 +5,15 @@ export default defineConfig({
   presets: [presetWind3()],
   theme: {
     colors: {
-      bg: "#f5f6f8",
-      surface: "#f9fafb",
+      bg: "#f8fafc",
+      surface: "#f8fafc",
       panel: "#ffffff",
-      line: { DEFAULT: "#e3e6ea", strong: "#c9ced6", subtle: "#eef0f3" },
-      ink: { DEFAULT: "#1f2329", secondary: "#4b5563", soft: "#6b7280", muted: "#9ca3af" },
-      brand: { DEFAULT: "#1867c0", hover: "#1558a6", soft: "#e7f1fb", deep: "#1f5592" },
-      danger: { DEFAULT: "#b91c1c", soft: "#fef2f2", line: "#fecaca" },
-      ok: { DEFAULT: "#166534", soft: "#f0fdf4", line: "#bbf7d0" },
-      warn: { DEFAULT: "#92400e", soft: "#fffbeb", line: "#fde68a" },
+      line: { DEFAULT: "#e2e8f0", strong: "#cbd5e1", subtle: "#f1f5f9" },
+      ink: { DEFAULT: "#0f172a", secondary: "#475569", soft: "#64748b", muted: "#94a3b8" },
+      brand: { DEFAULT: "#2563eb", hover: "#1d4ed8", soft: "#eff6ff", deep: "#1e40af" },
+      danger: { DEFAULT: "#be123c", soft: "#fff1f2", line: "#fecdd3" },
+      ok: { DEFAULT: "#047857", soft: "#ecfdf5", line: "#a7f3d0" },
+      warn: { DEFAULT: "#b45309", soft: "#fffbeb", line: "#fde68a" },
     },
     borderRadius: { card: "10px" },
     boxShadow: {
