@@ -156,6 +156,7 @@ fn binary_refs(snapshot: &Snapshot) -> Result<BTreeMap<String, BinaryEntry>> {
             "invoiceSupplements.v1",
             "invoiceLedgerTrashCleanup.v1",
             "deliveryPartitions.v1",
+            "dailyJournal.v1",
         ];
         let objects = [
             "invoiceLedger.v1",
@@ -163,6 +164,8 @@ fn binary_refs(snapshot: &Snapshot) -> Result<BTreeMap<String, BinaryEntry>> {
             "priceCompareManualGroups",
             "expenseAssignmentBackup.v1",
             "appSettings.v1",
+            "bookkeepingPrefs.v1",
+            "reimbursementTemplates.v1",
         ];
         if arrays.contains(&key.as_str()) || objects.contains(&key.as_str()) {
             let value: Value =
@@ -1051,6 +1054,15 @@ mod tests {
             "blobs/name.bin",
         ] {
             assert!(blob_path(&workspace.0, path).is_err());
+        }
+        for (key, invalid) in [
+            ("dailyJournal.v1", "{}"),
+            ("bookkeepingPrefs.v1", "[]"),
+            ("reimbursementTemplates.v1", "[]"),
+        ] {
+            let mut damaged = snapshot.clone();
+            damaged.values.insert(key.into(), invalid.into());
+            assert!(store.commit(damaged).is_err());
         }
         snapshot.version = 99;
         assert!(store.commit(snapshot.clone()).is_err());

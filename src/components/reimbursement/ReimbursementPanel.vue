@@ -46,6 +46,11 @@ onMounted(()=>run(async()=>{
 }))
 function canDiscard() { return !dirty.value || window.confirm('放弃尚未保存的模板修改？') }
 function close() { if(!busy.value && canDiscard()) emit('close') }
+function cancel(event:Event) {
+  event.preventDefault()
+  event.stopImmediatePropagation()
+  close()
+}
 async function persist(templates:ReimbursementTemplate[], active:string) {
   if(!repo.value) throw Error('模板目录尚未加载')
   const next={schemaVersion:1 as const,active,templates}
@@ -127,7 +132,7 @@ function exportFiles() { return run(async()=>{
 
 <template>
   <Dialog.Root :model-value="true" @update:model-value="value=>{if(!value)close()}">
-    <Dialog.Content class="ui-panel editor m-auto text-ink backdrop:bg-slate-900/40">
+    <Dialog.Content v-bind="{onCancelCapture:cancel}" class="ui-panel editor m-auto text-ink backdrop:bg-slate-900/40">
       <header class="flex items-center justify-between gap-3 border-b border-line p-4">
         <Dialog.Title as="h2" class="text-lg font-semibold">报销模板与排版</Dialog.Title>
         <button class="ui-btn" :disabled="busy" @click="close">关闭</button>

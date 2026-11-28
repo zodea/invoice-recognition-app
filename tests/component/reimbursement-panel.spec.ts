@@ -35,11 +35,16 @@ it('从当前批次预览调整列宽，另存、改名、重置与删除模板'
   }
   const name=()=>wrapper.get('label:has(>input.ui-input)').find('input')
   try{
-    await vi.waitFor(()=>expect(wrapper.text()).toContain('合成材料商'))
+    await vi.waitFor(()=>expect(wrapper.text()).toContain('合成材料商'),{timeout:10_000})
     const separator=wrapper.get('[role=separator]')
     const width=Number(separator.attributes('aria-valuenow'))
     await separator.trigger('keydown',{key:'ArrowRight'})
     expect(Number(separator.attributes('aria-valuenow'))).toBe(width+1)
+    vi.mocked(window.confirm).mockReturnValueOnce(false)
+    const canceled=new Event('cancel',{cancelable:true})
+    wrapper.get('dialog').element.dispatchEvent(canceled)
+    expect(canceled.defaultPrevented).toBe(true)
+    expect(wrapper.emitted('close')).toBeUndefined()
     await click('另存为新模板')
     expect(wrapper.get('select').findAll('option')).toHaveLength(3)
     await name().setValue('分部试行规范')

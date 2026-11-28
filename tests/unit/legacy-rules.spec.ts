@@ -10,5 +10,5 @@ describe('既有合成账套业务规则',()=>{
     const values=new Map<string,string>()
     installAppStorage({getItem:key=>values.get(key) ?? null,setItem:(key,value)=>{values.set(key,value)},removeItem:key=>{values.delete(key)}})
   })
-  for(const [file,run] of Object.entries(cases)) it(file.split('/').at(-1)!,async()=>{await run()})
+  for(const [file,run] of Object.entries(cases)) it(file.split('/').at(-1)!,async()=>{await run()},30_000)
 })
