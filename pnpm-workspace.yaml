@@ -1,0 +1,3 @@
+packages:
+  - '.'
+useNodeVersion: 24.22.3

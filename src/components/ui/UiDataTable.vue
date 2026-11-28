@@ -1,6 +1,7 @@
 <script setup lang="ts" generic="T extends object">
 import { Checkbox } from '@vuetify/v0'
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
+import { useResizeObserver } from '@vueuse/core'
+import { computed, onActivated, onDeactivated, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import type { CSSProperties, VNode } from 'vue'
 import type { RowId, TableColumn } from './data-table'
 
@@ -19,15 +20,14 @@ type Cell = { row: T, index: number, column: TableColumn<T> }
 defineSlots<{ empty?(): VNode[] } & { [K in `cell-${string}`]?: (props: Cell) => VNode[] }>()
 const viewport = useTemplateRef('viewport')
 const available = shallowRef(0)
-let observer: ResizeObserver | undefined
-onMounted(() => {
-  if (!viewport.value) return
-  available.value = viewport.value.clientWidth
-  if (typeof ResizeObserver === 'undefined') return
-  observer = new ResizeObserver(() => { available.value = viewport.value?.clientWidth ?? 0 })
-  observer.observe(viewport.value)
-})
-onBeforeUnmount(() => observer?.disconnect())
+const active = shallowRef(true)
+function measure() {
+  if (active.value && viewport.value) available.value = viewport.value.clientWidth
+}
+useResizeObserver(() => active.value ? viewport.value : null, measure)
+onMounted(measure)
+onActivated(() => { active.value = true; measure() })
+onDeactivated(() => { active.value = false })
 
 const customWidths = ref<Record<string, number>>({})
 const selectionWidth = 44

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { UiModal } from './ui/modal'
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
+import { useEventListener, useResizeObserver } from '@vueuse/core';
 import { getLedgerAttachment } from '../lib/ledger-attachments.ts';
 import { buildPrintLayout, openForPrint } from '../lib/invoice-layout.ts';
 import { downloadBytes } from '../lib/file-utils.ts';
@@ -22,7 +23,6 @@ const sheet = ref<HTMLElement | null>(null), targetWidth = ref(0);
 const exporting = ref(false), exportNotice = ref('');
 const previewFile = computed(() => output.value && new Blob([output.value], { type: 'application/pdf' }));
 let alive = true;
-let resizeObserver: ResizeObserver | undefined;
 
 function measureSheet() {
   const width = sheet.value?.clientWidth || 0;
@@ -49,20 +49,10 @@ async function exportMergedPdf() {
   }
 }
 
-watch(sheet, element => {
-  resizeObserver?.disconnect();
-  if (!element) return;
-  resizeObserver = new ResizeObserver(measureSheet);
-  resizeObserver.observe(element);
-  measureSheet();
-});
-onUnmounted(() => {
-  alive = false;
-  resizeObserver?.disconnect();
-  window.removeEventListener('resize', measureSheet);
-});
+useResizeObserver(sheet, measureSheet);
+useEventListener('resize', measureSheet);
+onUnmounted(() => { alive = false; });
 onMounted(async () => {
-  window.addEventListener('resize', measureSheet);
   const originals: OriginalFile[] = [], unavailable: string[] = [];
   for (const entry of props.entries) {
     if (!alive) return;

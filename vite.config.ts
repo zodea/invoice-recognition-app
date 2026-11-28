@@ -2,7 +2,6 @@ import { defineConfig } from "vite";
 import type { HtmlTagDescriptor } from "vite";
 import AutoImport from "unplugin-auto-import/vite";
 import Components from "unplugin-vue-components/vite";
-import RekaResolver from "reka-ui/resolver";
 import vue from "@vitejs/plugin-vue";
 import UnoCSS from "unocss/vite";
 import { cleanBuildOutput } from "./scripts/lib/clean-build-output.mjs";
@@ -46,14 +45,13 @@ export default defineConfig({
     UnoCSS(),
     vue(),
     AutoImport({
-      imports: ["vue"],
+      imports: ["vue","@vueuse/core"],
       dirs: ["src/composables"],
       dts: "src/auto-imports.d.ts",
       exclude: [/[\\/]node_modules[\\/]/, /[\\/]\.git[\\/]/, /[\\/]dist[\\/]/],
     }),
     Components({
       globs: ["src/components/**/*.vue", "!src/components/reimbursement/**"],
-      resolvers: [RekaResolver()],
       dts: "src/components.d.ts",
       exclude: [/[\\/]node_modules[\\/]/, /[\\/]\.git[\\/]/, /[\\/]dist[\\/]/],
     }),

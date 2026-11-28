@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { defaultWindow, useEventListener, useIntersectionObserver, useResizeObserver } from '@vueuse/core';
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue';
 import { isPdf } from '../lib/file-utils.ts';
 import { acquirePreview, previewKey } from '../lib/preview-cache.ts';
 
@@ -14,7 +15,9 @@ const pixelRatio = ref(1);
 const visible = ref(false);
 const aspectRatio = ref('');
 let generation = 0;
-let timer: ReturnType<typeof setTimeout> | undefined, observer: ResizeObserver | undefined, visibilityObserver: IntersectionObserver | undefined;
+let timer: ReturnType<typeof setTimeout> | undefined;
+const active = ref(true);
+const observedImage = computed(() => active.value ? element.value : null);
 let renderedWidth = 0;
 
 let currentPage: Awaited<ReturnType<typeof acquirePreview>> | null = null;
@@ -29,6 +32,7 @@ function loaded() {
   if (!aspectRatio.value && image?.naturalWidth) aspectRatio.value = image.naturalWidth + ' / ' + image.naturalHeight;
 }
 function measure() {
+  if (!active.value) return;
   width.value = element.value?.getBoundingClientRect().width || 0;
   pixelRatio.value = window.devicePixelRatio || 1;
 }
@@ -66,23 +70,22 @@ watch([() => props.file, () => props.name, () => props.pageNumber, () => props.r
   }, 150);
 });
 
-onMounted(() => {
-  if (!element.value) return;
-  measure();
-  observer = new ResizeObserver(measure);
-  observer.observe(element.value);
-  visibilityObserver = new IntersectionObserver(([entry]) => { visible.value = !!entry?.isIntersecting; }, { rootMargin: '200px' });
-  visibilityObserver.observe(element.value);
-  window.addEventListener('resize', measure);
-});
-onBeforeUnmount(() => {
+useResizeObserver(observedImage, measure);
+useIntersectionObserver(observedImage, ([entry]) => {
+  if (active.value && entry?.target === element.value) visible.value = entry.isIntersecting;
+}, { rootMargin: '200px' });
+useEventListener(() => active.value ? defaultWindow : undefined, 'resize', measure);
+onMounted(measure);
+onActivated(() => { active.value = true; measure(); });
+function suspend() {
+  active.value = false;
+  visible.value = false;
   generation++;
   clearTimeout(timer);
-  observer?.disconnect();
-  visibilityObserver?.disconnect();
-  window.removeEventListener('resize', measure);
   release();
-});
+}
+onDeactivated(suspend);
+onBeforeUnmount(suspend);
 </script>
 
 <template>

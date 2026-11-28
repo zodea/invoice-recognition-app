@@ -1,16 +1,11 @@
 <script setup lang="ts">
-import { onMounted, onBeforeUnmount, ref, watch } from 'vue';
+import { ref, watch } from 'vue';
+import { useElementVisibility } from '@vueuse/core';
 import { isPdf } from '../lib/file-utils.ts';
 const props = defineProps<{file?:File|null}>();
 const frame = ref<HTMLElement|null>(null);
-const visible = ref(false);
+const visible = useElementVisibility(frame, { rootMargin: '160px' });
 const source = ref('');
-let observer:IntersectionObserver|undefined;
-onMounted(() => {
-  observer = new IntersectionObserver(([entry]) => { visible.value = Boolean(entry?.isIntersecting); }, { rootMargin: '160px' });
-  if (frame.value) observer.observe(frame.value);
-});
-onBeforeUnmount(() => observer?.disconnect());
 watch([() => props.file, visible], async ([file, shown], _, onCleanup) => {
   let stale = false, url = '';
   onCleanup(() => { stale = true; if (url) URL.revokeObjectURL(url); });

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, shallowRef, useId } from 'vue';
+import { computed, onActivated, onDeactivated, reactive, shallowRef, useId } from 'vue';
+import { defaultWindow, useEventListener } from '@vueuse/core';
 import UiFileDropzone from '../ui/UiFileDropzone.vue'
 import { UiModal } from '../ui/modal'
 import AppIcon from '../AppIcon.vue';
@@ -173,8 +174,12 @@ async function processEvidenceFile(file:File) {
   }
 }
 
+const viewActive = shallowRef(true);
+onActivated(() => { viewActive.value = true; });
+onDeactivated(() => { viewActive.value = false; });
+const pasteEnabled = computed(() => props.active && viewActive.value && !props.saving && !recognizing.value && !modalPreviewOpen.value);
 function onPaste(event:ClipboardEvent) {
-  if (!props.active) return;
+  if (!pasteEnabled.value) return;
   const items = Array.from(event.clipboardData?.items || []);
   const imgItem = items.find(item => item.type.startsWith('image/'));
   if (!imgItem) return;
@@ -187,8 +192,7 @@ function onPaste(event:ClipboardEvent) {
 }
 
 
-onMounted(() => window.addEventListener('paste', onPaste));
-onBeforeUnmount(() => window.removeEventListener('paste', onPaste));
+useEventListener(() => pasteEnabled.value ? defaultWindow : undefined, 'paste', onPaste);
 
 function handleSubmit() {
   if (props.saving || recognizing.value) return;

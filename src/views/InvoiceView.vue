@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useEventListener, useMediaQuery } from '@vueuse/core'
+import InvoiceFilterPopover from '../components/InvoiceFilterPopover.vue'
 import { receiptType } from '../lib/invoice-intake.ts'
 import type { CurrentInvoice, InvoiceSourceWorkbook } from '../lib/invoice-ui-types.ts'
 import { errorText } from '../lib/invoice-ui-types.ts'
@@ -17,14 +19,7 @@ import { filesFromDrop, dragHasSupported } from "../lib/upload";
 
 const props=withDefaults(defineProps<{active?:boolean}>(),{active:true});
 const emit = defineEmits<{'open-bookkeeping':[payload:{id?:string;files?:File[]}]}>();
-const filterPopover = shallowRef<typeof import('../components/InvoiceFilterPopover.vue')['default']|null>(null);
 const filtersOpen = ref(false);
-async function showFilters() {
-  try {
-    filterPopover.value = (await import('../components/InvoiceFilterPopover.vue')).default;
-    filtersOpen.value = true;
-  } catch (error) { toastInfo('筛选工具加载失败：' + errorText(error)); }
-}
 const invoiceWorkbooks = shallowRef<InvoiceSourceWorkbook[]>([]);
 const paperTotals = ref<Record<string,{reason:string}>>({});
 function addWorkbooks(sources:InvoiceSourceWorkbook[]) {
@@ -114,15 +109,15 @@ const ExpenseAssignmentImport = defineAsyncComponent(() => import('../components
 const ConfirmAction = defineAsyncComponent(() => import('../components/ConfirmAction.vue'));
 const summary = computed(() => invoiceSummary());
 const listFilter = ref('all');
-const laptop = window.matchMedia('(max-width: 1320px)');
-const listCollapsed = ref(laptop.matches);
+const laptop = useMediaQuery('(max-width: 1320px)');
+const listCollapsed = ref(laptop.value);
 let listToggled = false;
 function toggleList() {
   listToggled = true;
   listCollapsed.value = !listCollapsed.value;
 }
 function followWindow() {
-  if (!listToggled) listCollapsed.value = laptop.matches;
+  if (!listToggled) listCollapsed.value = laptop.value;
 }
 const reimbursementFilter = ref("all");
 const expenseTagFilter = ref("all");
@@ -192,7 +187,7 @@ function editFromPrint(id:string) {
   selectInvoice(id);
 }
 function onKeydown(event:KeyboardEvent) {
-  if (!props.active || event.defaultPrevented || (event.target instanceof Element ? event.target : null)?.closest('input, textarea, select, [contenteditable], [role="dialog"], [role="alertdialog"], [role="combobox"], .workspace-popover')) return;
+  if (!props.active || event.defaultPrevented || (event.target instanceof Element ? event.target : null)?.closest('input, textarea, select, [contenteditable], dialog, [role="dialog"], [role="alertdialog"], [role="combobox"], .workspace-popover')) return;
   if (event.altKey && event.key === 'Enter') { event.preventDefault(); nextIssue(); }
   else if (!event.altKey && !event.ctrlKey && !event.metaKey && (event.target instanceof Element ? event.target : null)?.closest('.invoice-list') && ['ArrowUp','ArrowDown'].includes(event.key)) {
     event.preventDefault(); moveInvoice(event.key === 'ArrowUp' ? -1 : 1);
@@ -202,7 +197,7 @@ function onKeydown(event:KeyboardEvent) {
 function hasFiles(event:DragEvent) { return Array.from(event.dataTransfer?.types || []).includes("Files"); }
 function onDragOver(event:DragEvent) {
   if (!props.active || !hasFiles(event)) return;
-  if ((event.target instanceof Element ? event.target : null)?.closest('[role="dialog"], .ledger-panel, .payment-records-panel')) { event.preventDefault(); dragging.value = false; return; }
+  if ((event.target instanceof Element ? event.target : null)?.closest('dialog, [role="dialog"], .ledger-panel, .payment-records-panel')) { event.preventDefault(); dragging.value = false; return; }
   event.preventDefault();
   dragging.value = true;
   dragRejected.value = !dragHasSupported(event.dataTransfer) && !Array.from(event.dataTransfer?.items || []).some(item=>/spreadsheet|excel/.test(item.type));
@@ -211,27 +206,18 @@ function onDragOver(event:DragEvent) {
 function onDragLeave(event:DragEvent) { if (!event.relatedTarget) dragging.value = false; }
 async function onDrop(event:DragEvent) {
   if (!props.active || !hasFiles(event)) return;
-  if ((event.target instanceof Element ? event.target : null)?.closest('[role="dialog"], .ledger-panel, .payment-records-panel')) { event.preventDefault(); dragging.value = false; return; }
+  if ((event.target instanceof Element ? event.target : null)?.closest('dialog, [role="dialog"], .ledger-panel, .payment-records-panel')) { event.preventDefault(); dragging.value = false; return; }
   event.preventDefault();
   dragging.value = false;
   await upload.value?.intake(() => filesFromDrop(event.dataTransfer));
 }
-onMounted(() => {
-  laptop.addEventListener("change", followWindow);
-  window.addEventListener("keydown", onKeydown);
-  window.addEventListener("dragenter", onDragOver);
-  window.addEventListener("dragover", onDragOver);
-  window.addEventListener("dragleave", onDragLeave);
-  window.addEventListener("drop", onDrop);
-});
-onBeforeUnmount(() => {
-  laptop.removeEventListener("change", followWindow);
-  window.removeEventListener("keydown", onKeydown);
-  window.removeEventListener("dragenter", onDragOver);
-  window.removeEventListener("dragover", onDragOver);
-  window.removeEventListener("dragleave", onDragLeave);
-  window.removeEventListener("drop", onDrop);
-});
+watch(laptop, followWindow);
+const eventWindow = computed(() => props.active ? window : null);
+useEventListener<KeyboardEvent>(eventWindow, 'keydown', onKeydown);
+useEventListener<DragEvent>(eventWindow, ['dragenter', 'dragover'], onDragOver);
+useEventListener<DragEvent>(eventWindow, 'dragleave', onDragLeave);
+useEventListener<DragEvent>(eventWindow, 'drop', onDrop);
+watch(() => props.active, active => { if (!active) dragging.value = false; });
 const selectedInvoices = computed(() => invoiceStore.invoices.filter(inv => reimbursementSelection.value.includes(inv.id)));
 function selectReimbursement(id:string, checked:boolean) {
   reimbursementSelection.value = checked ? [...new Set([...reimbursementSelection.value, id])] : reimbursementSelection.value.filter(key => key !== id);
@@ -291,8 +277,7 @@ function invertSelect() {
       <button class="ui-btn-ghost workspace-list-toggle" type="button" :aria-expanded="!listCollapsed" aria-controls="workspace-invoice-list" @click="toggleList">{{ listCollapsed ? '展开票据' : '收起票据' }}</button>
       <InvoiceUpload ref="upload" @payment-batch="reviewPaymentFiles" @invoice-workbooks="addWorkbooks" />
       <input v-model="search" @change="flushSearch" @keydown.enter="flushSearch" type="search" class="ui-input min-w-28 flex-1" placeholder="搜索票号或公司" aria-label="搜索发票" />
-      <button v-if="!filterPopover" type="button" class="ui-btn" aria-haspopup="dialog" aria-expanded="false" @click="showFilters">筛选与入账</button>
-      <component v-else :is="filterPopover" v-model:open="filtersOpen">
+      <InvoiceFilterPopover v-model:open="filtersOpen">
           <InvoiceBuyerCheck v-model="buyerCheckFilter" :configured="buyersConfigured" :counts="buyerCounts" @scan="scanBuyers" />
           <div class="grid grid-cols-2 gap-2 p-2">
             <label class="ui-label">购买方<select v-model="invoiceStore.buyerFilter" class="ui-input"><option v-for="buyer in buyers" :key="buyer">{{ buyer }}</option></select></label>
@@ -314,7 +299,7 @@ function invertSelect() {
             <button class="ui-btn-danger" :disabled="!!batchProgress || invoiceStore.busy || (!invoiceStore.invoices.length && !invoiceWorkbooks.length)" @click="clearWorkspace">清空</button>
           </div>
           <span v-if="invoiceStore.msg" class="block px-2 text-xs text-ink-soft" role="status">{{ invoiceStore.msg }}</span>
-      </component>
+      </InvoiceFilterPopover>
       <button type="button" class="ui-btn" @click="emit('open-bookkeeping', {})">付款与报销 <span class="ui-badge-brand">{{ (pendingPaymentCount || 0) + (pendingInvoicePaymentCount || 0) }}</span></button>
       <button class="ui-btn" :disabled="!firstSupplement" @click="firstSupplement && (invoiceStore.matchSupplementHash = firstSupplement.hash)">待匹配附件 <span class="ui-badge-brand">{{ pendingSupplements }}</span></button>
     </header>

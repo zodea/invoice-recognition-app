@@ -1,14 +1,19 @@
-import { shallowRef, toValue, watch } from 'vue';
+import { useDebounceFn } from '@vueuse/core'
+import { onScopeDispose, shallowRef, toValue, watch } from 'vue'
+import type { MaybeRefOrGetter } from 'vue'
 
-import type { Ref, ComputedRef } from 'vue'
-// Clear immediately so reset and navigation see the entire list in the same tick.
-export function useDebouncedFilter<T extends string | null | undefined>(source: Ref<T> | ComputedRef<T> | (() => T)) {
-  const applied = shallowRef<T>(toValue(source));
-  watch(source, (value, _, onCleanup) => {
-    if (value === '' || value == null) { applied.value = value; return; }
-    const timer = setTimeout(() => { applied.value = value; }, 180);
-    onCleanup(() => clearTimeout(timer));
-  }, { flush: 'sync' });
-  function flush() { applied.value = toValue(source); }
-  return { applied, flush };
+// 清空或显式提交立即生效，防止随后到达的旧查询覆盖当前结果。
+export function useDebouncedFilter<T extends string | null | undefined>(source: MaybeRefOrGetter<T>) {
+  const applied = shallowRef<T>(toValue(source))
+  const applyLater = useDebounceFn((value: T) => { applied.value = value }, 180)
+  function flush() {
+    applyLater.cancel()
+    applied.value = toValue(source)
+  }
+  watch(() => toValue(source), value => {
+    if (value === '' || value == null) flush()
+    else void applyLater(value)
+  }, { flush: 'sync' })
+  onScopeDispose(applyLater.cancel, true)
+  return { applied, flush }
 }

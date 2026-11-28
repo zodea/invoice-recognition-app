@@ -1,11 +1,17 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue';
+import { useEventListener, useResizeObserver } from '@vueuse/core';
+import { computed, onActivated, onBeforeUnmount, onDeactivated, ref, watch } from 'vue';
 import { centerPreviewAt, visiblePreviewRegion } from '../lib/preview-navigation.ts';
 
 const props = defineProps<{viewport: HTMLElement | null, page: Element | null, src?: string | null, enabled?: boolean}>();
 const map = ref<HTMLButtonElement | null>(null);
 const region = ref<ReturnType<typeof visiblePreviewRegion>>(null);
-let observer: ResizeObserver | undefined, observedViewport: HTMLElement | null = null;
+const active = ref(true);
+const observedViewport = computed(() => active.value && props.enabled ? props.viewport : null);
+const observedPage = computed(() => {
+  const page = props.page;
+  return active.value && props.enabled && page && (page instanceof HTMLElement || page instanceof SVGElement) ? page : null;
+});
 let animation: number | null = null, pointerId: number | null = null;
 
 function measure() {
@@ -15,26 +21,23 @@ function measure() {
   region.value = visiblePreviewRegion({ left: rect.left + props.viewport.clientLeft, top: rect.top + props.viewport.clientTop, width: props.viewport.clientWidth, height: props.viewport.clientHeight }, props.page.getBoundingClientRect());
 }
 function schedule() {
+  if (!observedViewport.value || !observedPage.value) return;
   if (animation == null) animation = requestAnimationFrame(measure);
 }
 function disconnect() {
-  observer?.disconnect();
-  observedViewport?.removeEventListener('scroll', schedule);
   if (animation != null) cancelAnimationFrame(animation);
   animation = null;
   cancelDrag();
 }
-watch([() => props.viewport, () => props.page, () => props.src, () => props.enabled], () => {
+useResizeObserver(() => [observedViewport.value, observedPage.value], schedule);
+useEventListener(observedViewport, 'scroll', schedule, { passive: true });
+watch([observedViewport, observedPage, () => props.src], ([frame, page]) => {
   disconnect();
-  observedViewport = props.viewport;
-  if (props.viewport && props.page) {
-    observer = new ResizeObserver(schedule);
-    observer.observe(props.viewport);
-    observer.observe(props.page);
-    props.viewport.addEventListener('scroll', schedule, { passive: true });
-  }
-  schedule();
+  if (frame && page) schedule();
+  else region.value = null;
 }, { flush: 'post', immediate: true });
+onActivated(() => { active.value = true; });
+onDeactivated(() => { active.value = false; disconnect(); });
 
 function navigate(event: PointerEvent) {
   const rect = map.value?.getBoundingClientRect();
@@ -71,7 +74,7 @@ function keydown(event: KeyboardEvent) {
 function keyboardClick(event: MouseEvent) {
   if (event.detail === 0) { centerPreviewAt(props.viewport, props.page, { x: .5, y: .5 }); schedule(); }
 }
-onBeforeUnmount(disconnect);
+onBeforeUnmount(() => { active.value = false; disconnect(); });
 </script>
 
 <template>
