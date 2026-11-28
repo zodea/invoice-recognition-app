@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { defineAsyncComponent, computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue';
+import { UiTabsParts } from '../components/ui/tabs'
+import PaymentPeriodFilter from '../components/bookkeeping/PaymentPeriodFilter.vue'
+import PaymentLedgerEmpty from '../components/bookkeeping/PaymentLedgerEmpty.vue'
 import ConfirmAction from '../components/ConfirmAction.vue';
 import ExpenseAssignmentImport from '../components/ExpenseAssignmentImport.vue';
 import BookkeepingDetailDrawer from '../components/bookkeeping/BookkeepingDetailDrawer.vue';
@@ -38,7 +41,10 @@ const importStudioRef = useTemplateRef<InstanceType<typeof PaymentImportWorkbenc
 const { confirmation, requestConfirmation, answerConfirmation } = useConfirmation();
 
 // 明确拆开两个工作界面：「付款与报销台账（已入库分页管理）」与「导入清单与配图核对（上传专场）」
-const stageTab = shallowRef('ledger'); // 'ledger' | 'import'
+const stageTab = shallowRef<'ledger'|'import'>('ledger');
+function setStage(value: unknown) {
+  if (value === 'ledger' || value === 'import') stageTab.value = value;
+}
 
 const reimbursementFilter = shallowRef('all'); // 'all' | 'unreimbursed' | 'reimbursed' | 'unchecked'
 const statusFilter = shallowRef('all'); // 'all' | 'missing_evidence' | 'pending_invoice'
@@ -312,33 +318,17 @@ defineExpose({ openExternalFilesOrRecord });
 
 <template>
   <div class="payment-workbench">
+    <UiTabsParts.Root :model-value="stageTab" @update:model-value="setStage">
     <ConfirmAction v-if="confirmation" :request="confirmation" @answer="answerConfirmation" />
 
     <!-- 顶部一级切换：严格分离「已入库待报销台账」与「上传清单配图核对」 -->
     <header class="pw-topbar">
       <div class="pw-left">
         <h1 class="pw-title">付款与报销</h1>
-        <div class="stage-segmented" role="tablist" aria-label="工作阶段切换">
-          <button
-            type="button"
-            role="tab"
-            :aria-selected="stageTab === 'ledger'"
-            :class="{ active: stageTab === 'ledger' }"
-            @click="stageTab = 'ledger'"
-          >
-            <span>待报销与付款台账</span>
-            <span class="seg-count ui-money">{{ paymentStore.rows.length }}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            :aria-selected="stageTab === 'import'"
-            :class="{ active: stageTab === 'import' }"
-            @click="stageTab = 'import'"
-          >
-            <span>导入清单与配图核对</span>
-          </button>
-        </div>
+        <UiTabsParts.List class="stage-segmented" label="工作阶段切换">
+          <UiTabsParts.Item value="ledger">待报销与付款台账 <span class="seg-count ui-money">{{ paymentStore.rows.length }}</span></UiTabsParts.Item>
+          <UiTabsParts.Item value="import">导入清单与配图核对</UiTabsParts.Item>
+        </UiTabsParts.List>
       </div>
 
       <div v-if="stageTab === 'ledger'" class="pw-right">
@@ -354,7 +344,7 @@ defineExpose({ openExternalFilesOrRecord });
     </header>
 
     <!-- 界面一：已核对 / 待报销分页台账（单滚动条，按页安全报销） -->
-    <template v-if="stageTab === 'ledger'">
+    <UiTabsParts.Panel value="ledger" class="stage-panel">
       <section class="pw-filterbar">
         <div class="reimb-pills" role="group" aria-label="报销状态筛选">
           <button type="button" :class="{ active: reimbursementFilter === 'all' && statusFilter === 'all' }" @click="reimbursementFilter = 'all'; statusFilter = 'all'">
@@ -379,9 +369,7 @@ defineExpose({ openExternalFilesOrRecord });
             <option value="">全部工地</option>
             <option v-for="p in projectOptions" :key="p" :value="p">{{ p }}</option>
           </select>
-          <input v-model="selectedMonth" type="month" class="pw-input ui-money w-34" aria-label="筛选月份" />
-          <button v-if="selectedMonth" type="button" class="pw-btn !h-8 !px-2" @click="selectedMonth = ''">全部月</button>
-          <input v-model="searchQuery" type="search" placeholder="搜索收款方、材料、付款人…" class="pw-input w-52" />
+          <PaymentPeriodFilter v-model:month="selectedMonth" v-model:search="searchQuery" month-label="筛选月份" search-label="搜索付款记录" />
         </div>
       </section>
 
@@ -490,10 +478,9 @@ defineExpose({ openExternalFilesOrRecord });
           </tbody>
         </table>
 
-        <div v-else class="pw-empty">
-          <strong>{{ paymentStore.rows.length ? '当前筛选下没有匹配的付款记录' : '暂无已入库的付款清单记录' }}</strong>
-          <span>{{ paymentStore.rows.length ? '可清除筛选条件查看其他记录' : '点击右上角「+ 导入清单 / 凭证」批量核对入库，或从「每日记账」归档转入' }}</span>
-        </div>
+        <PaymentLedgerEmpty v-else :title="paymentStore.rows.length ? '当前筛选下没有匹配的付款记录' : '暂无已入库的付款清单记录'" :description="paymentStore.rows.length ? '可清除筛选条件查看其他记录' : '点击右上角「+ 导入清单 / 凭证」批量核对入库，或从「每日记账」归档转入'">
+          <button v-if="paymentStore.rows.length" type="button" class="ui-btn-sm" @click="reimbursementFilter = 'all'; statusFilter = 'all'; projectFilter = ''; selectedMonth = ''; searchQuery = ''">查看全部付款</button>
+        </PaymentLedgerEmpty>
       </div>
 
       <!-- 底部栏：本页勾选批量报销操作 + 分页器（杜绝一下子把未看过的全部记录盲目报销） -->
@@ -536,11 +523,12 @@ defineExpose({ openExternalFilesOrRecord });
           <button type="button" class="pw-btn !h-7 !px-2.5" :disabled="paged.page >= paged.totalPages" @click="page = paged.page + 1">下一页</button>
         </div>
       </footer>
-    </template>
+    </UiTabsParts.Panel>
 
     <!-- 界面二：独立的「导入清单与配图核对」专场工作台 -->
+    <UiTabsParts.Panel value="import" class="stage-panel">
     <PaymentImportWorkbench
-      v-else
+      v-if="stageTab === 'import'"
       ref="importStudio"
       :existing-rows="paymentStore.rows"
       :period="batchPeriod"
@@ -555,6 +543,8 @@ defineExpose({ openExternalFilesOrRecord });
         </label>
       </template>
     </PaymentImportWorkbench>
+    </UiTabsParts.Panel>
+    </UiTabsParts.Root>
 
     <BookkeepingDetailDrawer
       v-model:open="drawerOpen"
@@ -567,6 +557,7 @@ defineExpose({ openExternalFilesOrRecord });
 </template>
 
 <style scoped>
+.stage-panel:not([hidden]) { display:flex; flex-direction:column; flex:1; min-height:0; }
 .payment-workbench {
   flex: 1; min-width: 0; min-height: 0; height: 100%;
   display: flex; flex-direction: column; background: #ffffff; overflow: hidden;
@@ -582,12 +573,12 @@ defineExpose({ openExternalFilesOrRecord });
   display: inline-flex; padding: 3px; border-radius: 999px;
   background: #f1f5f9; border: 1px solid #e2e8f0;
 }
-.stage-segmented button {
+.stage-segmented :deep(button) {
   height: 30px; padding: 0 14px; border: 0; border-radius: 999px;
   background: transparent; color: #475569; font-size: 12px; font-weight: 500;
   display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
 }
-.stage-segmented button.active {
+.stage-segmented :deep([aria-selected="true"]) {
   background: #eff6ff; color: #1d4ed8; font-weight: 600;
 }
 .seg-count { padding: 0 6px; border-radius: 999px; background: rgba(37, 99, 235, 0.12); font-size: 11px; }
@@ -653,12 +644,6 @@ defineExpose({ openExternalFilesOrRecord });
 .pw-capsule.tone-brand { background: #eff6ff; color: #1d4ed8; }
 .pw-capsule.tone-danger { background: #fff1f2; color: #be123c; }
 .pw-capsule.tone-neutral { background: #f1f5f9; color: #475569; }
-.pw-empty {
-  min-height: 260px; display: flex; flex-direction: column;
-  align-items: center; justify-content: center; gap: 6px; color: #94a3b8; text-align: center; padding: 24px;
-}
-.pw-empty strong { font-size: 14px; color: #334155; }
-.pw-empty span { font-size: 12px; }
 .pw-footer {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
   padding: 9px 20px; border-top: 1px solid #e2e8f0; background: #fafbfd;

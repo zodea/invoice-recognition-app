@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, shallowRef, useTemplateRef, watch } from 'vue';
+import { UiModal } from '../ui/modal'
 import AppIcon from '../AppIcon.vue';
 import EvidenceDocument from '../EvidenceDocument.vue';
 import EvidenceThumbnail from '../EvidenceThumbnail.vue';
@@ -276,20 +277,18 @@ async function onUploadFile(event:Event) {
 </script>
 
 <template>
-  <DialogRoot v-model:open="open">
-    <DialogPortal>
-      <DialogOverlay class="drawer-backdrop" />
-      <DialogContent class="detail-drawer" v-bind="{'aria-describedby':'drawer-subtitle'}">
+  <UiModal.Root v-model="open">
+      <UiModal.Content class="detail-drawer">
         <template v-if="record">
           <header class="drawer-header">
             <div class="min-w-0">
-              <DialogTitle class="drawer-title">账目详情与核对</DialogTitle>
-              <p id="drawer-subtitle" class="drawer-sub">
+              <UiModal.Title as="h2" class="drawer-title">账目详情与核对</UiModal.Title>
+              <UiModal.Description as="p" class="drawer-sub">
                 <span class="ui-money whitespace-nowrap">{{ record.date || record.dateRange || '日期未填' }}</span>
                 <span class="reimb-capsule" :class="record.reimbursement === '已报销' ? 'is-done' : 'is-pending'">
                   {{ record.reimbursement || '未报销' }}
                 </span>
-              </p>
+              </UiModal.Description>
             </div>
             <div class="header-actions">
               <button
@@ -303,9 +302,9 @@ async function onUploadFile(event:Event) {
               <button type="button" class="ghost-btn" @click="editing ? (editing = false) : (hydrateDraft(record), (editing = true))">
                 {{ editing ? '取消编辑' : '编辑' }}
               </button>
-              <DialogClose class="icon-close" v-bind="{'aria-label':'关闭抽屉'}">
+              <UiModal.Close class="icon-close" v-bind="{'aria-label':'关闭抽屉'}">
                 <AppIcon name="close" :size="16" />
-              </DialogClose>
+              </UiModal.Close>
             </div>
           </header>
 
@@ -563,19 +562,14 @@ async function onUploadFile(event:Event) {
             <button type="button" class="delete-link ml-auto" @click="emit('delete', record)">删除记录</button>
           </footer>
         </template>
-      </DialogContent>
-    </DialogPortal>
-  </DialogRoot>
+      </UiModal.Content>
+  </UiModal.Root>
 </template>
 
 <style scoped>
-.drawer-backdrop {
-  position: fixed; inset: 0; z-index: 65;
-  background: rgba(15, 23, 42, 0.16);
-}
 .detail-drawer {
   position: fixed; top: 0; right: 0; bottom: 0; z-index: 66;
-  width: min(490px, 95vw); background: #ffffff; border-left: 1px solid #e2e8f0;
+  width: min(490px, 95vw); height: 100dvh; left: auto; margin: 0; padding: 0; background: #ffffff; border-left: 1px solid #e2e8f0;
   box-shadow: -12px 0 36px rgba(15, 23, 42, 0.08); display: flex; flex-direction: column; outline: none;
 }
 .drawer-header {

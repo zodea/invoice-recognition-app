@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, shallowRef, useTemplateRef } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, shallowRef, useId } from 'vue';
+import UiFileDropzone from '../ui/UiFileDropzone.vue'
+import { UiModal } from '../ui/modal'
 import AppIcon from '../AppIcon.vue';
 import EvidenceDocument from '../EvidenceDocument.vue';
 import EvidenceThumbnail from '../EvidenceThumbnail.vue';
@@ -20,9 +22,13 @@ import type { PaymentCandidate, QuickEntrySubmission } from '../../lib/payment-t
 const props = withDefaults(defineProps<{recentProjects?:string[],defaultPayer?:string,defaultPaymentMethod?:string,historicalPayers?:string[],saving?:boolean,active?:boolean}>(),{recentProjects:()=>[],historicalPayers:()=>[],active:true});
 const emit = defineEmits<{submit:[value:QuickEntrySubmission]}>();
 
-const filePickerRef = useTemplateRef('filePicker');
+const kindName = useId()
+const entryKinds = [
+  { id:'site_expense', label:'工地支出' },
+  { id:'personal_expense', label:'个人开销' },
+  { id:'inflow', label:'备用金/回款' },
+] as const
 const recognizing = shallowRef(false);
-const dragActive = shallowRef(false);
 const pendingEvidence = shallowRef<PaymentCandidate|null>(null);
 const inlinePreviewOpen = shallowRef(true);
 const modalPreviewOpen = shallowRef(false);
@@ -167,17 +173,6 @@ async function processEvidenceFile(file:File) {
   }
 }
 
-function triggerFilePick() {
-  filePickerRef.value?.click();
-}
-
-function onFileChange(event:Event) {
-  const input = event.currentTarget as HTMLInputElement;
-  const file = input.files?.[0];
-  input.value = '';
-  if (file) processEvidenceFile(file);
-}
-
 function onPaste(event:ClipboardEvent) {
   if (!props.active) return;
   const items = Array.from(event.clipboardData?.items || []);
@@ -191,11 +186,6 @@ function onPaste(event:ClipboardEvent) {
   processEvidenceFile(named);
 }
 
-function onDrop(event:DragEvent) {
-  dragActive.value = false;
-  const file = Array.from(event.dataTransfer?.files || []).find(f => /\.(?:pdf|png|jpe?g|webp|bmp|gif|tiff?)$/i.test(f.name));
-  if (file) processEvidenceFile(file);
-}
 
 onMounted(() => window.addEventListener('paste', onPaste));
 onBeforeUnmount(() => window.removeEventListener('paste', onPaste));
@@ -234,35 +224,26 @@ function handleSubmit() {
 </script>
 
 <template>
-  <section
-    class="quick-entry-pane"
-    :class="{ 'is-dragging': dragActive }"
-    aria-label="快速记一笔"
-    @dragover.prevent="dragActive = true"
-    @dragleave="dragActive = false"
-    @drop.prevent="onDrop"
-  >
+  <section class="quick-entry-pane" aria-label="快速记一笔">
+  <UiFileDropzone v-slot="{pickFiles}" class="flex min-h-0 flex-1 flex-col"
+    accept="image/*,.pdf,.png,.jpg,.jpeg,.bmp,.tiff,.tif,.gif,.webp" :disabled="recognizing || saving"
+    @files="files => files[0] && processEvidenceFile(files[0])" @invalid="toastWarn">
     <div class="entry-scroll">
       <div class="entry-head">
         <h2 class="entry-title">快速记一笔</h2>
-        <input
-          ref="filePicker"
-          type="file"
-          accept="image/*,.pdf"
-          class="sr-only"
-          @change="onFileChange"
-        />
-        <button type="button" class="scan-btn" :disabled="recognizing || saving" title="支持 Ctrl+V 粘贴截图或拖入图片/PDF" @click="triggerFilePick">
+        <button type="button" class="scan-btn" :disabled="recognizing || saving" title="支持 Ctrl+V 粘贴截图或拖入图片/PDF" @click="pickFiles">
           <AppIcon name="scan" :size="14" />
           <span>{{ recognizing ? '识别中…' : '贴图识别' }}</span>
         </button>
       </div>
 
-      <div class="kind-segmented" role="tablist" aria-label="记账类型">
-        <button type="button" role="tab" :aria-selected="form.kind === 'site_expense'" :class="{ active: form.kind === 'site_expense' }" @click="form.kind = 'site_expense'">工地支出</button>
-        <button type="button" role="tab" :aria-selected="form.kind === 'personal_expense'" :class="{ active: form.kind === 'personal_expense' }" @click="form.kind = 'personal_expense'">个人开销</button>
-        <button type="button" role="tab" :aria-selected="form.kind === 'inflow'" :class="{ active: form.kind === 'inflow' }" @click="form.kind = 'inflow'">备用金/回款</button>
-      </div>
+      <fieldset class="kind-segmented">
+        <legend class="sr-only">记账类型</legend>
+        <label v-for="option in entryKinds" :key="option.id" class="kind-option">
+          <input v-model="form.kind" class="peer sr-only" type="radio" :name="kindName" :value="option.id" />
+          <span class="ui-focus grid h-full place-items-center rounded-full peer-focus-visible:outline peer-focus-visible:outline-2">{{ option.label }}</span>
+        </label>
+      </fieldset>
 
       <!-- 上传文件后可直接内嵌对照原件或放大查看（解决忘记内容无法查看的问题） -->
       <div v-if="pendingEvidence" class="attached-preview-card">
@@ -464,21 +445,19 @@ function handleSubmit() {
     </footer>
 
     <!-- 高清大图查看弹窗 -->
-    <DialogRoot v-model:open="modalPreviewOpen">
-      <DialogPortal>
-        <DialogOverlay class="preview-modal-overlay" />
-        <DialogContent v-if="pendingEvidence" class="preview-modal-content">
+    <UiModal.Root v-model="modalPreviewOpen">
+        <UiModal.Content v-if="pendingEvidence" class="preview-modal-content">
           <header class="preview-modal-head">
-            <DialogTitle class="text-sm font-semibold truncate">{{ pendingEvidence.file.name }}</DialogTitle>
-            <DialogClose class="scan-btn">关闭</DialogClose>
+            <UiModal.Title as="h2" class="text-sm font-semibold truncate">{{ pendingEvidence.file.name }}</UiModal.Title>
+            <UiModal.Close class="scan-btn">关闭</UiModal.Close>
           </header>
-          <DialogDescription class="sr-only">查看上传的凭证原件大图</DialogDescription>
+          <UiModal.Description class="sr-only">查看上传的凭证原件大图</UiModal.Description>
           <div class="preview-modal-body">
             <EvidenceDocument :file="pendingEvidence.file" fill-height />
           </div>
-        </DialogContent>
-      </DialogPortal>
-    </DialogRoot>
+        </UiModal.Content>
+    </UiModal.Root>
+  </UiFileDropzone>
   </section>
 </template>
 
@@ -493,7 +472,7 @@ function handleSubmit() {
   min-height: 0;
   transition: background-color 0.15s ease;
 }
-.quick-entry-pane.is-dragging { background: #eff6ff; }
+.quick-entry-pane:has(> [data-over]) { background: #eff6ff; }
 .entry-scroll {
   flex: 1;
   min-height: 0;
@@ -516,11 +495,11 @@ function handleSubmit() {
   display: inline-grid; grid-template-columns: repeat(3, minmax(0, 1fr));
   padding: 3px; border-radius: 999px; background: #f1f5f9; border: 1px solid #e2e8f0;
 }
-.kind-segmented button {
+.kind-option {
   height: 29px; border: 0; border-radius: 999px; background: transparent;
   color: #475569; font-size: 12px; font-weight: 500; white-space: nowrap;
 }
-.kind-segmented button.active {
+.kind-option:has(input:checked) {
   background: #eff6ff; color: #1d4ed8; font-weight: 600;
   box-shadow: 0 1px 2px rgba(37, 99, 235, 0.08);
 }
@@ -594,10 +573,9 @@ function handleSubmit() {
 .submit-cta { width: 100%; height: 38px; border: 0; border-radius: 999px; background: #2563eb; color: #ffffff; font-size: 13px; font-weight: 600; }
 .submit-cta:hover:not(:disabled) { background: #1d4ed8; }
 .submit-cta:disabled { opacity: 0.55; cursor: not-allowed; }
-.preview-modal-overlay { position: fixed; inset: 0; z-index: 80; background: rgba(15, 23, 42, 0.35); }
 .preview-modal-content {
   position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 81;
-  width: min(880px, 94vw); height: min(760px, 90dvh); background: #ffffff; border-radius: 10px;
+  width: min(880px, 94vw); height: min(760px, 90dvh); margin: 0; padding: 0; background: #ffffff; border-radius: 10px;
   box-shadow: 0 20px 60px rgba(15, 23, 42, 0.25); display: flex; flex-direction: column; overflow: hidden;
 }
 .preview-modal-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; border-bottom: 1px solid #e2e8f0; }

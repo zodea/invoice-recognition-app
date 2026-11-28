@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiDialog from './ui/UiDialog.vue'
 import { computed, ref, shallowRef } from 'vue';
 import {invoiceStore,invoiceActions} from '../invoiceStore.ts';
 import {paymentStore} from '../lib/payment-store.ts';
@@ -48,10 +49,7 @@ async function template() {
 </script>
 <template>
  <button type="button" :class="compact ? 'ui-btn' : 'btn'" @click="opened=true">{{ label }}</button>
- <DialogRoot v-model:open="opened"><DialogPortal><DialogOverlay class="assignment-overlay"/>
-  <DialogContent class="assignment-dialog">
-   <header><DialogTitle>按清单批量分配工地</DialogTitle><button class="btn" @click="opened=false">关闭</button></header>
-   <DialogDescription>选择原发票清单，按票号、日期和金额核对已保存发票。工地简称可一次对应整批。付款归属及多工地分摊也可使用专用模板。</DialogDescription>
+ <UiDialog v-model:open="opened" title="按清单批量分配工地" description="选择原发票清单，按票号、日期和金额核对已保存发票。工地简称可一次对应整批。付款归属及多工地分摊也可使用专用模板。" width="min(94vw,1220px)" show-close class="assignment-dialog">
    <div class="assignment-tools">
     <FileDropInput label="选择发票清单 / 归属表" multiple :disabled="loading" @files="load" />
     <button class="btn" @click="template">下载空白模板</button><button v-if="source" class="btn" @click="preview">重新预览</button>
@@ -67,11 +65,10 @@ async function template() {
     </tr></tbody></table></div>
    </div>
    <p v-if="message" role="status">{{ message }}</p><footer><span>可更新 {{ usable.length }} 条 / 共 {{ review.length }} 条</span><button class="btn-primary" :disabled="!selected.length||invoiceStore.savingIntake||loading" @click="apply">确认更新所选 {{ selected.length }} 条归属</button></footer>
-  </DialogContent></DialogPortal></DialogRoot>
+  </UiDialog>
 </template>
 <style scoped>
-.assignment-overlay{position:fixed;inset:0;background:#15283c70;z-index:80}
-.assignment-dialog{position:fixed;inset:0;margin:auto;width:min(94vw,1220px);height:fit-content;max-height:92dvh;box-sizing:border-box;z-index:81;display:flex;flex-direction:column;gap:12px;padding:22px;background:white;border-radius:12px;box-shadow:0 18px 60px #17304936}
+.assignment-dialog[open]{max-height:92dvh;display:flex;flex-direction:column;gap:12px}
 .assignment-dialog header,.assignment-tools,.assignment-dialog footer{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
 .assignment-dialog h2,.assignment-dialog p{margin:0}.assignment-dialog p,.assignment-dialog footer{font-size:13px;color:#51647b}.assignment-tools{justify-content:flex-start}
 .assignment-body,.assignment-table{overflow:auto;min-height:0}.assignment-table{max-height:48vh}.assignment-table td{white-space:normal;overflow-wrap:anywhere}

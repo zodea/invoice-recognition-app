@@ -1,3 +1,4 @@
+import { getLedgerAttachment, listLedgerAttachmentMetadata, snapshotAttachments } from './legacy-ledger-attachments.ts'
 import { reactive } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { isTauri } from './platform.ts'
@@ -57,12 +58,11 @@ async function nativeValues(onProgress: Progress) {
 
   onProgress('正在读取旧台账、档案和设置…')
   const values = readLegacyValues(window.localStorage)
-  const legacy = await import('./legacy-ledger-attachments.ts')
-  const records = await legacy.listLedgerAttachmentMetadata()
+  const records = await listLedgerAttachmentMetadata()
   let index = 0
   for (const { key } of records) {
     onProgress('正在迁移原件及附件 '+ ++index +' / '+records.length+'，请勿关闭软件…')
-    const record = await legacy.getLedgerAttachment(key)
+    const record = await getLedgerAttachment(key)
     if (!record) throw Error('旧原件读取失败，迁移已停止')
     await invoke('local_data_migrate_record', { record: await encodeAttachment(record) })
   }
@@ -82,7 +82,6 @@ async function webValues(adapter: BrowserStorageAdapter | HttpStorageAdapter, on
   // takes precedence over the read-only legacy copy from the original migration.
   const browser = adapter instanceof HttpStorageAdapter ? await new BrowserStorageAdapter().loadValues() : null
   const values = browser === null ? readLegacyValues(window.localStorage) : validateStoredValues(browser)
-  const { snapshotAttachments } = await import('./legacy-ledger-attachments.ts')
   const attachments = await snapshotAttachments()
   const saved = adapter instanceof BrowserStorageAdapter
     ? await adapter.migrate({ schemaVersion: 1, createdAt: new Date().toISOString(), values, attachments })

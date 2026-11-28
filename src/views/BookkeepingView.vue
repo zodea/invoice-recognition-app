@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, reactive, shallowRef } from 'vue';
+import { computed, reactive, shallowRef, watch } from 'vue';
+import PaymentPeriodFilter from '../components/bookkeeping/PaymentPeriodFilter.vue'
 import ConfirmAction from '../components/ConfirmAction.vue';
 import BookkeepingDetailDrawer from '../components/bookkeeping/BookkeepingDetailDrawer.vue';
 import BookkeepingSummaryStrip from '../components/bookkeeping/BookkeepingSummaryStrip.vue';
@@ -63,6 +64,7 @@ const { applied: appliedSearch } = useDebouncedFilter(searchQuery);
 
 const page = shallowRef(1);
 const pageSize = shallowRef(20);
+watch([selectedMonth, searchQuery], () => { page.value = 1 });
 const savingEntry = shallowRef(false);
 const exporting = shallowRef(false);
 
@@ -268,18 +270,7 @@ async function exportJournal() {
       </div>
 
       <div class="topbar-right">
-        <div class="month-box">
-          <input v-model="selectedMonth" type="month" class="topbar-input ui-money w-34" aria-label="按月份查看" @change="page = 1" />
-          <button v-if="selectedMonth" type="button" class="clear-btn" @click="selectedMonth = ''; page = 1">全部月份</button>
-        </div>
-        <input
-          v-model="searchQuery"
-          type="search"
-          placeholder="搜索收款方、材料、付款人…"
-          class="topbar-input w-50"
-          aria-label="搜索每日记账"
-          @input="page = 1"
-        />
+        <PaymentPeriodFilter v-model:month="selectedMonth" v-model:search="searchQuery" month-label="按月份查看" search-label="搜索每日记账" />
         <button
           v-if="untransferredExpenseRows.length"
           type="button"
@@ -366,10 +357,6 @@ async function exportJournal() {
 .topbar-left, .topbar-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .topbar-title { margin: 0; font-size: 16px; font-weight: 650; color: #0f172a; white-space: nowrap; }
 .topbar-sub { font-size: 12px; color: #64748b; }
-.month-box { display: inline-flex; align-items: center; gap: 4px; }
-.clear-btn { height: 32px; padding: 0 9px; border-radius: 6px; border: 1px solid #e2e8f0; background: #f8fafc; color: #475569; font-size: 12px; white-space: nowrap; }
-.topbar-input { height: 33px; padding: 0 10px; border-radius: 7px; border: 1px solid #cbd5e1; background: #ffffff; color: #0f172a; font-size: 12px; }
-.topbar-input:focus { outline: none; border-color: #2563eb; }
 .topbar-btn { height: 33px; padding: 0 12px; border-radius: 7px; border: 1px solid #cbd5e1; background: #ffffff; color: #1e293b; font-size: 12px; font-weight: 550; white-space: nowrap; }
 .topbar-btn:hover:not(:disabled) { background: #f8fafc; border-color: #94a3b8; }
 .topbar-btn:disabled { opacity: 0.5; cursor: not-allowed; }

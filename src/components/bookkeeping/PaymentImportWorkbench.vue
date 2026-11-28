@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import { UiTabsParts } from '../ui/tabs'
+import PaymentLedgerEmpty from './PaymentLedgerEmpty.vue'
+import type { VNode } from 'vue'
 import { computed, shallowRef, watch } from 'vue';
-import AppIcon from '../AppIcon.vue';
 import EvidenceDocument from '../EvidenceDocument.vue';
 import EvidenceThumbnail from '../EvidenceThumbnail.vue';
 import FileDropInput from '../FileDropInput.vue';
@@ -25,6 +27,7 @@ import {
 
 import type { BatchEvidence, EvidenceChoice, PaymentBatchEntry } from '../../composables/usePaymentBatch.ts';
 import type { PaymentCandidate, PaymentRow } from '../../lib/payment-types.ts';
+defineSlots<{ tools?(): VNode[] }>()
 type Choice = EvidenceChoice & {manual?:Record<number,boolean>};
 const props = withDefaults(defineProps<{existingRows?:PaymentRow[],period?:string,saving?:boolean}>(), {existingRows:()=>[],period:''});
 const emit = defineEmits<{commit:[entries:PaymentBatchEntry[]],evidence:[files:BatchEvidence[]],error:[message:string]}>();
@@ -47,7 +50,16 @@ const {
   prepare,
 } = usePaymentBatch(props, emit);
 
-const bucket = shallowRef('pending'); // 'pending' | 'ready' | 'existing'
+const buckets = [
+  {value:'pending', label:'待核对 / 待配图', tone:'warn'},
+  {value:'ready', label:'已配平就绪', tone:'ok'},
+  {value:'existing', label:'已存在 / 跳过', tone:'neutral'},
+] as const
+const bucket = shallowRef<typeof buckets[number]['value']>('pending');
+function setBucket(value: unknown) {
+  const item = buckets.find(item => item.value === value);
+  if (item) bucket.value = item.value;
+}
 const activeRowId = shallowRef('');
 const activeFileIndex = shallowRef(-1);
 const showUnassigned = shallowRef(false);
@@ -400,47 +412,21 @@ defineExpose({ prepare, busy, loaded, reset: resetAll });
     </div>
 
     <!-- 空态引导 -->
-    <div v-if="!loaded && !busy" class="studio-empty">
-      <AppIcon name="upload" :size="32" />
-      <strong>导入 Excel 垫资清单与付款截图文件夹</strong>
-      <span>自动完成 1 对 1 匹配；已关联的照片与已对上金额的记录会自动归类，不再重复干扰后续核对。</span>
-    </div>
+    <PaymentLedgerEmpty v-if="!loaded && !busy" class="flex-1" icon="upload" title="导入 Excel 垫资清单与付款截图文件夹" description="自动完成 1 对 1 匹配；已关联的照片与已对上金额的记录会自动归类，不再重复干扰后续核对。" />
 
     <!-- 主核对分栏（左：分桶款项列表 1 个滚动条 | 右：排他配图画廊 + 单滚动条原件预览） -->
     <div v-else class="studio-split">
       <!-- 左栏：待核对 / 已配平 / 已存在 分桶清单 -->
       <aside class="rows-pane" aria-label="导入款项列表">
-        <header class="bucket-tabs" role="tablist">
-          <button
-            type="button"
-            role="tab"
-            :class="{ active: bucket === 'pending' }"
-            @click="bucket = 'pending'"
-          >
-            <span>待核对 / 待配图</span>
-            <span class="bucket-count warn ui-money">{{ bucketCounts.pending }}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            :class="{ active: bucket === 'ready' }"
-            @click="bucket = 'ready'"
-          >
-            <span>已配平就绪</span>
-            <span class="bucket-count ok ui-money">{{ bucketCounts.ready }}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            :class="{ active: bucket === 'existing' }"
-            @click="bucket = 'existing'"
-          >
-            <span>已存在 / 跳过</span>
-            <span class="bucket-count neutral ui-money">{{ bucketCounts.existing }}</span>
-          </button>
-        </header>
-
-        <div class="rows-scroll">
+        <UiTabsParts.Root :model-value="bucket" @update:model-value="setBucket">
+          <UiTabsParts.List class="bucket-tabs" label="付款导入分类">
+            <UiTabsParts.Item v-for="item in buckets" :key="item.value" :value="item.value">
+              <span>{{ item.label }}</span>
+              <span class="bucket-count ui-money" :class="item.tone">{{ bucketCounts[item.value] }}</span>
+            </UiTabsParts.Item>
+          </UiTabsParts.List>
+          <UiTabsParts.Panel v-for="item in buckets" :key="item.value" :value="item.value" class="bucket-panel">
+          <div v-if="item.value === bucket" class="rows-scroll">
           <article
             v-for="row in visibleRows"
             :key="row.item.record.id + '|' + row.sourceIndex"
@@ -529,6 +515,8 @@ defineExpose({ prepare, busy, loaded, reset: resetAll });
             {{ bucket === 'pending' ? '当前没有待处理的异常或待配图款项，可切换到「已配平就绪」点击右上角确认入库！' : '该分类下暂无记录' }}
           </div>
         </div>
+          </UiTabsParts.Panel>
+        </UiTabsParts.Root>
         <datalist id="import-projects-dl">
           <option v-for="p in directory.projects" :key="p" :value="p" />
         </datalist>
@@ -728,12 +716,6 @@ defineExpose({ prepare, busy, loaded, reset: resetAll });
   max-height: 110px; overflow-y: auto; padding: 8px 20px;
   background: #fffbeb; border-bottom: 1px solid #fde68a; display: grid; gap: 3px; flex-shrink: 0;
 }
-.studio-empty {
-  flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
-  gap: 8px; color: #94a3b8; text-align: center; padding: 32px;
-}
-.studio-empty strong { font-size: 15px; color: #1e293b; }
-.studio-empty span { font-size: 12px; max-width: 460px; line-height: 1.6; }
 .studio-split {
   flex: 1;
   min-height: 0;
@@ -749,18 +731,19 @@ defineExpose({ prepare, busy, loaded, reset: resetAll });
   display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
   border-bottom: 1px solid #e2e8f0; background: #f8fafc; flex-shrink: 0;
 }
-.bucket-tabs button {
+.bucket-tabs :deep(button) {
   height: 38px; padding: 0 8px; border: 0; border-bottom: 2px solid transparent;
   background: transparent; color: #64748b; font-size: 12px; font-weight: 500;
   display: inline-flex; align-items: center; justify-content: center; gap: 5px; white-space: nowrap;
 }
-.bucket-tabs button.active {
+.bucket-tabs :deep([aria-selected="true"]) {
   background: #ffffff; color: #1d4ed8; border-bottom-color: #2563eb; font-weight: 600;
 }
 .bucket-count { padding: 1px 6px; border-radius: 999px; font-size: 11px; font-weight: 600; }
 .bucket-count.warn { background: #fffbeb; color: #b45309; }
 .bucket-count.ok { background: #ecfdf5; color: #047857; }
 .bucket-count.neutral { background: #e2e8f0; color: #475569; }
+.bucket-panel:not([hidden]) { display:flex; flex:1; min-height:0; flex-direction:column }
 .rows-scroll {
   flex: 1; min-height: 0; overflow-y: auto; padding: 8px 10px;
   display: flex; flex-direction: column; gap: 6px; scrollbar-gutter: stable;

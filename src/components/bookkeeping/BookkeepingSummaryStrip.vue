@@ -26,14 +26,14 @@ function selectFilter(id:string) {
         <span class="metric-label">{{ monthLabel }}工地支出</span>
         <strong class="metric-value ui-money">¥{{ formatMoney(summary.siteOut) }}</strong>
       </div>
-      <div class="metric-item metric-clickable" role="button" tabindex="0" @click="selectFilter('personal')" @keydown.enter.prevent="selectFilter('personal')">
+      <button type="button" class="metric-item metric-clickable" @click="selectFilter('personal')">
         <span class="metric-label">个人日常归集</span>
         <strong class="metric-value ui-money">¥{{ formatMoney(summary.personalOut) }}</strong>
-      </div>
-      <div class="metric-item metric-clickable" role="button" tabindex="0" @click="selectFilter('inflow')" @keydown.enter.prevent="selectFilter('inflow')">
+      </button>
+      <button type="button" class="metric-item metric-clickable" @click="selectFilter('inflow')">
         <span class="metric-label">备用金与回款</span>
         <strong class="metric-value metric-inflow ui-money">+¥{{ formatMoney(summary.inflowTotal) }}</strong>
-      </div>
+      </button>
       <div class="metric-item" title="未报销支出合计减去备用金、报销回款与商家退款后的待报销净额">
         <span class="metric-label">垫资待报销净额</span>
         <strong class="metric-value ui-money" :class="summary.netAdvance < 0 ? 'metric-inflow' : 'metric-brand'">
@@ -95,7 +95,7 @@ function selectFilter(id:string) {
   margin-right: 0;
   border-right: 0;
 }
-.metric-clickable {
+.metric-clickable { background: transparent; border: 0; text-align: left;
   cursor: pointer;
 }
 .metric-clickable:hover .metric-label {

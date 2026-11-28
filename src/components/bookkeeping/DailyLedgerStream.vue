@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PaymentLedgerEmpty from './PaymentLedgerEmpty.vue'
 import AppIcon from '../AppIcon.vue';
 import { formatMoney } from '../../lib/format.ts';
 import {
@@ -31,32 +32,29 @@ const emit = defineEmits<{select:[record:PaymentRow],resetFilter:[]}>();
         </header>
 
         <div class="day-rows">
-          <article
+          <button type="button"
             v-for="item in group.items"
             :key="item.id"
             class="ledger-row"
             :class="{ 'is-selected': activeId === item.id }"
-            tabindex="0"
-            role="button"
             @click="emit('select', item)"
-            @keydown.enter.prevent="emit('select', item)"
           >
             <!-- 左列：收款方 + 工地胶囊（第一行），完整宽度的材料明细说明（第二行，绝不被挤压成单字） -->
-            <div class="row-main">
-              <div class="row-top-line">
+            <span class="row-main">
+              <span class="row-top-line">
                 <strong class="row-seller" :title="item.seller">{{ item.seller || '未填收款方' }}</strong>
                 <span class="site-capsule" :title="recordDisplayProject(item)">{{ recordDisplayProject(item) }}</span>
                 <span v-if="item.evidenceName || item.evidenceHash" class="attach-icon" title="已附支付凭证">
                   <AppIcon name="paperclip" :size="13" />
                 </span>
-              </div>
-              <div class="row-purpose" :title="formatLinesSummary(item.lines, item.purpose)">
+              </span>
+              <span class="row-purpose" :title="formatLinesSummary(item.lines, item.purpose)">
                 {{ formatLinesSummary(item.lines, item.purpose) }}
-              </div>
-            </div>
+              </span>
+            </span>
 
             <!-- 中右列：柔和语义胶囊 + 付款人与方式（独立对齐，不挤压左侧材料说明） -->
-            <div class="row-meta">
+            <span class="row-meta">
               <span
                 v-if="recordStatusCapsule(item)"
                 class="status-capsule"
@@ -68,23 +66,20 @@ const emit = defineEmits<{select:[record:PaymentRow],resetFilter:[]}>();
               <span class="payer-meta" :title="formatPayerMethod(item.payer, item.paymentMethod, item)">
                 {{ formatPayerMethod(item.payer, item.paymentMethod, item) }}
               </span>
-            </div>
+            </span>
 
             <!-- 右列：严格等宽右对齐金额 -->
-            <div class="row-amount ui-money" :class="{ 'is-inflow': isInflowPayment(item) }">
+            <span class="row-amount ui-money" :class="{ 'is-inflow': isInflowPayment(item) }">
               {{ isInflowPayment(item) ? '+' : '-' }}¥{{ formatMoney(item.total) }}
-            </div>
-          </article>
+            </span>
+          </button>
         </div>
       </div>
     </div>
 
-    <div v-else class="stream-empty">
-      <AppIcon name="book" :size="30" />
-      <strong>{{ hasAnyRecords ? '当前筛选下没有匹配的流水' : '还没有记账记录' }}</strong>
-      <span>{{ hasAnyRecords ? '可切换上方筛选胶囊或清空搜索词' : '在左侧填写明细或直接 Ctrl+V 粘贴付款截图即可记第一笔' }}</span>
-      <button v-if="hasAnyRecords" type="button" class="reset-btn" @click="emit('resetFilter')">查看全部流水</button>
-    </div>
+    <PaymentLedgerEmpty v-else icon="book" :title="hasAnyRecords ? '当前筛选下没有匹配的流水' : '还没有记账记录'" :description="hasAnyRecords ? '可切换上方筛选胶囊或清空搜索词' : '在左侧填写明细或直接 Ctrl+V 粘贴付款截图即可记第一笔'">
+      <button v-if="hasAnyRecords" type="button" class="ui-btn-sm" @click="emit('resetFilter')">查看全部流水</button>
+    </PaymentLedgerEmpty>
   </section>
 </template>
 
@@ -151,6 +146,7 @@ const emit = defineEmits<{select:[record:PaymentRow],resetFilter:[]}>();
   flex-direction: column;
 }
 .ledger-row {
+  text-align: left; background: transparent; border: 0;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto 116px;
   align-items: center;
@@ -285,34 +281,6 @@ const emit = defineEmits<{select:[record:PaymentRow],resetFilter:[]}>();
 }
 .row-amount.is-inflow {
   color: #047857;
-}
-.stream-empty {
-  min-height: 280px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  color: #94a3b8;
-  text-align: center;
-}
-.stream-empty strong {
-  font-size: 14px;
-  color: #334155;
-}
-.stream-empty span {
-  font-size: 12px;
-}
-.reset-btn {
-  margin-top: 6px;
-  height: 30px;
-  padding: 0 12px;
-  border-radius: 999px;
-  border: 1px solid #cbd5e1;
-  background: #ffffff;
-  color: #2563eb;
-  font-size: 12px;
-  font-weight: 500;
 }
 @media (max-width: 720px) {
   .daily-stream-pane { padding: 14px 16px; }
