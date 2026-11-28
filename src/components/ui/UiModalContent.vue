@@ -19,7 +19,7 @@ function cancel(event:Event) {
   </Dialog.Content>
 </template>
 <style>
-:where(.ui-modal-surface) { margin:0; inset:auto; max-width:none; max-height:none; color:inherit }
+:where(.ui-modal-surface) { margin:0; inset:auto; width:auto; height:auto; max-width:none; max-height:none; color:inherit }
 .ui-modal-surface:not([open]) { display:none !important }
 .ui-modal-surface::backdrop { background:rgb(15 23 42 / 40%) }
 </style>

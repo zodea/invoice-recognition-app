@@ -117,5 +117,5 @@ export function loadManualGroups():ManualGroups {
   try { return JSON.parse(appStorage.getItem(LS_KEY) || "{}"); } catch { return {}; }
 }
 export function saveManualGroups(m:ManualGroups) {
-  try { appStorage.setItem(LS_KEY, JSON.stringify(m || {})); } catch { /* ignore */ }
+  appStorage.setItem(LS_KEY, JSON.stringify(m));
 }

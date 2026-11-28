@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { UiModal } from "./ui/modal";
 import UiDataTable from './ui/UiDataTable.vue';
 import { materialColumns, purchaseColumns, paymentColumns } from './supplier-table-columns';
 import { computed, reactive } from "vue";
@@ -73,17 +74,17 @@ const money = (v:unknown) => (Number(v) || 0).toFixed(2);
 
 <template>
   <datalist id="supplier-projects"><option v-for="p in directory.projects" :key="p" :value="p" /></datalist>
-  <DialogRoot :open="open" @update:open="emit('update:open', $event)">
-    <DialogPortal>
-      <DialogOverlay class="fixed inset-0 z-50 bg-black/40" />
-      <DialogContent
+  <UiModal.Root :model-value="open" @update:model-value="emit('update:open', $event)">
+    
+      
+      <UiModal.Content
         class="fixed z-51 top-[4vh] left-1/2 -translate-x-1/2 w-[min(1100px,94vw)] max-h-[92vh] overflow-auto bg-bg rounded-card shadow-pop p-4 outline-none"
       >
         <div class="flex items-center gap-2.5 flex-wrap mb-3">
-          <DialogTitle class="m-0 text-base font-700">{{ supplier?.name || "分供方详情" }}</DialogTitle>
+          <UiModal.Title class="m-0 text-base font-700">{{ supplier?.name || "分供方详情" }}</UiModal.Title>
           <button class="btn px-2 py-1 text-xs text-brand border-brand" @click="jumpSearch">爱企查</button>
           <span class="text-ink-soft text-xs">税号：{{ supplier?.taxNo || "—" }}　开户行：{{ supplier?.bank || "—" }}　账号：{{ supplier?.bankAccount || "—" }}</span>
-          <DialogClose class="ml-auto btn px-2.5 py-1">关闭 ✕</DialogClose>
+          <UiModal.Close class="ml-auto btn px-2.5 py-1">关闭 ✕</UiModal.Close>
         </div>
 
         <!-- 对账汇总 -->
@@ -152,7 +153,7 @@ const money = (v:unknown) => (Number(v) || 0).toFixed(2);
       </UiDataTable>
           <div v-else class="text-ink-soft text-xs">暂无支付记录。</div>
         </div>
-      </DialogContent>
-    </DialogPortal>
-  </DialogRoot>
+      </UiModal.Content>
+    
+  </UiModal.Root>
 </template>

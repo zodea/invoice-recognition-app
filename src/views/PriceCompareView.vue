@@ -13,6 +13,8 @@ import {
   loadManualGroups,
   saveManualGroups,
 } from "../lib/material-prices.ts";
+import { flushLocalData } from "../lib/local-data";
+import type { ManualGroups } from "../lib/material-prices";
 import { downloadBytes } from "../lib/file-utils.ts";
 import { saveBytesToChosenDir } from "../lib/invoice-export-package";
 import { toast, toastError, toastInfo, toastWarn } from "../lib/toast";
@@ -37,20 +39,29 @@ function fmtCell(v:ComparisonRow['bySupplier'][string]|undefined) {
   return v.min === v.max ? String(v.recent) : `${v.recent}（${v.min}~${v.max}）`;
 }
 
-function mergeSelected() {
+async function persistGroups(next:ManualGroups) {
+  try {
+    saveManualGroups(next);
+    manualGroups.value=next;
+    await flushLocalData();
+    return true;
+  } catch (error) {
+    toastError('材料分组保存失败：'+(error instanceof Error ? error.message : String(error)));
+    return false;
+  }
+}
+async function mergeSelected() {
   const keys = new Set(selectedKeys.value);
   const recs = compare.value.rows.filter(row => keys.has(row.key));
   if (recs.length < 2) {
     toastWarn("勾选至少 2 行同类材料再并组。");
     return;
   }
-  manualGroups.value = mergeGroups(manualGroups.value, recs[0]!.key, recs.map((r) => r.key));
-  saveManualGroups(manualGroups.value);
+  if (!await persistGroups(mergeGroups(manualGroups.value, recs[0]!.key, recs.map(r => r.key)))) return;
   toast(`已并组 ${recs.length} 项 → 「${recs[0]!.name}」。`);
 }
-function splitRow(row:ComparisonRow) {
-  manualGroups.value = splitGroup(manualGroups.value, row.key);
-  saveManualGroups(manualGroups.value);
+async function splitRow(row:ComparisonRow) {
+  if (!await persistGroups(splitGroup(manualGroups.value, row.key))) return;
   toastInfo(`已拆分「${row.name}」。`);
 }
 

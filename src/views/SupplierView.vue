@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { UiModal } from "../components/ui/modal";
 import UiDataTable from '../components/ui/UiDataTable.vue';
 import { supplierColumns } from '../components/supplier-table-columns';
 import { useDebouncedFilter } from '../composables/useDebouncedFilter.ts';
@@ -143,8 +144,8 @@ async function onImportPick([file]:File[]) {
     </header>
 
     <SupplierForm v-if="editingId" :key="draft.id" :record="draft" :is-new="editingId==='__new__'" @close="editingId=''" @saved="saved" />
-    <DialogRoot :open="typeOpen" @update:open="typeOpen=$event"><DialogPortal><DialogOverlay class="supplier-choice-overlay" /><DialogContent class="supplier-choice"><DialogTitle>新建分供方</DialogTitle><DialogDescription>选择分供方类型，填写对应资料。</DialogDescription><label v-for="type in SUPPLIER_TYPES" :key="type"><input v-model="selectedType" type="radio" :value="type" name="supplier-type" />{{ type }}</label><footer><button class="btn" @click="typeOpen=false">取消</button><button class="btn-primary" @click="confirmType">确定</button></footer></DialogContent></DialogPortal></DialogRoot>
-    <DialogRoot :open="!!importResult" @update:open="value=>{if(!value)importResult=null}"><DialogPortal><DialogOverlay class="supplier-choice-overlay" /><DialogContent class="supplier-import-result"><DialogTitle>批量导入结果</DialogTitle><DialogDescription v-if="importResult">成功读取 {{ importResult.imported }} 行，新增 {{ importResult.added }} 家，补充 {{ importResult.updated }} 家。资料和附件可稍后在编辑界面补全。</DialogDescription><ul v-if="importResult?.errors.length"><li v-for="(error,index) in importResult.errors" :key="index">{{ error.sheet }} 第 {{ error.row }} 行 · {{ error.name }}：{{ error.message }}</li></ul><p v-else>没有发现格式错误。</p><button class="btn-primary" @click="importResult=null">知道了</button></DialogContent></DialogPortal></DialogRoot>
+    <UiModal.Root :model-value="typeOpen" @update:model-value="typeOpen=$event"><UiModal.Content class="supplier-choice"><UiModal.Title>新建分供方</UiModal.Title><UiModal.Description>选择分供方类型，填写对应资料。</UiModal.Description><label v-for="type in SUPPLIER_TYPES" :key="type"><input v-model="selectedType" type="radio" :value="type" name="supplier-type" />{{ type }}</label><footer><button class="btn" @click="typeOpen=false">取消</button><button class="btn-primary" @click="confirmType">确定</button></footer></UiModal.Content></UiModal.Root>
+    <UiModal.Root :model-value="!!importResult" @update:model-value="value=>{if(!value)importResult=null}"><UiModal.Content class="supplier-import-result"><UiModal.Title>批量导入结果</UiModal.Title><UiModal.Description v-if="importResult">成功读取 {{ importResult.imported }} 行，新增 {{ importResult.added }} 家，补充 {{ importResult.updated }} 家。资料和附件可稍后在编辑界面补全。</UiModal.Description><ul v-if="importResult?.errors.length"><li v-for="(error,index) in importResult.errors" :key="index">{{ error.sheet }} 第 {{ error.row }} 行 · {{ error.name }}：{{ error.message }}</li></ul><p v-else>没有发现格式错误。</p><button class="btn-primary" @click="importResult=null">知道了</button></UiModal.Content></UiModal.Root>
     <ConfirmAction :request="confirmation" @answer="answerConfirmation" />
 
     <!-- 列表：固定表头 + 固定首列(公司全称)/尾列(操作)，超宽超高滚动 -->
