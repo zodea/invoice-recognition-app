@@ -26,6 +26,7 @@ declare global {
   const isRef: typeof import('vue').isRef
   const isShallow: typeof import('vue').isShallow
   const markRaw: typeof import('vue').markRaw
+  const matchSupplementHash: typeof import('./composables/supplement-dialog').matchSupplementHash
   const nextTick: typeof import('vue').nextTick
   const onActivated: typeof import('vue').onActivated
   const onBeforeMount: typeof import('vue').onBeforeMount
@@ -56,15 +57,15 @@ declare global {
   const triggerRef: typeof import('vue').triggerRef
   const unref: typeof import('vue').unref
   const useAttrs: typeof import('vue').useAttrs
-  const useBuyerCheck: typeof import('./composables/useBuyerCheck.js').useBuyerCheck
-  const useConfirmation: typeof import('./composables/useConfirmation.js').useConfirmation
+  const useBuyerCheck: typeof import('./composables/useBuyerCheck').useBuyerCheck
+  const useConfirmation: typeof import('./composables/useConfirmation').useConfirmation
   const useCssModule: typeof import('vue').useCssModule
   const useCssVars: typeof import('vue').useCssVars
-  const useDebouncedFilter: typeof import('./composables/useDebouncedFilter.js').useDebouncedFilter
-  const useExpenseOptions: typeof import('./composables/useExpenseOptions.js').useExpenseOptions
+  const useDebouncedFilter: typeof import('./composables/useDebouncedFilter').useDebouncedFilter
+  const useExpenseOptions: typeof import('./composables/useExpenseOptions').useExpenseOptions
   const useId: typeof import('vue').useId
   const useModel: typeof import('vue').useModel
-  const usePaymentBatch: typeof import('./composables/usePaymentBatch.js').usePaymentBatch
+  const usePaymentBatch: typeof import('./composables/usePaymentBatch').usePaymentBatch
   const useSlots: typeof import('vue').useSlots
   const useTemplateRef: typeof import('vue').useTemplateRef
   const watch: typeof import('vue').watch
@@ -77,4 +78,7 @@ declare global {
   // @ts-ignore
   export type { Component, Slot, Slots, ComponentPublicInstance, ComputedRef, DirectiveBinding, ExtractDefaultPropTypes, ExtractPropTypes, ExtractPublicPropTypes, InjectionKey, PropType, Ref, ShallowRef, MaybeRef, MaybeRefOrGetter, VNode, WritableComputedRef } from 'vue'
   import('vue')
+  // @ts-ignore
+  export type { BatchEvidence, EvidenceChoice, PaymentBatchEntry } from './composables/usePaymentBatch'
+  import('./composables/usePaymentBatch')
 }

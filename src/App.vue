@@ -1,30 +1,49 @@
-<script setup>
-import { computed, defineAsyncComponent, getCurrentInstance, nextTick, shallowRef, useTemplateRef, watch } from 'vue';
+<script setup lang="ts">
+import { computed, defineAsyncComponent, h, nextTick, ref, shallowRef, watch } from 'vue';
 import BookkeepingView from './views/BookkeepingView.vue';
-import InvoiceView from './views/InvoiceView.vue';
-import { invoiceStore } from './invoiceStore.js';
-import { loadBookkeepingPrefs, saveBookkeepingPrefs } from './lib/bookkeeping.js';
-import { pendingInvoicePaymentCount, pendingPaymentCount } from './lib/payment-store.js';
+import { Tabs } from '@vuetify/v0';
+import type { Component, ComponentPublicInstance } from 'vue';
+import { matchSupplementHash } from './composables/supplement-dialog.ts';
+import WorkspaceSkeleton from './components/WorkspaceSkeleton.vue';
+import { loadBookkeepingPrefs, saveBookkeepingPrefs } from './lib/bookkeeping.ts';
+import { pendingInvoicePaymentCount, pendingPaymentCount } from './lib/payment-store.ts';
 
-const PaymentWorkbenchView = defineAsyncComponent(() => import('./views/PaymentWorkbenchView.vue'));
-const DeliveryView = defineAsyncComponent(() => import('./views/DeliveryView.vue'));
-const InvoiceLedgerView = defineAsyncComponent(() => import('./views/InvoiceLedgerView.vue'));
-const ExpenseDirectoryView = defineAsyncComponent(() => import('./views/ExpenseDirectoryView.vue'));
-const SettingsDialog = defineAsyncComponent(() => import('./components/SettingsDialog.vue'));
-const SupplementMatchDialog = defineAsyncComponent(() => import('./components/SupplementMatchDialog.vue'));
-
-const app = getCurrentInstance().appContext.app;
-function tableView(loadView) {
-  return defineAsyncComponent(async () => {
-    const { installTableUi } = await import('./lib/table-ui.js');
-    installTableUi(app);
-    return loadView();
-  });
+const loaders = {
+  payments:()=>import('./views/PaymentWorkbenchView.vue'),invoice:()=>import('./views/InvoiceView.vue'),
+  delivery:()=>import('./views/DeliveryView.vue'),ledger:()=>import('./views/InvoiceLedgerView.vue'),
+  'expense-directory':()=>import('./views/ExpenseDirectoryView.vue'),supplier:()=>import('./views/SupplierView.vue'),
+  price:()=>import('./views/PriceCompareView.vue'),
 }
-const SupplierView = tableView(() => import('./views/SupplierView.vue'));
-const PriceCompareView = tableView(() => import('./views/PriceCompareView.vue'));
-
-const paymentWorkbenchRef = useTemplateRef('paymentWorkbenchRef');
+type LazyView = keyof typeof loaders;
+type View = LazyView | 'bookkeeping';
+function lazy(load:()=>Promise<{default:Component}>,variant:'stream'|'table'|'split') {
+  return defineAsyncComponent({loader:load,loadingComponent:()=>h(WorkspaceSkeleton,{variant}),delay:0})
+}
+const PaymentWorkbenchView=lazy(loaders.payments,'stream'), InvoiceView=lazy(loaders.invoice,'split')
+const DeliveryView=lazy(loaders.delivery,'split'), InvoiceLedgerView=lazy(loaders.ledger,'table')
+const ExpenseDirectoryView=lazy(loaders['expense-directory'],'table'), SupplierView=lazy(loaders.supplier,'table'), PriceCompareView=lazy(loaders.price,'table')
+const SettingsDialog=defineAsyncComponent(()=>import('./components/SettingsDialog.vue'))
+const SupplementMatchDialog=defineAsyncComponent(()=>import('./components/SupplementMatchDialog.vue'))
+function preload(id:string) {
+  if(Object.hasOwn(loaders,id)) void loaders[id as LazyView]().catch(()=>{})
+}
+interface PaymentTarget {files?:File[];id?:string}
+interface PaymentHandle {openExternalFilesOrRecord(files?:File[],id?:string):Promise<void>}
+const paymentWorkbenchRef=shallowRef<PaymentHandle>()
+const pendingTarget=shallowRef<PaymentTarget>()
+function bindPayment(instance: Element | ComponentPublicInstance | null) {
+  if(instance && 'openExternalFilesOrRecord' in instance && typeof instance.openExternalFilesOrRecord==='function') {
+    paymentWorkbenchRef.value=instance as PaymentHandle
+    void deliverTarget()
+  }
+}
+async function deliverTarget(){
+  const pending=pendingTarget.value,handle=paymentWorkbenchRef.value
+  if(!pending || !handle) return
+  pendingTarget.value=undefined
+  await nextTick()
+  await handle.openExternalFilesOrRecord(pending.files,pending.id)
+}
 const settingsOpen = shallowRef(false);
 const initialPrefs = loadBookkeepingPrefs();
 const sidebarCollapsed = shallowRef(initialPrefs.sidebarCollapsed);
@@ -36,8 +55,10 @@ function toggleSidebar() {
 }
 
 const ledgerBuyerCheck = shallowRef('all');
-const view = shallowRef('bookkeeping'); // 默认启动进入「每日记账」
+const view = shallowRef<View>('bookkeeping');
+const visited=ref(new Set<View>(['bookkeeping'])); // 默认启动进入「每日记账」
 watch(view, value => {
+  visited.value.add(value);
   if (value !== 'ledger') ledgerBuyerCheck.value = 'all';
 });
 
@@ -46,10 +67,10 @@ function inspectBuyerIssues() {
   view.value = 'ledger';
 }
 
-async function openPaymentTarget(payload = {}) {
-  view.value = 'payments';
-  await nextTick();
-  await paymentWorkbenchRef.value?.openExternalFilesOrRecord(payload.files, payload.id);
+async function openPaymentTarget(payload: PaymentTarget = {}) {
+  pendingTarget.value=payload
+  view.value='payments'
+  await deliverTarget()
 }
 
 const paymentTodoCount = computed(
@@ -87,26 +108,13 @@ const navGroups = computed(() => [
 
 const allTabs = computed(() => navGroups.value.flatMap(group => group.items));
 
-function moveTabFocus(event) {
-  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-  const buttons = Array.from(event.currentTarget.querySelectorAll('[role=tab]'));
-  const index = buttons.indexOf(event.target);
-  if (index === -1) return;
-  const targets = {
-    Home: 0,
-    End: buttons.length - 1,
-    ArrowLeft: index - 1,
-    ArrowRight: index + 1,
-    ArrowUp: index - 1,
-    ArrowDown: index + 1,
-  };
-  if (!(event.key in targets)) return;
-  event.preventDefault();
-  buttons[(targets[event.key] + buttons.length) % buttons.length].focus();
+function activate(value:unknown) {
+  if(typeof value==='string' && allTabs.value.some(tab=>tab.id===value)) view.value=value as View
 }
 </script>
 
 <template>
+  <Tabs.Root :model-value="view" @update:model-value="activate" orientation="vertical" activation="manual">
   <div class="app-shell" :class="{ 'is-collapsed': sidebarCollapsed }">
     <header class="app-sidebar">
       <div class="app-brand">
@@ -128,32 +136,26 @@ function moveTabFocus(event) {
         </button>
       </div>
 
-      <div class="app-navigation" role="tablist" aria-label="功能导航" @keydown="moveTabFocus">
+      <Tabs.List class="app-navigation" label="功能导航">
         <div v-for="group in navGroups" :key="group.id" class="nav-group">
           <div v-if="!sidebarCollapsed" class="nav-group-label">{{ group.title }}</div>
           <div v-else class="nav-group-divider" aria-hidden="true"></div>
-          <button
+          <Tabs.Item
             v-for="tab in group.items"
             :key="tab.id"
-            :id="'tab-' + tab.id"
-            type="button"
-            role="tab"
+             :value="tab.id"
             class="app-nav-item"
-            :title="sidebarCollapsed ? tab.label : undefined"
-            :aria-controls="'panel-' + tab.id"
-            :aria-selected="view === tab.id"
-            :data-state="view === tab.id ? 'active' : 'inactive'"
-            :tabindex="view === tab.id ? 0 : -1"
-            @focus="view = tab.id"
-            @click="view = tab.id"
+            v-bind="{title:sidebarCollapsed ? tab.label : undefined,onPointerenter:()=>preload(tab.id)}"
+
+
           >
             <AppIcon :name="tab.icon" :size="17" class="nav-item-icon" />
             <span v-show="!sidebarCollapsed" class="nav-item-text">{{ tab.label }}</span>
             <small v-if="!sidebarCollapsed && tab.badge > 0" class="nav-badge ui-money">{{ tab.badge }}</small>
             <span v-else-if="sidebarCollapsed && tab.badge > 0" class="nav-dot" aria-hidden="true"></span>
-          </button>
+          </Tabs.Item>
         </div>
-      </div>
+      </Tabs.List>
 
       <div class="app-sidebar-bottom">
         <LocalDataStatus :compact="sidebarCollapsed" />
@@ -170,45 +172,36 @@ function moveTabFocus(event) {
     </header>
 
     <main class="app-main" :class="{ 'flush-main': view === 'bookkeeping' || view === 'payments' }">
-      <div
-        v-for="tab in allTabs"
-        :key="tab.id"
-        :id="'panel-' + tab.id"
-        role="tabpanel"
-        :aria-labelledby="'tab-' + tab.id"
-        :hidden="view !== tab.id"
-        :data-state="view === tab.id ? 'active' : 'inactive'"
-        tabindex="0"
-        class="tab-panel outline-none"
-      >
+      <Tabs.Panel v-for="tab in allTabs" :key="tab.id" :value="tab.id" class="tab-panel outline-none">
         <BookkeepingView
           v-if="tab.id === 'bookkeeping'"
           :active="view === 'bookkeeping'"
           @open-payments-tab="view = 'payments'"
         />
         <PaymentWorkbenchView
-          v-else-if="tab.id === 'payments' && (view === 'payments' || paymentWorkbenchRef)"
-          ref="paymentWorkbenchRef"
+          v-else-if="tab.id === 'payments' && visited.has('payments')"
+          :ref="bindPayment"
         />
         <InvoiceView
-          v-else-if="tab.id === 'invoice'"
+          v-else-if="tab.id === 'invoice' && visited.has('invoice')"
           :active="view === 'invoice'"
           @open-bookkeeping="openPaymentTarget"
         />
-        <template v-else-if="view === tab.id">
-          <InvoiceLedgerView v-if="view === 'ledger'" :initial-buyer-check="ledgerBuyerCheck" />
-          <ExpenseDirectoryView v-else-if="view === 'expense-directory'" @inspect-buyers="inspectBuyerIssues" />
-          <DeliveryView v-else-if="view === 'delivery'" />
-          <SupplierView v-else-if="view === 'supplier'" />
-          <PriceCompareView v-else-if="view === 'price'" />
-        </template>
-      </div>
+        <KeepAlive v-else>
+          <InvoiceLedgerView v-if="tab.id === 'ledger' && view===tab.id" :initial-buyer-check="ledgerBuyerCheck" />
+          <ExpenseDirectoryView v-else-if="tab.id === 'expense-directory' && view===tab.id" @inspect-buyers="inspectBuyerIssues" />
+          <DeliveryView v-else-if="tab.id === 'delivery' && view===tab.id" />
+          <SupplierView v-else-if="tab.id === 'supplier' && view===tab.id" />
+          <PriceCompareView v-else-if="tab.id === 'price' && view===tab.id" />
+        </KeepAlive>
+      </Tabs.Panel>
     </main>
 
-    <SupplementMatchDialog v-if="invoiceStore.matchSupplementHash" />
+    <SupplementMatchDialog v-if="matchSupplementHash" />
     <ToastHost />
     <SettingsDialog v-if="settingsOpen" v-model:open="settingsOpen" />
   </div>
+  </Tabs.Root>
 </template>
 
 <style scoped>
@@ -287,7 +280,7 @@ function moveTabFocus(event) {
 }
 .app-shell.is-collapsed .app-nav-item { justify-content: center; padding: 0; }
 .app-nav-item:hover { background: #eef2f6; color: #0f172a; }
-.app-nav-item[data-state="active"] { background: #eff6ff; color: #1d4ed8; font-weight: 600; }
+.app-nav-item[aria-selected="true"] { background: #eff6ff; color: #1d4ed8; font-weight: 600; }
 .nav-item-icon { flex-shrink: 0; }
 .nav-item-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
 .nav-badge {
@@ -301,7 +294,7 @@ function moveTabFocus(event) {
   font-weight: 600;
   flex-shrink: 0;
 }
-.app-nav-item[data-state="active"] .nav-badge { background: #dbeafe; border-color: #bfdbfe; color: #1d4ed8; }
+.app-nav-item[aria-selected="true"] .nav-badge { background: #dbeafe; border-color: #bfdbfe; color: #1d4ed8; }
 .nav-dot { position: absolute; top: 7px; right: 9px; width: 6px; height: 6px; border-radius: 999px; background: #f59e0b; }
 .app-sidebar-bottom { padding: 8px 10px 10px; border-top: 1px solid #e2e8f0; display: flex; flex-direction: column; gap: 2px; flex-shrink: 0; }
 .app-main {
@@ -309,8 +302,8 @@ function moveTabFocus(event) {
   background: #f8fafc; display: flex; flex-direction: column; overflow-y: auto; box-sizing: border-box;
 }
 .app-main.flush-main { padding: 0; background: #ffffff; overflow: hidden; }
-.tab-panel[data-state="active"] { flex: 1 0 0; min-height: 0; display: flex; flex-direction: column; }
-.tab-panel[data-state="inactive"] { display: none; }
+.tab-panel:not([hidden]) { flex: 1 0 0; min-height: 0; display: flex; flex-direction: column; }
+.tab-panel[hidden] { display: none; }
 @media (max-width: 760px) {
   .app-shell, .app-shell.is-collapsed { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .app-sidebar { height: auto; border-right: 0; border-bottom: 1px solid #e2e8f0; }
@@ -318,5 +311,9 @@ function moveTabFocus(event) {
   .nav-group { flex-direction: row; align-items: center; }
   .nav-group-label, .nav-group-divider, .sidebar-collapse-btn, .app-sidebar-bottom { display: none; }
   .app-main { height: auto; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .tab-panel:not([hidden]) { animation: reveal-view 120ms ease-out; }
+  @keyframes reveal-view { from { opacity: .7 } to { opacity: 1 } }
 }
 </style>
