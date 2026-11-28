@@ -11,6 +11,24 @@ beforeEach(() => {
 })
 afterEach(() => vi.unstubAllGlobals())
 
+it('金额提示以输入框本身为锚点，空值时仍可编辑金额', async () => {
+  const amount = ref<string | number>('')
+  const wrapper = mount({
+    components: { UiTooltip }, setup: () => ({ amount }),
+    template: '<UiTooltip v-model:input="amount" label="价税合计" :text="amount ? \'壹元整\' : \'\'" activator="input" inputmode="decimal" />',
+  })
+  try {
+    const input = wrapper.get('input')
+    expect(input.attributes('aria-label')).toBe('价税合计')
+    expect(input.attributes('inputmode')).toBe('decimal')
+    expect(wrapper.find('button').exists()).toBe(false)
+    await input.setValue('1.00')
+    expect(amount.value).toBe('1.00')
+    expect(wrapper.get('input').element).toBe(input.element)
+    expect(input.attributes('aria-describedby')).toBeTruthy()
+  } finally { wrapper.unmount() }
+})
+
 it('抽屉关联标题和说明，关闭按钮同步父组件，可重新打开', async () => {
   const prototype = HTMLDialogElement.prototype
   const originalShow = Object.getOwnPropertyDescriptor(prototype, 'showModal')
