@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { UiModal } from "./ui/modal";
 import { ref } from "vue";
 import { appSettings, saveAppSettings, vlConfigured } from "../lib/app-settings";
 import { vlParseDocument } from "../lib/ocr-vl";
@@ -50,13 +51,13 @@ async function testConnection() {
 </script>
 
 <template>
-  <DialogRoot :open="open" @update:open="emit('update:open', $event)">
-    <DialogPortal>
-      <DialogOverlay class="fixed inset-0 z-50 bg-black/40" />
-      <DialogContent class="fixed z-51 top-[5vh] left-1/2 -translate-x-1/2 w-[min(680px,94vw)] max-h-[90vh] overflow-y-auto bg-bg rounded-card shadow-pop p-4 outline-none">
+  <UiModal.Root :model-value="open" @update:model-value="emit('update:open', $event)">
+    
+      
+      <UiModal.Content class="fixed z-51 top-[5vh] left-1/2 -translate-x-1/2 w-[min(680px,94vw)] max-h-[90vh] overflow-y-auto bg-bg rounded-card shadow-pop p-4 outline-none">
         <div class="flex items-center mb-3">
-          <DialogTitle class="m-0 text-base font-700">设置</DialogTitle>
-          <DialogClose class="ml-auto btn px-2.5 py-1">关闭 ✕</DialogClose>
+          <UiModal.Title class="m-0 text-base font-700">设置</UiModal.Title>
+          <UiModal.Close class="ml-auto btn px-2.5 py-1">关闭 ✕</UiModal.Close>
         </div>
 
         <LocalDataPanel />
@@ -82,7 +83,7 @@ async function testConnection() {
           </div>
           <p class="m-0 text-ink-soft text-[11px]">桌面版令牌保存在本地数据目录并随完整备份携带；识别时单据图片会发送到百度星河平台处理。</p>
         </div>
-      </DialogContent>
-    </DialogPortal>
-  </DialogRoot>
+      </UiModal.Content>
+    
+  </UiModal.Root>
 </template>

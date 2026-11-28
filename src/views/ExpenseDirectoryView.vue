@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiTabs from '../components/ui/UiTabs.vue'
 import { notifyArchiveRemoval } from '../lib/archive-feedback.ts';
 import { computed, ref } from 'vue';
 import { useConfirmation } from '../composables/useConfirmation.ts';
@@ -112,12 +113,9 @@ const stats=computed<ArchiveStats>(() => {
           <button type="button" class="ui-btn" @click="showRecords('trash')">回收站（{{ directory.deletedArchives.length }}）</button>
         </div>
       </header>
-      <TabsRoot v-model="tab" class="min-w-0">
-        <TabsList class="mb-2 flex items-center gap-2 border-b border-line" v-bind="{'aria-label':'基础档案视图'}">
-          <TabsTrigger value="summary" class="directory-tab">费用汇总分析</TabsTrigger>
-          <TabsTrigger value="archives" class="directory-tab">档案与别名维护</TabsTrigger>
-        </TabsList>
-        <TabsContent value="summary" class="outline-none">
+      <UiTabs v-model="tab" label="基础档案视图" :items="[{value:'summary',label:'费用汇总分析'},{value:'archives',label:'档案与别名维护'}]">
+        <template #default="{item}">
+        <template v-if="item.value === 'summary'">
           <section class="ui-panel overflow-hidden" aria-label="费用汇总">
             <header class="ui-section-header flex-wrap">
               <h2 class="text-sm font-semibold">费用汇总清单</h2>
@@ -155,8 +153,8 @@ const stats=computed<ArchiveStats>(() => {
               </table>
             </div>
           </section>
-        </TabsContent>
-        <TabsContent value="archives" class="outline-none">
+        </template>
+        <template v-else>
           <div class="grid grid-cols-1 gap-3 lg:grid-cols-3">
             <ExpenseArchiveCard title="购买方公司" :groups="buyerGroup" :stats="stats" @add="add" @remove="remove">
               <template #actions><button type="button" class="ui-btn-sm" :disabled="!directory.buyers.length" @click="emit('inspect-buyers')">排查台账购买方</button></template>
@@ -164,17 +162,12 @@ const stats=computed<ArchiveStats>(() => {
             <ExpenseArchiveCard title="使用工地与归属" :groups="siteGroups" :stats="stats" @add="add" @remove="remove" />
             <ExpenseAliasCard :stats="stats" />
           </div>
-        </TabsContent>
-      </TabsRoot>
+        </template>
+        </template>
+      </UiTabs>
     </template>
   </section>
 </template>
 
 <style scoped>
-.directory-tab { min-height:32px; padding:0 10px; border-bottom:2px solid transparent; color:#4b5563; }
-.directory-tab[data-state=active] { border-color:#1867c0; color:#1867c0; font-weight:600; }
-.directory-table-wrap { overflow:auto; max-height:65vh; }
-.directory-table { width:100%; border-collapse:separate; border-spacing:0; text-align:left; white-space:nowrap; }
-.directory-table th,.directory-table td { border-bottom:1px solid #eef0f3; padding:6px 10px; height:36px; }
-.directory-table th { position:sticky; top:0; z-index:1; background:#f9fafb; color:#4b5563; font-weight:600; }
 </style>

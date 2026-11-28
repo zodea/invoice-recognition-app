@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { UiModal } from "./ui/modal";
 import { computed, ref, shallowRef } from 'vue';
 import { directory, saveDirectory } from '../lib/expense-directory.ts';
 import { mergeDirectoryWorkbook } from '../lib/directory-merge.ts';
@@ -43,11 +44,11 @@ async function download() {
 </script>
 
 <template>
-  <DialogRoot :open="open" @update:open="toggle">
-    <DialogTrigger :class="compact ? 'ui-btn' : 'btn'">导入基础档案</DialogTrigger>
-    <DialogPortal><DialogOverlay class="file-import-overlay" /><DialogContent class="file-import-dialog">
-      <header><DialogTitle>导入基础档案</DialogTitle><DialogClose class="btn">关闭</DialogClose></header>
-      <DialogDescription>使用本页导出的 Excel，可只保留需要导入的工作表。</DialogDescription>
+  <UiModal.Root :model-value="open" @update:model-value="toggle">
+    <UiModal.Activator :class="compact ? 'ui-btn' : 'btn'">导入基础档案</UiModal.Activator>
+    <UiModal.Content class="file-import-dialog">
+      <header><UiModal.Title>导入基础档案</UiModal.Title><UiModal.Close class="btn">关闭</UiModal.Close></header>
+      <UiModal.Description>使用本页导出的 Excel，可只保留需要导入的工作表。</UiModal.Description>
       <FileDropInput :disabled="busy" @files="read" />
       <p v-if="filename">{{ filename }}</p>
       <p v-if="message" role="alert">{{ message }}</p>
@@ -56,8 +57,8 @@ async function download() {
         <p>同名有效档案优先保留。导入的有效档案如在本机回收站，将恢复使用。</p>
         <button type="button" class="btn-primary" :disabled="busy || !plan.changed" @click="confirm">确认合并 {{ plan.changed }} 项</button>
       </template>
-    </DialogContent></DialogPortal>
-  </DialogRoot>
+    </UiModal.Content>
+  </UiModal.Root>
   <button type="button" :class="compact ? 'ui-btn' : 'btn'" @click="download">导出基础档案</button>
 </template>
 <style scoped>

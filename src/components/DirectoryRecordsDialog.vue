@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { UiModal } from "./ui/modal";
 import { notifyArchiveRemoval } from '../lib/archive-feedback.ts';
 import { useDebouncedFilter } from '../composables/useDebouncedFilter.ts';
 import { computed, ref, watch } from 'vue';
@@ -65,10 +66,10 @@ async function removeRule(record:AllocationRule) {
 </script>
 
 <template>
-  <DialogRoot v-model:open="open"><DialogPortal><DialogOverlay class="directory-overlay" /><DialogContent class="directory-dialog">
+  <UiModal.Root v-model="open"><UiModal.Content class="directory-dialog">
     <ConfirmAction :request="confirmation" @answer="answerConfirmation" />
-    <header><DialogTitle>{{ titles[mode] }}</DialogTitle><button class="btn" @click="open=false">关闭清单</button></header>
-    <DialogDescription>{{ mode === 'trash' ? '已删除档案一直保留，直到手动永久删除。可恢复单项，也可清空全部。' : mode === 'rules' ? '查看厂家对应的购买方与工地，可搜索厂家、公司或工地名称。' : '按类型查看已添加的档案，支持搜索和分页。' }}</DialogDescription>
+    <header><UiModal.Title>{{ titles[mode] }}</UiModal.Title><button class="btn" @click="open=false">关闭清单</button></header>
+    <UiModal.Description>{{ mode === 'trash' ? '已删除档案一直保留，直到手动永久删除。可恢复单项，也可清空全部。' : mode === 'rules' ? '查看厂家对应的购买方与工地，可搜索厂家、公司或工地名称。' : '按类型查看已添加的档案，支持搜索和分页。' }}</UiModal.Description>
     <div class="records-tools">
       <label v-if="mode !== 'rules'">类型<select v-model="kind" class="field-input"><option value="all">全部类型</option><option v-for="[key, label] in filterChoices" :key="key" :value="key">{{ label }}</option></select></label>
       <input v-model="query" class="field-input records-search" :aria-label="'搜索'+titles[mode]" placeholder="输入名称搜索" type="search" />
@@ -91,7 +92,7 @@ async function removeRule(record:AllocationRule) {
       </tbody>
     </table></div>
     <footer><span>每页 {{ pageSize }} 项</span><button class="btn" :disabled="page<=1" @click="page--">上一页</button><span>{{ page }} / {{ pageCount }}</span><button class="btn" :disabled="page>=pageCount" @click="page++">下一页</button></footer>
-  </DialogContent></DialogPortal></DialogRoot>
+  </UiModal.Content></UiModal.Root>
 </template>
 
 <style scoped>

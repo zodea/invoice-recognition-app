@@ -4,6 +4,7 @@ import { computed, ref } from 'vue';
 
 import type {ArchiveGroup,ArchiveStats} from './expense-presentation';
 import type {DirectoryKind} from '../lib/expense-types';
+defineSlots<{actions?():import('vue').VNode[]}>();
 const props=defineProps<{title:string;groups:ArchiveGroup[];stats:ArchiveStats}>();
 const emit = defineEmits<{add:[kind:DirectoryKind,value:string];remove:[kind:DirectoryKind,value:string]}>();
 const kind = ref<DirectoryKind>(props.groups[0]?.kind ?? 'people');
