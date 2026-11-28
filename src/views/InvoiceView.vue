@@ -1,35 +1,38 @@
-<script setup>
-import { invoiceStore, invoiceActions, invoiceSummary, sortedInvoices, buyerOptions, docTypeOptions, selectInvoice } from "../invoiceStore.js";
-import { matchesBuyerCheck } from '../lib/invoice-buyer-check.js';
-import { workspaceInvoiceStatus } from '../lib/invoice-workspace-status.js';
-import { matchInvoiceFiles } from '../lib/invoiceFileMatcher.js';
-import { invoiceWorkbooksWithoutExportCopies } from '../lib/invoice-workbook-links.js';
-import { ledgerKey } from '../lib/invoice-ledger-state.js';
-import { findPendingPaymentsForInvoice } from '../lib/bookkeeping.js';
-import { paymentStore, pendingInvoicePaymentCount, pendingPaymentCount } from '../lib/payment-store.js';
-import { supplierStore } from '../lib/supplier-directory.js';
+<script setup lang="ts">
+import { receiptType } from '../lib/invoice-intake.ts'
+import type { CurrentInvoice, InvoiceSourceWorkbook } from '../lib/invoice-ui-types.ts'
+import { errorText } from '../lib/invoice-ui-types.ts'
+import { invoiceStore, invoiceActions, invoiceSummary, sortedInvoices, buyerOptions, docTypeOptions, selectInvoice } from "../invoiceStore.ts";
+import { matchesBuyerCheck } from '../lib/invoice-buyer-check.ts';
+import { workspaceInvoiceStatus } from '../lib/invoice-workspace-status.ts';
+import { matchInvoiceFiles } from '../lib/invoiceFileMatcher.ts';
+import { invoiceWorkbooksWithoutExportCopies } from '../lib/invoice-workbook-links.ts';
+import { ledgerKey } from '../lib/invoice-ledger-state.ts';
+import { findPendingPaymentsForInvoice } from '../lib/bookkeeping.ts';
+import { paymentStore, pendingInvoicePaymentCount, pendingPaymentCount } from '../lib/payment-store.ts';
+import { supplierStore } from '../lib/supplier-directory.ts';
 import { inferExpenseTag } from "../lib/invoice-tags";
 import { toast, toastInfo, toastUndo } from "../lib/toast";
 import { filesFromDrop, dragHasSupported } from "../lib/upload";
 
-const props=defineProps({active:{type:Boolean,default:true}});
-const emit = defineEmits(['open-bookkeeping']);
-const filterPopover = shallowRef(null);
+const props=withDefaults(defineProps<{active?:boolean}>(),{active:true});
+const emit = defineEmits<{'open-bookkeeping':[payload:{id?:string;files?:File[]}]}>();
+const filterPopover = shallowRef<typeof import('../components/InvoiceFilterPopover.vue')['default']|null>(null);
 const filtersOpen = ref(false);
 async function showFilters() {
   try {
     filterPopover.value = (await import('../components/InvoiceFilterPopover.vue')).default;
     filtersOpen.value = true;
-  } catch (error) { toastInfo('筛选工具加载失败：' + error.message); }
+  } catch (error) { toastInfo('筛选工具加载失败：' + errorText(error)); }
 }
-const invoiceWorkbooks = shallowRef([]);
-const paperTotals = ref({});
-function addWorkbooks(sources) {
+const invoiceWorkbooks = shallowRef<InvoiceSourceWorkbook[]>([]);
+const paperTotals = ref<Record<string,{reason:string}>>({});
+function addWorkbooks(sources:InvoiceSourceWorkbook[]) {
   const updated = new Map(invoiceWorkbooks.value.map(source => [source.sourcePath, source]));
   for (const source of sources) updated.set(source.sourcePath, source);
   invoiceWorkbooks.value = invoiceWorkbooksWithoutExportCopies([...updated.values()]);
 }
-function adoptPaperTotal(reason) {
+function adoptPaperTotal(reason:string) {
   const invoice = activeItem.value?.inv;
   if (!invoice || !reason) return;
   const totals = paperTotals.value;
@@ -44,20 +47,34 @@ function adoptPaperTotal(reason) {
 }
 function clearWorkspace() { invoiceActions.clearAll(); invoiceWorkbooks.value = []; paperTotals.value = {}; }
 const fileMatches = computed(() => invoiceWorkbooks.value.length ? matchInvoiceFiles(invoiceWorkbooks.value.flatMap(source => source.records), invoiceStore.invoices) : null);
-function reviewPaymentFiles(files) { emit('open-bookkeeping', { files }); }
-function openPayment(id) { emit('open-bookkeeping', { id }); }
+function reviewPaymentFiles(files:File[]) { emit('open-bookkeeping', { files }); }
+function openPayment(id:string) { emit('open-bookkeeping', { id }); }
 const firstSupplement = computed(() => invoiceStore.supplements.find(record => !record.ledgerKey) || invoiceStore.supplements[0]);
 const pendingSupplements = computed(() => invoiceStore.supplements.filter(record => !record.ledgerKey).length);
 const { confirmation, requestConfirmation, answerConfirmation } = useConfirmation();
 const intakeFilter = ref('all');
 const decisions = new WeakMap();
-function decisionFor(inv) {
+function classifyInvoice(id: string, kind: '其他票据'|'重核发票'|'行程及费用明细'|'付款凭证附件') {
+  const invoice = invoiceStore.invoices.find(item => item.id === id);
+  if (!invoice) return;
+  if (kind === '重核发票') {
+    invoice.otherReceiptConfirmed = false;
+    if (receiptType(invoice.fields)) { invoice.fields.docType = '增值税发票'; invoice.fields.type = ''; }
+    return;
+  }
+  invoice.include = false;
+  if (kind === '其他票据') {
+    invoice.otherReceiptConfirmed = true;
+    invoice.otherReceiptTag = '其他票据';
+  } else invoice.fields.attachmentType = kind;
+}
+function decisionFor(inv:CurrentInvoice) {
   if (!decisions.has(inv)) decisions.set(inv, computed(() => invoiceActions.intakeDecision(inv)));
   return decisions.get(inv).value;
 }
-const intakeCounts = computed(() => invoiceStore.invoices.reduce((counts, inv) => { const state = decisionFor(inv).state; counts[state] = (counts[state] || 0) + 1; return counts; }, {}));
+const intakeCounts = computed(() => invoiceStore.invoices.reduce<Record<string,number>>((counts, inv) => { const state = decisionFor(inv).state; counts[state] = (counts[state] || 0) + 1; return counts; }, {}));
 const intakePending = computed(() => ['unrecognized','ready','review','receipt','supplement'].reduce((sum,key)=>sum+(intakeCounts.value[key]||0),0));
-async function saveSupplements(){let saved=0;const errors=[];for(const inv of invoiceStore.invoices.filter(inv=>invoiceActions.intakeDecision(inv).state==='supplement')){try{await invoiceActions.saveSupplement({invoice:inv});saved++;}catch(error){errors.push(error.message);}}toastInfo(`已保存 ${saved} 份附件，不增加费用。${errors.join('；')}`);}
+async function saveSupplements(){let saved=0;const errors=[];for(const inv of invoiceStore.invoices.filter(inv=>invoiceActions.intakeDecision(inv).state==='supplement')){try{await invoiceActions.saveSupplement({invoice:inv});saved++;}catch(error){errors.push(errorText(error));}}toastInfo(`已保存 ${saved} 份附件，不增加费用。${errors.join('；')}`);}
 async function saveMatched() {
   try {
     const readyItems = invoiceStore.invoices.filter(inv => invoiceActions.intakeDecision(inv).state === 'ready');
@@ -68,27 +85,27 @@ async function saveMatched() {
     }
     const pendingHint = pendingHits ? `（发现 ${pendingHits} 张与「待收发票」记账流水匹配，可前往记账与付款一键核销防重）` : '';
     toastInfo('已保存 '+result.saved+' 张；留下 '+result.pending+' 张待处理。'+pendingHint+(result.failed?'保存失败 '+result.failed+' 张：'+result.errors.join('；'):''));
-  } catch(error) { toastInfo('保存失败：'+error.message); }
+  } catch(error) { toastInfo('保存失败：'+errorText(error)); }
 }
 const search = ref("");
 const { applied: appliedQuery, flush: flushSearch } = useDebouncedFilter(search);
 const startDate = ref("");
 const endDate = ref("");
-const upload = ref(null);
+const upload = ref<InstanceType<typeof import('../components/InvoiceUpload.vue')['default']>|null>(null);
 const batchProgress = computed(() => invoiceStore.recognitionProgress || upload.value?.progress);
 const dragging = ref(false);
 const dragRejected = ref(false);
 const printPreviewOpen = ref(false);
-const printDialog = ref(null);
-const printView = shallowRef(null);
+const printDialog = ref<InstanceType<typeof import('../components/InvoicePrintDialog.vue')['default']>|null>(null);
+const printView = shallowRef<typeof import('../components/InvoicePrintDialog.vue')['default']|null>(null);
 async function openPrintWorkspace(exportExcel = false) {
   try {
     if (!printView.value) printView.value = (await import('../components/InvoicePrintDialog.vue')).default;
     if (exportExcel) {
       await nextTick();
-      await printDialog.value.exportExcel();
+      await printDialog.value?.exportExcel();
     } else printPreviewOpen.value = true;
-  } catch (error) { toastInfo('打开打印与导出失败：' + error.message); }
+  } catch (error) { toastInfo('打开打印与导出失败：' + errorText(error)); }
 }
 const InvoiceRow = defineAsyncComponent(() => import('../components/InvoiceRow.vue'));
 const InvoiceIntakeReview = defineAsyncComponent(() => import('../components/InvoiceIntakeReview.vue'));
@@ -109,7 +126,7 @@ function followWindow() {
 }
 const reimbursementFilter = ref("all");
 const expenseTagFilter = ref("all");
-const reimbursementSelection = ref([]);
+const reimbursementSelection = ref<string[]>([]);
 const buyerCheckFilter = ref('all');
 const { checker: buyerChecker, configured: buyersConfigured, counts: buyerCounts } = useBuyerCheck(() => invoiceStore.invoices.map(inv => inv.fields));
 function scanBuyers() {
@@ -134,7 +151,7 @@ const filtered = computed(() => sortedInvoices().filter(({ inv }) => {
   return matches && matchesDate && (expenseTagFilter.value === "all" || tag === expenseTagFilter.value) && (reimbursementFilter.value === "all" || (reimbursementFilter.value === "reimbursed" ? entry?.reimbursement === "已报销" : entry?.reimbursement !== "已报销"));
 }));
 const supplementCounts = computed(() => {
-  const counts = new Map();
+  const counts = new Map<string, number>();
   for (const record of invoiceStore.supplements) if (record.ledgerKey) counts.set(record.ledgerKey, (counts.get(record.ledgerKey) || 0) + 1);
   return counts;
 });
@@ -145,17 +162,17 @@ const workspaceItems = computed(() => filtered.value.map(item => {
   const accepted = difference?.netDifference && paperTotals.value[item.inv.id]?.reason === difference.reason;
   return { ...item, status: status.tone === 'danger' || accepted ? status : difference || status };
 }));
-const segmentCounts = computed(() => workspaceItems.value.reduce((counts, { status }) => {
+const segmentCounts = computed(() => workspaceItems.value.reduce<Record<string,number>>((counts, { status }) => {
   counts[status.group] = (counts[status.group] || 0) + 1;
   return counts;
 }, { all: workspaceItems.value.length }));
 const sorted = computed(() => workspaceItems.value.filter(({ status }) => listFilter.value === 'all' || status.group === listFilter.value));
 const activeItem = computed(() => sorted.value.find(item => item.inv.id === invoiceStore.selectedId));
 watch(sorted, items => {
-  if (items.length && !items.some(item => item.inv.id === invoiceStore.selectedId)) selectInvoice(items[0].inv.id);
+  if (items.length && !items.some(item => item.inv.id === invoiceStore.selectedId)) selectInvoice(items[0]!.inv.id);
 }, { immediate: true });
-function moveInvoice(direction) {
-  const index = sorted.value.indexOf(activeItem.value);
+function moveInvoice(direction:number) {
+  const index = activeItem.value ? sorted.value.indexOf(activeItem.value) : -1;
   const next = sorted.value[index + direction];
   if (next) selectInvoice(next.inv.id);
 }
@@ -167,34 +184,34 @@ function nextIssue() {
   listFilter.value = 'issue';
   selectInvoice(next.inv.id);
 }
-function editFromPrint(id) {
+function editFromPrint(id:string) {
   listFilter.value = 'all';
   intakeFilter.value = 'all';
   search.value = ''; startDate.value = ''; endDate.value = '';
   expenseTagFilter.value = 'all'; reimbursementFilter.value = 'all'; buyerCheckFilter.value = 'all';
   selectInvoice(id);
 }
-function onKeydown(event) {
-  if (!props.active || event.defaultPrevented || event.target?.closest?.('input, textarea, select, [contenteditable], [role="dialog"], [role="alertdialog"], [role="combobox"], .workspace-popover')) return;
+function onKeydown(event:KeyboardEvent) {
+  if (!props.active || event.defaultPrevented || (event.target instanceof Element ? event.target : null)?.closest('input, textarea, select, [contenteditable], [role="dialog"], [role="alertdialog"], [role="combobox"], .workspace-popover')) return;
   if (event.altKey && event.key === 'Enter') { event.preventDefault(); nextIssue(); }
-  else if (!event.altKey && !event.ctrlKey && !event.metaKey && event.target?.closest?.('.invoice-list') && ['ArrowUp','ArrowDown'].includes(event.key)) {
+  else if (!event.altKey && !event.ctrlKey && !event.metaKey && (event.target instanceof Element ? event.target : null)?.closest('.invoice-list') && ['ArrowUp','ArrowDown'].includes(event.key)) {
     event.preventDefault(); moveInvoice(event.key === 'ArrowUp' ? -1 : 1);
   }
 }
 
-function hasFiles(event) { return Array.from(event.dataTransfer?.types || []).includes("Files"); }
-function onDragOver(event) {
+function hasFiles(event:DragEvent) { return Array.from(event.dataTransfer?.types || []).includes("Files"); }
+function onDragOver(event:DragEvent) {
   if (!props.active || !hasFiles(event)) return;
-  if (event.target?.closest?.('[role="dialog"], .ledger-panel, .payment-records-panel')) { event.preventDefault(); dragging.value = false; return; }
+  if ((event.target instanceof Element ? event.target : null)?.closest('[role="dialog"], .ledger-panel, .payment-records-panel')) { event.preventDefault(); dragging.value = false; return; }
   event.preventDefault();
   dragging.value = true;
-  dragRejected.value = !dragHasSupported(event.dataTransfer) && !Array.from(event.dataTransfer.items || []).some(item=>/spreadsheet|excel/.test(item.type));
+  dragRejected.value = !dragHasSupported(event.dataTransfer) && !Array.from(event.dataTransfer?.items || []).some(item=>/spreadsheet|excel/.test(item.type));
   if (event.dataTransfer) event.dataTransfer.dropEffect = dragRejected.value ? "none" : "copy";
 }
-function onDragLeave(event) { if (!event.relatedTarget) dragging.value = false; }
-async function onDrop(event) {
+function onDragLeave(event:DragEvent) { if (!event.relatedTarget) dragging.value = false; }
+async function onDrop(event:DragEvent) {
   if (!props.active || !hasFiles(event)) return;
-  if (event.target?.closest?.('[role="dialog"], .ledger-panel, .payment-records-panel')) { event.preventDefault(); dragging.value = false; return; }
+  if ((event.target instanceof Element ? event.target : null)?.closest('[role="dialog"], .ledger-panel, .payment-records-panel')) { event.preventDefault(); dragging.value = false; return; }
   event.preventDefault();
   dragging.value = false;
   await upload.value?.intake(() => filesFromDrop(event.dataTransfer));
@@ -216,10 +233,10 @@ onBeforeUnmount(() => {
   window.removeEventListener("drop", onDrop);
 });
 const selectedInvoices = computed(() => invoiceStore.invoices.filter(inv => reimbursementSelection.value.includes(inv.id)));
-function selectReimbursement(id, checked) {
+function selectReimbursement(id:string, checked:boolean) {
   reimbursementSelection.value = checked ? [...new Set([...reimbursementSelection.value, id])] : reimbursementSelection.value.filter(key => key !== id);
 }
-async function updateReimbursements(action, date = "") {
+async function updateReimbursements(action:string, date = "") {
   const selected = selectedInvoices.value;
   if (!selected.length) return;
   const label = action === "mark" ? `标记为已报销，日期 ${date}` : "取消已报销标记并清除报销日期，恢复为未核对";
@@ -229,7 +246,7 @@ async function updateReimbursements(action, date = "") {
     invoiceStore.msg = `${action === 'mark' ? '已标记' : '已取消'} ${result.changed} 张；${result.unchanged} 张状态无需更改，${result.skipped} 张号码不完整、重复或信息冲突，需核对。`;
     toastInfo(invoiceStore.msg, { duration: 8000 });
     reimbursementSelection.value = [];
-  } catch (err) { toastInfo(`保存失败：${err.message || err}`); }
+  } catch (err) { toastInfo(`保存失败：${errorText(err)}`); }
 }
 const unrecognizedCount = computed(() => invoiceStore.invoices.filter((i) => i.status !== "done").length);
 const duplicateCount = computed(() => invoiceStore.invoices.filter((i) => i.duplicateReason).length);
@@ -299,7 +316,7 @@ function invertSelect() {
           <span v-if="invoiceStore.msg" class="block px-2 text-xs text-ink-soft" role="status">{{ invoiceStore.msg }}</span>
       </component>
       <button type="button" class="ui-btn" @click="emit('open-bookkeeping', {})">付款与报销 <span class="ui-badge-brand">{{ (pendingPaymentCount || 0) + (pendingInvoicePaymentCount || 0) }}</span></button>
-      <button class="ui-btn" :disabled="!firstSupplement" @click="invoiceStore.matchSupplementHash = firstSupplement.hash">待匹配附件 <span class="ui-badge-brand">{{ pendingSupplements }}</span></button>
+      <button class="ui-btn" :disabled="!firstSupplement" @click="firstSupplement && (invoiceStore.matchSupplementHash = firstSupplement.hash)">待匹配附件 <span class="ui-badge-brand">{{ pendingSupplements }}</span></button>
     </header>
     <div v-if="dragging" class="file-drag-notice" :class="{ rejected: dragRejected }" role="status">
       <div class="flex items-center gap-3 rounded-card bg-panel px-5 py-4 shadow-pop"><AppIcon :name="dragRejected ? 'alert' : 'upload'" :size="24" />
@@ -317,7 +334,7 @@ function invertSelect() {
             <button class="ui-btn-sm" aria-label="下一张票据" :disabled="!activeItem || sorted.at(-1) === activeItem" @click="moveInvoice(1)">↓</button>
           </div>
         </div>
-        <InvoiceIntakeReview v-if="activeItem" :key="activeItem.inv.id" :invoice="activeItem.inv" @open-payment="openPayment" @match-payment="reviewPaymentFiles" />
+        <InvoiceIntakeReview v-if="activeItem" :key="activeItem.inv.id" :invoice="activeItem.inv" @classify="classifyInvoice" @open-payment="openPayment" @match-payment="reviewPaymentFiles" />
         <InvoiceRow v-if="activeItem" :key="activeItem.inv.id" :item="activeItem" :paper-reason="paperTotals[activeItem.inv.id]?.reason" :reimbursement-selected="reimbursementSelection.includes(activeItem.inv.id)" @select-reimbursement="selectReimbursement" />
         <div v-else class="work-empty">选择票据后可对照原件核对</div>
       </section>

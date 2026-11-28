@@ -1,6 +1,6 @@
-<script setup>
-defineProps({ name: { type: String, default: 'invoice' }, size: { type: [Number, String], default: 20 } });
-const paths = {
+<script setup lang="ts">
+withDefaults(defineProps<{name?:string;size?:number|string}>(),{name:'invoice',size:20});
+const paths:Record<string,string[]> = {
   trash: ['M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15', 'M10 10v7M14 10v7'],
   book: ['M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20', 'M9 7h6M9 11h4'],
   invoice: ['M6 3h12v18l-3-2-3 2-3-2-3 2V3Z', 'M9 7h6M9 11h6M9 15h3'],

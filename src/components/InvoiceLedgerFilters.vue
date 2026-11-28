@@ -1,19 +1,21 @@
-<script setup>
+<script setup lang="ts">
+import type { LedgerFilters, LedgerPreset } from '../lib/invoice-ui-types.ts'
+defineSlots<{default():import('vue').VNode[]}>()
 import { computed } from 'vue';
 
-const props = defineProps({ presets: Array, counts: Object, projects: Array, buyers: Array, buyerCounts: Object, buyersConfigured: Boolean, hasFilters: Boolean });
-const filters = defineModel({ type: Object, required: true });
-const emit = defineEmits(['reset', 'scan', 'apply-input']);
+const props = defineProps<{presets:LedgerPreset[];counts:Record<string,number>;projects:string[];buyers:string[];buyerCounts:Record<string,number>;buyersConfigured?:boolean;hasFilters?:boolean}>();
+const filters = defineModel<LedgerFilters>({ required: true });
+const emit = defineEmits<{reset:[];scan:[];'apply-input':[]}>();
 const dateShortcuts = [
   { label: '本月', months: 1, offset: 0 },
   { label: '本季度', months: 3, offset: 0 },
   { label: '上季度', months: 3, offset: -3 },
 ];
 const currentPreset = computed(() => props.presets.find(({ key }) => key === filters.value.preset)?.key || 'all');
-function dateText(date) {
+function dateText(date:Date) {
   return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0')].join('-');
 }
-function chooseDates({ months, offset }) {
+function chooseDates({ months, offset }:{months:number;offset:number}) {
   const now = new Date();
   const month = Math.floor(now.getMonth() / months) * months + offset;
   filters.value.startDate = dateText(new Date(now.getFullYear(), month, 1));

@@ -1,29 +1,30 @@
-<script setup>
+<script setup lang="ts">
 import { computed, reactive, shallowRef } from 'vue';
 import ConfirmAction from '../components/ConfirmAction.vue';
 import BookkeepingDetailDrawer from '../components/bookkeeping/BookkeepingDetailDrawer.vue';
 import BookkeepingSummaryStrip from '../components/bookkeeping/BookkeepingSummaryStrip.vue';
 import DailyLedgerStream from '../components/bookkeeping/DailyLedgerStream.vue';
 import QuickEntryForm from '../components/bookkeeping/QuickEntryForm.vue';
-import { useConfirmation } from '../composables/useConfirmation.js';
-import { useDebouncedFilter } from '../composables/useDebouncedFilter.js';
+import { useConfirmation } from '../composables/useConfirmation.ts';
+import { useDebouncedFilter } from '../composables/useDebouncedFilter.ts';
 import {
   dailyJournalStore,
   saveDailyJournal,
   transferJournalRecordsToPayments,
-} from '../lib/daily-journal-store.js';
-import { directory } from '../lib/expense-directory.js';
-import { fileHash } from '../lib/file-utils.js';
-import { formatMoney } from '../lib/format.js';
-import { getLedgerAttachment, saveLedgerAttachmentIfMissing } from '../lib/ledger-attachments.js';
+} from '../lib/daily-journal-store.ts';
+import { directory } from '../lib/expense-directory.ts';
+import { fileHash } from '../lib/file-utils.ts';
+import { formatMoney } from '../lib/format.ts';
+import { flushLocalData } from '../lib/local-data.ts';
+import { getLedgerAttachment, saveLedgerAttachmentIfMissing } from '../lib/ledger-attachments.ts';
 import {
   activePaymentAttachments,
   linkPaymentFile,
   paymentAttachmentItems,
-} from '../lib/payment-attachments.js';
-import { pickPaymentExportWriter } from '../lib/payment-evidence-export.js';
-import { exportPaymentList } from '../lib/payment-list-export.js';
-import { paymentStore, savePayments } from '../lib/payment-store.js';
+} from '../lib/payment-attachments.ts';
+import { pickPaymentExportWriter } from '../lib/payment-evidence-export.ts';
+import { exportPaymentList } from '../lib/payment-list-export.ts';
+import { paymentStore, savePayments } from '../lib/payment-store.ts';
 import {
   buildDailyBookkeepingRecord,
   computeBookkeepingSummary,
@@ -34,14 +35,12 @@ import {
   paginateRecords,
   recentProjectsList,
   saveBookkeepingPrefs,
-} from '../lib/bookkeeping.js';
-import { toast, toastError, toastInfo, toastWarn } from '../lib/toast.js';
+} from '../lib/bookkeeping.ts';
+import { toast, toastError, toastInfo, toastWarn } from '../lib/toast.ts';
 
-const props = defineProps({
-  active: { type: Boolean, default: true },
-});
-
-const emit = defineEmits(['openPaymentsTab']);
+import type { PaymentRow, QuickEntrySubmission } from '../lib/payment-types.ts';
+withDefaults(defineProps<{active?:boolean}>(),{active:true});
+defineEmits<{openPaymentsTab:[]}>();
 
 const { confirmation, requestConfirmation, answerConfirmation } = useConfirmation();
 
@@ -83,7 +82,7 @@ const recentProjects = computed(() =>
 
 const historicalPayers = computed(() => [
   ...new Set(
-    [...dailyJournalStore.rows, ...paymentStore.rows].map(r => r?.payer).filter(Boolean)
+    [...dailyJournalStore.rows, ...paymentStore.rows].map(r => r?.payer).filter((payer):payer is string => Boolean(payer))
   ),
 ]);
 
@@ -115,12 +114,12 @@ const untransferredExpenseRows = computed(() =>
   filteredList.value.filter(r => !isInflowPayment(r) && !r.transferredPaymentId)
 );
 
-function persistPrefsPatch(patch) {
+function persistPrefsPatch(patch:Parameters<typeof saveBookkeepingPrefs>[0]) {
   const next = saveBookkeepingPrefs({ ...prefs, ...patch });
   Object.assign(prefs, next);
 }
 
-async function handleQuickSubmit({ draft, evidenceCandidate, onSuccess }) {
+async function handleQuickSubmit({ draft, evidenceCandidate, onSuccess }:QuickEntrySubmission) {
   savingEntry.value = true;
   try {
     const record = buildDailyBookkeepingRecord(draft);
@@ -135,7 +134,7 @@ async function handleQuickSubmit({ draft, evidenceCandidate, onSuccess }) {
           )
         );
       } catch (attErr) {
-        toastWarn('速记已保存，但原件保存未完成：' + (attErr?.message || attErr));
+        toastWarn('速记已保存，但原件保存未完成：' + (attErr instanceof Error ? attErr.message : attErr));
       }
     }
 
@@ -151,26 +150,27 @@ async function handleQuickSubmit({ draft, evidenceCandidate, onSuccess }) {
 
     page.value = 1;
     activeRecordId.value = record.id;
+    await flushLocalData();
     onSuccess?.();
     toast('已记录今日流水');
   } catch (err) {
-    toastError(err?.message || String(err));
+    toastError(err instanceof Error ? err.message : String(err));
   } finally {
     savingEntry.value = false;
   }
 }
 
-function openRecordDrawer(record) {
+function openRecordDrawer(record:PaymentRow) {
   if (!record?.id) return;
   activeRecordId.value = record.id;
   drawerOpen.value = true;
 }
 
-function saveDrawerRecord(updated) {
+function saveDrawerRecord(updated:PaymentRow) {
   saveDailyJournal(dailyJournalStore.rows.map(r => (r.id === updated.id ? { ...updated } : r)));
 }
 
-async function deleteDrawerRecord(record) {
+async function deleteDrawerRecord(record:PaymentRow) {
   if (!record) return;
   const ok = await requestConfirmation(
     '删除每日记账',
@@ -183,7 +183,7 @@ async function deleteDrawerRecord(record) {
   toastInfo('已删除该笔记录');
 }
 
-async function transferToPayments(targetRecords) {
+async function transferToPayments(targetRecords:PaymentRow[]) {
   const ids = targetRecords.map(r => r.id);
   if (!ids.length) return;
   const ok = await requestConfirmation(
@@ -213,8 +213,14 @@ async function transferToPayments(targetRecords) {
     }
   }
 
-  savePayments(nextPayments);
-  saveDailyJournal(nextJournal);
+  try {
+    savePayments(nextPayments);
+    saveDailyJournal(nextJournal);
+    await flushLocalData();
+  } catch (error) {
+    toastError('转入结果尚未保存：'+(error instanceof Error ? error.message : String(error)));
+    return;
+  }
   drawerOpen.value = false;
   toast(`已转入 ${transferred.length} 笔至「付款与报销」`);
 }
@@ -243,7 +249,7 @@ async function exportJournal() {
     );
     toast(`已导出每日记账清单：${result.filename}`);
   } catch (err) {
-    toastError('导出失败：' + (err?.message || err));
+    toastError('导出失败：' + (err instanceof Error ? err.message : err));
   } finally {
     exporting.value = false;
   }

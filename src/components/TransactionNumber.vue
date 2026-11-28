@@ -1,6 +1,6 @@
-<script setup>
-import { toast, toastError } from '../lib/toast.js';
-const props = defineProps({ value: String });
+<script setup lang="ts">
+import { toast, toastError } from '../lib/toast.ts';
+const props = withDefaults(defineProps<{value?:string}>(),{value:''});
 async function copy() {
   try { await navigator.clipboard.writeText(props.value); toast('已复制完整单号'); }
   catch { toastError('复制失败，请选择完整单号复制'); }

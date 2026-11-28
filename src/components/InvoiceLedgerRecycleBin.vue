@@ -1,16 +1,17 @@
-<script setup>
-import { useDebouncedFilter } from '../composables/useDebouncedFilter.js';
+<script setup lang="ts">
+import type { TrashItem, Ledger } from '../lib/invoice-domain.ts'
+import { useDebouncedFilter } from '../composables/useDebouncedFilter.ts';
 import { computed, ref } from 'vue';
-import { useConfirmation } from '../composables/useConfirmation.js';
+import { useConfirmation } from '../composables/useConfirmation.ts';
 const { confirmation, requestConfirmation, answerConfirmation } = useConfirmation();
-const props = defineProps({ message: String, busy: Boolean, pendingCleanup: Number, records: { type: Array, required: true }, ledger: { type: Object, required: true } });
-const open = defineModel({ type: Boolean, default: false });
-const emit = defineEmits(['restore', 'purge', 'retry']);
+const props = defineProps<{message?:string;busy?:boolean;pendingCleanup?:number;records:TrashItem[];ledger:Ledger}>();
+const open = defineModel<boolean>({ default: false });
+const emit = defineEmits<{restore:[ids:string[]];purge:[ids:string[]];retry:[]}>();
 const query = ref('');
 const { applied: appliedQuery } = useDebouncedFilter(query);
 const filtered = computed(() => props.records.filter(r => `${r.entry.number || r.key} ${r.entry.buyer || ''} ${r.entry.seller || ''}`.includes(appliedQuery.value.trim())));
 const restorable = computed(() => filtered.value.filter(r => !Object.hasOwn(props.ledger, r.key)));
-async function confirmPurge(records, all = false) {
+async function confirmPurge(records:TrashItem[], all = false) {
  if (props.busy || !records.length) return;
  const label = all ? '清空回收站' : '永久删除';
  const ok = await requestConfirmation(label+'（'+records.length+' 张）',
@@ -25,7 +26,7 @@ async function confirmPurge(records, all = false) {
     <p v-if="message" role="status">{{ message }}</p>
     <div class="trash-tools"><input v-model="query" class="field-input" aria-label="搜索回收站" placeholder="搜索号码或公司" /><button class="btn" :disabled="busy || !restorable.length" @click="emit('restore',restorable.map(r=>r.id))">恢复筛选结果（{{ restorable.length }}）</button><button class="btn-danger" :disabled="busy || !records.length" @click="confirmPurge(records,true)">清空回收站（{{ records.length }}）</button></div><div v-if="pendingCleanup"><button class="btn" :disabled="busy" @click="emit('retry')">重试原件清理（{{ pendingCleanup }}）</button></div><p v-if="busy" role="status">正在清理，请稍候…</p>
     <div class="trash-table-wrap"><table class="trash-table"><thead><tr><th>发票号码</th><th>购买方</th><th>销售方</th><th>删除时间</th><th>操作</th></tr></thead><tbody>
-      <tr v-for="r in filtered" :key="r.id"><td>{{ r.entry.number || r.key }}</td><td><MiddleEllipsis :text="r.entry.buyer || '—'" class="trash-company" :tail="6" /></td><td><MiddleEllipsis :text="r.entry.seller || '—'" class="trash-company" :tail="6" /></td><td>{{ new Date(r.deletedAt).toLocaleString('zh-CN') }}</td><td><span v-if="Object.hasOwn(ledger,r.key)">同号码已存在</span><button v-else class="btn" :disabled="busy" @click="emit('restore',[r.id])">恢复</button><button class="btn-danger" :disabled="busy" @click="confirmPurge([r])">永久删除</button></td></tr>
+      <tr v-for="r in filtered" :key="r.id"><td>{{ r.entry.number || r.key }}</td><td><MiddleEllipsis :text="r.entry.buyer || '—'" class="trash-company" :tail="6" /></td><td><MiddleEllipsis :text="r.entry.seller || '—'" class="trash-company" :tail="6" /></td><td>{{ r.deletedAt ? new Date(r.deletedAt).toLocaleString('zh-CN') : '—' }}</td><td><span v-if="Object.hasOwn(ledger,r.key)">同号码已存在</span><button v-else class="btn" :disabled="busy" @click="emit('restore',[r.id])">恢复</button><button class="btn-danger" :disabled="busy" @click="confirmPurge([r])">永久删除</button></td></tr>
       <tr v-if="!filtered.length"><td colspan="5">{{ records.length?'没有符合条件的记录':'回收站为空' }}</td></tr>
     </tbody></table></div>
   </DialogContent></DialogPortal></DialogRoot>

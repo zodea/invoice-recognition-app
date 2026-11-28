@@ -1,8 +1,8 @@
-<script setup>
+<script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
-import { invoiceStore, invoiceActions, printUnits, selectInvoice } from "../invoiceStore.js";
+import { invoiceStore, invoiceActions, printUnits, selectInvoice } from "../invoiceStore.ts";
 import { A4_RATIO, perPageCount, planSlots } from "../lib/print-layout";
-import { createPreviewPan } from "../lib/preview-pan.js";
+import { createPreviewPan } from "../lib/preview-pan.ts";
 
 const units = computed(() => printUnits());
 const slots = computed(() => planSlots(invoiceStore.perPage));
@@ -14,8 +14,8 @@ const pages = computed(() => {
 });
 
 const sheetGrid=computed(()=>{
- const slotsOnPage=slots.value, first=slotsOnPage[0];
- function tracks(axis,size){
+ const slotsOnPage=slots.value, first=slotsOnPage[0]!;
+ function tracks(axis:'xPct'|'yPct',size:'wPct'|'hPct'){
   const starts=[...new Set(slotsOnPage.map(s=>s[axis]))].sort((a,b)=>a-b);
   let cursor=0;const result=[];
   for(const start of starts){result.push((start-cursor)+'%',first[size]+'%');cursor=start+first[size];}
@@ -23,15 +23,15 @@ const sheetGrid=computed(()=>{
  }
  return {aspectRatio:'1 / '+A4_RATIO,gridTemplateColumns:tracks('xPct','wPct'),gridTemplateRows:tracks('yPct','hPct')};
 });
-function slotStyle(slot){
- return {gridColumn:slot.xPct===slots.value[0].xPct?2:4,gridRow:slot.yPct===slots.value[0].yPct?2:4};
+function slotStyle(slot:ReturnType<typeof planSlots>[number]){
+ return {gridColumn:slot.xPct===slots.value[0]!.xPct?2:4,gridRow:slot.yPct===slots.value[0]!.yPct?2:4};
 }
 
 /* ---------- 左栏内放大：复用已渲染图秒开 + 指针拖动平移 + 后台缓存高清 + 左右旋 ---------- */
-const zoomUnit = ref(null);
+const zoomUnit = ref<ReturnType<typeof printUnits>[number]|null>(null);
 const zoomLevel = ref(1); // 1=适应栏宽；>1 放大并可平移
-const viewport = ref(null);
-const zoomPage = ref(null);
+const viewport = ref<HTMLElement|null>(null);
+const zoomPage = ref<HTMLElement|null>(null);
 
 const zoomSrc = computed(() => {
   const u = zoomUnit.value;
@@ -41,18 +41,18 @@ const zoomSrc = computed(() => {
 const zoomWidth = computed(() => `${Math.round(zoomLevel.value * 100)}%`);
 const zoomPct=computed({get:()=>Math.round(zoomLevel.value*100),set:value=>{zoomLevel.value=Number(value)/100;}});
 
-function enterZoom(unit) {
+function enterZoom(unit:ReturnType<typeof printUnits>[number]) {
   pan.cancel();
   selectInvoice(unit.invId);
   zoomUnit.value = unit;
   zoomLevel.value = 1;
 }
-async function rotateZoom(dir) {
+async function rotateZoom(dir:number) {
   const u = zoomUnit.value;
   if (!u) return;
   await invoiceActions.rotateInvoice(u.inv, dir);
 }
-function rotateSlot(unit, dir) {
+function rotateSlot(unit:ReturnType<typeof printUnits>[number], dir:number) {
   selectInvoice(unit.invId);
   invoiceActions.rotateInvoice(unit.inv, dir);
 }
@@ -65,16 +65,16 @@ function exitZoom() {
 const dragging = ref(false);
 const pan = createPreviewPan(() => viewport.value, value => { dragging.value = value; });
 onUnmounted(pan.cancel);
-function setZoom(delta) {
+function setZoom(delta:number) {
   zoomLevel.value = Math.min(4, Math.max(1, Math.round((zoomLevel.value + delta) * 100) / 100));
 }
-function onWheel(e) {
+function onWheel(e:WheelEvent) {
   if (!e.ctrlKey && !e.metaKey) return;
   e.preventDefault();
   setZoom(e.deltaY < 0 ? 0.25 : -0.25);
 }
 // 放大模式键盘快捷键：Esc 退出，+/- 缩放，←/→ 左右旋
-function onKey(e) {
+function onKey(e:KeyboardEvent) {
   if (!zoomUnit.value) return;
   if (e.key === "Escape") { exitZoom(); }
   else if (e.key === "+" || e.key === "=") { e.preventDefault(); setZoom(0.25); }
@@ -165,7 +165,7 @@ const menuItemCls = "flex items-center gap-2 px-2.5 py-1.5 text-sm rounded-md cu
                   invoiceStore.selectedId === unit.invId ? 'border-brand z-2 shadow-[0_0_0_2px_rgba(37,99,235,0.22)]' : 'border-line-strong',
                   unit.needsReview ? '!border-warn' : '',
                 ]"
-                :style="slotStyle(slots[unitIndex])"
+                :style="slotStyle(slots[unitIndex]!)"
                 :data-inv="unit.invId"
                 @click="selectInvoice(unit.invId)"
                 @dblclick="enterZoom(unit)"

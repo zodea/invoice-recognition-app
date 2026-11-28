@@ -1,4 +1,5 @@
-<script setup>
+<script setup lang="ts">
+import UiDialog from "./ui/UiDialog.vue";
 import { computed } from "vue";
 import { store, actions, collectProblems, partitionName } from "../store";
 
@@ -12,16 +13,7 @@ const rowCls = "flex items-start gap-2 px-2 py-1.5 rounded-md bg-white border bo
 </script>
 
 <template>
-  <DialogRoot :open="open" @update:open="open = $event">
-    <DialogPortal>
-      <DialogOverlay class="fixed inset-0 z-50 bg-black/40" />
-      <DialogContent
-        class="fixed z-51 top-[6vh] left-1/2 -translate-x-1/2 w-[min(860px,94vw)] max-h-[88vh] overflow-auto bg-bg rounded-card shadow-pop p-4 outline-none"
-      >
-        <div class="flex items-center gap-2.5 mb-3">
-          <DialogTitle class="m-0 text-base font-700">⚠ 需要处理的问题（{{ problems.total }} 项）</DialogTitle>
-          <DialogClose class="ml-auto btn px-2.5 py-1">关闭 ✕</DialogClose>
-        </div>
+  <UiDialog v-model:open="open" :title="'需要处理的问题（' + problems.total + ' 项）'" width="min(860px,94vw)" show-close>
 
         <div v-if="!problems.total" class="text-ink-soft text-sm p-4 text-center">没有待处理的问题了 🎉</div>
 
@@ -87,7 +79,5 @@ const rowCls = "flex items-start gap-2 px-2 py-1.5 rounded-md bg-white border bo
             </div>
           </div>
         </section>
-      </DialogContent>
-    </DialogPortal>
-  </DialogRoot>
+  </UiDialog>
 </template>

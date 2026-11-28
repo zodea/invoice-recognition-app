@@ -1,19 +1,21 @@
-<script setup>
+<script setup lang="ts">
+import { errorText } from '../lib/invoice-ui-types.ts'
+import type { InvoiceSourceWorkbook } from '../lib/invoice-ui-types.ts'
 import { ref } from "vue";
-import { invoiceActions, invoiceStore } from "../invoiceStore.js";
+import { invoiceActions, invoiceStore } from "../invoiceStore.ts";
 import { partitionFiles, SUPPORTED_HINT } from "../lib/upload";
 import { toastWarn } from "../lib/toast";
-import { intakeFile, isSystemFile, paymentEvidenceFolder, pickDesktopIntakeFolder } from '../lib/fileIntake.js';
-import { isTauri } from '../lib/platform.js';
+import { intakeFile, isSystemFile, paymentEvidenceFolder, pickDesktopIntakeFolder } from '../lib/fileIntake.ts';
+import { isTauri } from '../lib/platform.ts';
 
-const emit = defineEmits(['payment-batch', 'invoice-workbooks']);
-const input = ref(null);
-const folderInput = ref(null);
-const progress = ref(null);
-function report(label, done, total) { progress.value = { label, done, total }; }
+const emit = defineEmits<{'payment-batch':[files:File[]];'invoice-workbooks':[books:InvoiceSourceWorkbook[]]}>();
+const input = ref<HTMLInputElement|null>(null);
+const folderInput = ref<HTMLInputElement|null>(null);
+const progress = ref<{label:string;done?:number;total?:number}|null>(null);
+function report(label:string, done:number|undefined=undefined, total:number|undefined=undefined) { progress.value = { label, done, total }; }
 
 async function chooseFolder() {
-  if (!isTauri()) return folderInput.value.click();
+  if (!isTauri()) return folderInput.value?.click();
   await intake(async () => {
     const selection = await pickDesktopIntakeFolder((done, total) => report('读取文件夹', done, total));
     if (!selection) return [];
@@ -23,20 +25,20 @@ async function chooseFolder() {
   });
 }
 
-async function intake(source) {
+async function intake(source:File[]|(()=>Promise<File[]>)) {
   if (invoiceStore.busy || progress.value) { toastWarn('请等待当前导入或识别完成。'); return; }
   report('读取导入文件');
   try {
     const files = typeof source === 'function' ? await source() : source;
     await importFiles(files);
   } catch (error) {
-    toastWarn('导入失败：' + (error.message || error));
+    toastWarn('导入失败：' + (errorText(error)));
   } finally {
     progress.value = null;
   }
 }
 
-async function importFiles(files) {
+async function importFiles(files:File[]) {
   files = Array.from(files).filter(file => !isSystemFile(file.name));
   const spreadsheets = files.filter(file => /\.xlsx?$/i.test(file.name));
   const documents = files.filter(file => !spreadsheets.includes(file));
@@ -48,7 +50,7 @@ async function importFiles(files) {
     for (const [index, file] of spreadsheets.entries()) {
       try {
         const [{ readInvoiceSourceWorkbook }, { readPaymentBatch }] = await Promise.all([
-          import('../lib/invoiceExcelImport.js'), import('../lib/payment-records.js'),
+          import('../lib/invoiceExcelImport.ts'), import('../lib/payment-records.ts'),
         ]);
         const bytes = await file.arrayBuffer();
         const source = intakeFile(file).relativePath;
@@ -76,7 +78,8 @@ async function importFiles(files) {
 }
 
 defineExpose({ intake, progress });
-function onPick(e) {
+function onPick(e:Event) {
+  if (!(e.target instanceof HTMLInputElement)) return;
   const files = Array.from(e.target.files || []);
   e.target.value = "";
   intake(files);
@@ -86,8 +89,8 @@ function onPick(e) {
 <template>
   <div class="invoice-upload-actions">
     <input ref="input" type="file" multiple accept=".pdf,image/*,.xlsx,.xls" hidden @change="onPick" />
-    <input ref="folderInput" type="file" webkitdirectory multiple hidden @change="onPick" />
-    <button type="button" class="ui-btn-primary" :disabled="invoiceStore.busy || !!progress" @click="input.click()">＋ 导入文件</button>
+    <input ref="folderInput" type="file" v-bind="{webkitdirectory:true}" multiple hidden @change="onPick" />
+    <button type="button" class="ui-btn-primary" :disabled="invoiceStore.busy || !!progress" @click="input?.click()">＋ 导入文件</button>
     <button type="button" class="ui-btn" :disabled="invoiceStore.busy || !!progress" @click="chooseFolder">导入文件夹</button>
   </div>
 </template>

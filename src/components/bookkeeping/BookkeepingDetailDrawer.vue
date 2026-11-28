@@ -1,10 +1,10 @@
-<script setup>
+<script setup lang="ts">
 import { computed, reactive, shallowRef, useTemplateRef, watch } from 'vue';
 import AppIcon from '../AppIcon.vue';
 import EvidenceDocument from '../EvidenceDocument.vue';
 import EvidenceThumbnail from '../EvidenceThumbnail.vue';
-import { directory } from '../../lib/expense-directory.js';
-import { formatMoney } from '../../lib/format.js';
+import { directory } from '../../lib/expense-directory.ts';
+import { formatMoney } from '../../lib/format.ts';
 import {
   calcDraftLinesTotal,
   calcLineSubtotal,
@@ -19,22 +19,18 @@ import {
   recordDisplayProject,
   recordStatusCapsule,
   unlinkPaymentFromInvoice,
-} from '../../lib/bookkeeping.js';
-import { getLedgerAttachment } from '../../lib/ledger-attachments.js';
-import { linkPaymentFile, paymentAttachmentItems } from '../../lib/payment-attachments.js';
-import { recognizePaymentEvidenceFile } from '../../lib/payment-evidence-import.js';
-import { supplierStore } from '../../lib/supplier-directory.js';
-import { invoiceStore } from '../../invoiceStore.js';
-import { toast, toastError, toastInfo, toastWarn } from '../../lib/toast.js';
+} from '../../lib/bookkeeping.ts';
+import { getLedgerAttachment } from '../../lib/ledger-attachments.ts';
+import { linkPaymentFile, paymentAttachmentItems } from '../../lib/payment-attachments.ts';
+import { recognizePaymentEvidenceFile } from '../../lib/payment-evidence-import.ts';
+import { supplierStore } from '../../lib/supplier-directory.ts';
+import { invoiceStore } from '../../invoiceStore.ts';
+import { toast, toastError, toastInfo, toastWarn } from '../../lib/toast.ts';
 
-const open = defineModel('open', { type: Boolean, default: false });
-
-const props = defineProps({
-  record: { type: Object, default: null },
-  allowTransferToPayment: { type: Boolean, default: false },
-});
-
-const emit = defineEmits(['save', 'delete', 'transferToPayment']);
+import type { PaymentRow, PaymentLine, PaymentEvidenceItem } from '../../lib/payment-types.ts';
+const open = defineModel<boolean>('open',{default:false});
+const props = defineProps<{record?:PaymentRow|null,allowTransferToPayment?:boolean}>();
+const emit = defineEmits<{save:[row:PaymentRow],delete:[row:PaymentRow],transferToPayment:[row:PaymentRow]}>();
 
 const uploadInputRef = useTemplateRef('uploadInput');
 const editing = shallowRef(false);
@@ -42,8 +38,8 @@ const fullPreviewOpen = shallowRef(false);
 const linkingPickerOpen = shallowRef(false);
 const selectedInvoiceKey = shallowRef('');
 const uploading = shallowRef(false);
-const attachments = shallowRef([]);
-const previewBlob = shallowRef(null);
+const attachments = shallowRef<PaymentEvidenceItem[]>([]);
+const previewBlob = shallowRef<File|null>(null);
 let loadToken = 0;
 
 const draft = reactive({
@@ -53,7 +49,7 @@ const draft = reactive({
   paymentMethod: '微信',
   project: '',
   buyer: '',
-  total: '',
+  total: '' as number|string,
   reimbursement: '未报销',
   invoiceState: 'none',
   cashWithoutEvidence: false,
@@ -61,11 +57,11 @@ const draft = reactive({
   team: '',
   deliveryNumber: '',
   note: '',
-  lines: [],
+  lines: [] as PaymentLine[],
 });
 
 // 原子替换附件列表，不先清空数组，避免点击「已核对」或切单时高度塌陷与重排闪动
-async function loadRecordAttachments(rec) {
+async function loadRecordAttachments(rec?:PaymentRow|null) {
   const currentToken = ++loadToken;
   if (!rec?.id) {
     attachments.value = [];
@@ -86,7 +82,7 @@ async function loadRecordAttachments(rec) {
   }
 }
 
-function hydrateDraft(rec) {
+function hydrateDraft(rec?:PaymentRow|null) {
   if (!rec) return;
   const cashExempt = isCashExemptRecord(rec);
   draft.date = rec.date || '';
@@ -128,7 +124,7 @@ watch(
   { immediate: true }
 );
 
-function onDraftCashChange(checked) {
+function onDraftCashChange(checked:boolean) {
   draft.cashWithoutEvidence = checked;
   if (checked) {
     draft.paymentMethod = '现金';
@@ -136,8 +132,8 @@ function onDraftCashChange(checked) {
 }
 
 const statusPill = computed(() => (props.record ? recordStatusCapsule(props.record) : null));
-const invState = computed(() => invoiceStateOf(props.record));
-const eligibility = computed(() => (props.record ? checkReimbursementEligibility(props.record) : { ok: true, reason: '' }));
+const invState = computed(() => props.record ? invoiceStateOf(props.record) : 'none');
+const eligibility = computed(() => (props.record ? checkReimbursementEligibility(props.record) : { ok: true, reason: '', missingFields: [] as string[] }));
 
 const candidateInvoices = computed(() => {
   if (!props.record) return [];
@@ -150,7 +146,7 @@ const allLedgerEntries = computed(() =>
     .slice(0, 80)
 );
 
-function quickLinkInvoice(key) {
+function quickLinkInvoice(key:string) {
   if (!props.record || !key) return;
   const updated = linkPaymentToInvoice(props.record, key);
   emit('save', updated);
@@ -164,7 +160,7 @@ function handleUnlinkInvoice() {
   toastInfo('已解除发票关联，恢复为待收发票状态');
 }
 
-function toggleReimbursement(nextStatus) {
+function toggleReimbursement(nextStatus:string) {
   if (!props.record) return;
   if (nextStatus === '已报销') {
     const check = checkReimbursementEligibility(props.record);
@@ -178,12 +174,12 @@ function toggleReimbursement(nextStatus) {
   emit('save', { ...props.record, reimbursement: nextStatus });
 }
 
-function toggleEvidenceConfirmed(checked) {
+function toggleEvidenceConfirmed(checked:boolean) {
   if (!props.record) return;
   emit('save', { ...props.record, evidenceConfirmed: checked });
 }
 
-function onEditLineChange(line) {
+function onEditLineChange(line:PaymentLine) {
   const sub = calcLineSubtotal(line);
   if (sub > 0) line.lineAmount = sub;
   const sum = calcDraftLinesTotal(draft.lines);
@@ -194,7 +190,7 @@ function addDraftLine() {
   draft.lines.push({ purpose: '', unit: '', quantity: '', unitPrice: '', lineAmount: '' });
 }
 
-function removeDraftLine(idx) {
+function removeDraftLine(idx:number) {
   if (draft.lines.length <= 1) {
     draft.lines[0] = { purpose: '', unit: '', quantity: '', unitPrice: '', lineAmount: '' };
   } else {
@@ -254,9 +250,9 @@ function saveEdits() {
   toast('已保存账目修改');
 }
 
-async function onUploadFile(event) {
-  const file = event.target.files?.[0];
-  event.target.value = '';
+async function onUploadFile(event:Event) {
+  const file = (event.currentTarget as HTMLInputElement).files?.[0];
+  (event.currentTarget as HTMLInputElement).value = '';
   if (!file || !props.record || uploading.value) return;
   uploading.value = true;
   try {
@@ -272,7 +268,7 @@ async function onUploadFile(event) {
     await loadRecordAttachments(updated);
     toast('已上传并关联付款凭证');
   } catch (err) {
-    toastError('上传凭证失败：' + (err?.message || err));
+    toastError('上传凭证失败：' + (err instanceof Error ? err.message : err));
   } finally {
     uploading.value = false;
   }
@@ -283,7 +279,7 @@ async function onUploadFile(event) {
   <DialogRoot v-model:open="open">
     <DialogPortal>
       <DialogOverlay class="drawer-backdrop" />
-      <DialogContent class="detail-drawer" aria-describedby="drawer-subtitle">
+      <DialogContent class="detail-drawer" v-bind="{'aria-describedby':'drawer-subtitle'}">
         <template v-if="record">
           <header class="drawer-header">
             <div class="min-w-0">
@@ -307,7 +303,7 @@ async function onUploadFile(event) {
               <button type="button" class="ghost-btn" @click="editing ? (editing = false) : (hydrateDraft(record), (editing = true))">
                 {{ editing ? '取消编辑' : '编辑' }}
               </button>
-              <DialogClose class="icon-close" aria-label="关闭抽屉">
+              <DialogClose class="icon-close" v-bind="{'aria-label':'关闭抽屉'}">
                 <AppIcon name="close" :size="16" />
               </DialogClose>
             </div>
@@ -342,12 +338,12 @@ async function onUploadFile(event) {
                   <span class="banner-desc">跟踪中 · 到票后一键关联防止重复入账</span>
                 </div>
                 <button
-                  v-if="candidateInvoices.length === 1 && candidateInvoices[0].exactAmount"
+                  v-if="candidateInvoices.length === 1 && candidateInvoices[0]?.exactAmount"
                   type="button"
                   class="primary-sm-btn"
-                  @click="quickLinkInvoice(candidateInvoices[0].key)"
+                  @click="quickLinkInvoice(candidateInvoices[0]?.key || '')"
                 >
-                  关联匹配票 ({{ candidateInvoices[0].entry.number.slice(-6) }})
+                  关联匹配票 ({{ candidateInvoices[0]?.entry.number?.slice(-6) }})
                 </button>
                 <button v-else type="button" class="primary-sm-btn" @click="linkingPickerOpen = !linkingPickerOpen">
                   {{ linkingPickerOpen ? '收起选择' : '关联已到发票' }}
@@ -428,7 +424,7 @@ async function onUploadFile(event) {
               </div>
 
               <label v-if="!isInflowPayment(record)" class="flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
-                <input :checked="draft.cashWithoutEvidence" type="checkbox" @change="onDraftCashChange($event.target.checked)" />
+                <input :checked="draft.cashWithoutEvidence" type="checkbox" @change="onDraftCashChange(($event.target as HTMLInputElement).checked)" />
                 <span>现金免凭（勾选后自动将付款方式设为现金）</span>
               </label>
 
@@ -469,7 +465,7 @@ async function onUploadFile(event) {
                     </thead>
                     <tbody>
                       <tr
-                        v-for="(line, idx) in (record.lines?.length ? record.lines : [{ purpose: record.purpose || '费用支出', lineAmount: record.total }])"
+                        v-for="(line, idx) in (record.lines?.length ? record.lines : [{ purpose: record.purpose || '费用支出', lineAmount: record.total, unit:'', quantity:'', unitPrice:'' }])"
                         :key="idx"
                       >
                         <td class="purpose-cell">{{ line.purpose || '-' }}</td>
@@ -496,12 +492,12 @@ async function onUploadFile(event) {
                 <div v-if="attachments.length" class="voucher-card">
                   <div class="voucher-summary">
                     <div class="voucher-thumb">
-                      <EvidenceThumbnail :file="previewBlob || attachments[0].blob" />
+                      <EvidenceThumbnail :file="previewBlob || attachments[0]?.blob" />
                     </div>
                     <div class="min-w-0 flex-1">
-                      <div class="text-xs font-medium text-slate-800 truncate">{{ attachments[0].name }}</div>
+                      <div class="text-xs font-medium text-slate-800 truncate">{{ attachments[0]?.name }}</div>
                       <div class="mt-1 flex items-center gap-1.5 flex-wrap">
-                        <span class="voucher-tag">{{ attachments[0].kind || '付款凭证' }}</span>
+                        <span class="voucher-tag">{{ attachments[0]?.kind || '付款凭证' }}</span>
                         <span v-if="attachments.length > 1" class="text-xs text-slate-500">共 {{ attachments.length }} 份原件</span>
                       </div>
                     </div>
@@ -528,7 +524,7 @@ async function onUploadFile(event) {
                   </div>
 
                   <label v-if="!isInflowPayment(record)" class="confirm-voucher-row">
-                    <input :checked="record.evidenceConfirmed" type="checkbox" @change="toggleEvidenceConfirmed($event.target.checked)" />
+                    <input :checked="record.evidenceConfirmed" type="checkbox" @change="toggleEvidenceConfirmed(($event.target as HTMLInputElement).checked)" />
                     <span>已核对凭证的日期、金额与收款方（核对后计入工地费用汇总）</span>
                   </label>
                 </div>

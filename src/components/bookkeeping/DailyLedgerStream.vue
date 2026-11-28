@@ -1,22 +1,18 @@
-<script setup>
+<script setup lang="ts">
 import AppIcon from '../AppIcon.vue';
-import { formatMoney } from '../../lib/format.js';
+import { formatMoney } from '../../lib/format.ts';
 import {
   formatLinesSummary,
   formatPayerMethod,
   isInflowPayment,
   recordDisplayProject,
   recordStatusCapsule,
-} from '../../lib/bookkeeping.js';
+} from '../../lib/bookkeeping.ts';
 
-defineProps({
-  groups: { type: Array, default: () => [] },
-  activeId: { type: String, default: '' },
-  today: { type: String, default: '' },
-  hasAnyRecords: { type: Boolean, default: false },
-});
-
-const emit = defineEmits(['select', 'resetFilter']);
+import type { PaymentRow } from '../../lib/payment-types.ts';
+type Groups = ReturnType<typeof import('../../lib/bookkeeping.ts').groupRecordsByDate>;
+withDefaults(defineProps<{groups?:Groups,activeId?:string,today?:string,hasAnyRecords?:boolean}>(),{groups:()=>[]});
+const emit = defineEmits<{select:[record:PaymentRow],resetFilter:[]}>();
 </script>
 
 <template>
@@ -64,10 +60,10 @@ const emit = defineEmits(['select', 'resetFilter']);
               <span
                 v-if="recordStatusCapsule(item)"
                 class="status-capsule"
-                :class="'tone-' + recordStatusCapsule(item).tone"
+                :class="'tone-' + recordStatusCapsule(item)?.tone"
               >
                 <span class="status-dot" aria-hidden="true"></span>
-                <span>{{ recordStatusCapsule(item).label }}</span>
+                <span>{{ recordStatusCapsule(item)?.label }}</span>
               </span>
               <span class="payer-meta" :title="formatPayerMethod(item.payer, item.paymentMethod, item)">
                 {{ formatPayerMethod(item.payer, item.paymentMethod, item) }}

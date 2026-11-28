@@ -1,12 +1,13 @@
-<script setup>
-import { useConfirmation } from '../composables/useConfirmation.js';
+<script setup lang="ts">
+import { errorText } from '../lib/invoice-ui-types.ts'
+import { useConfirmation } from '../composables/useConfirmation.ts';
 const { confirmation, requestConfirmation, answerConfirmation } = useConfirmation();
 import { computed, ref } from "vue";
 const expenseImportOpen = ref(false);
-import { invoiceStore, invoiceActions } from "../invoiceStore.js";
-import { currentInputReportName, historyReportName, ledgerStats } from "../lib/invoice-ledger-state.js";
+import { invoiceStore, invoiceActions } from "../invoiceStore.ts";
+import { currentInputReportName, historyReportName, ledgerStats } from "../lib/invoice-ledger-state.ts";
 import { saveBytesToChosenDir } from "../lib/invoice-export-package";
-import { downloadBytes } from "../lib/file-utils.js";
+import { downloadBytes } from "../lib/file-utils.ts";
 import { toast, toastError, toastInfo, toastWarn } from "../lib/toast";
 
 const reconciliationOpen = ref(false);
@@ -17,7 +18,7 @@ const msg = ref("");
 const stats = computed(() => ledgerStats(invoiceStore.ledger));
 
 
-async function importLedgerFiles(files) {
+async function importLedgerFiles(files:File[]) {
   const excel = Array.from(files || []).filter(f => /\.(xlsx|xls)$/i.test(f.name) && !f.name.startsWith("~$"));
   if (!excel.length) { toastWarn("没有找到可导入的 Excel 文件。"); return; }
   busy.value = true;
@@ -33,22 +34,22 @@ async function importLedgerFiles(files) {
   } finally { busy.value = false; }
 }
 
-async function saveLedgerBytes(build, name, okMsg, dlMsg) {
+async function saveLedgerBytes(build:(workbook:typeof import('../lib/invoice-ledger.ts'))=>Uint8Array<ArrayBuffer>|ArrayBuffer, name:string, okMsg:string, dlMsg:string) {
   if (busy.value) return;
   let bytes;
   busy.value = true;
   msg.value = "请选择保存目录…";
   const mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
   try {
-    const workbook = await import('../lib/invoice-ledger.js');
+    const workbook = await import('../lib/invoice-ledger.ts');
     bytes = build(workbook);
     const r = await saveBytesToChosenDir(bytes, name);
     if (r.canceled) toastInfo("已取消导出。");
     else if (r.fallbackDownload) { downloadBytes(bytes, name, mime); toastInfo(dlMsg); }
     else toast(`${okMsg}：${r.saved}`);
   } catch (err) {
-    if (!bytes) toastError("生成工作簿失败：" + (err?.message || err));
-    else if (err && err.name === "AbortError") toastInfo("已取消导出。");
+    if (!bytes) toastError("生成工作簿失败：" + (errorText(err)));
+    else if (err instanceof Error && err.name === "AbortError") toastInfo("已取消导出。");
     else { downloadBytes(bytes, name, mime); toastWarn("保存目录失败，已改为下载。"); }
   } finally {
     busy.value = false;
@@ -65,9 +66,9 @@ async function exportCurrentInputStatus() {
   await saveLedgerBytes(workbook => workbook.buildCurrentInputInvoiceReportBytes(invoiceStore.invoices, invoiceStore.ledger), currentInputReportName(), "已保存当前进项发票状态", "已导出当前进项发票状态。");
 }
 
-async function onDrop(e) {
+async function onDrop(e:DragEvent) {
   dragging.value = false;
-  if (!busy.value) await importLedgerFiles(e.dataTransfer?.files);
+  if (!busy.value) await importLedgerFiles(Array.from(e.dataTransfer?.files ?? []));
 }
 
 async function clearLedger() {
@@ -77,7 +78,7 @@ async function clearLedger() {
   );
   if (!ok) { toastInfo("已取消清空。"); return; }
   try { invoiceActions.clearLedger(); }
-  catch (error) { toastError("清空失败，原记录仍保留：" + error.message); }
+  catch (error) { toastError("清空失败，原记录仍保留：" + errorText(error)); }
 }
 </script>
 

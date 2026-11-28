@@ -1,4 +1,4 @@
-<script setup>
+<script setup lang="ts">
 import { toastState, dismissToast, undoToast } from "../lib/toast";
 
 const accent = { success: "border-ok", error: "border-danger", info: "border-brand", warn: "border-warn" };

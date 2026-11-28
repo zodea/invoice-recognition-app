@@ -1,7 +1,7 @@
-<script setup>
-defineProps({ compact: Boolean, configured: Boolean, counts: { type: Object, required: true } });
-const filter = defineModel({ type: String, default: 'all' });
-const emit = defineEmits(['scan']);
+<script setup lang="ts">
+defineProps<{compact?:boolean;configured?:boolean;counts:Record<string,number>}>();
+const filter = defineModel<string>({ default: 'all' });
+const emit = defineEmits<{scan:[]}>();
 </script>
 
 <template>

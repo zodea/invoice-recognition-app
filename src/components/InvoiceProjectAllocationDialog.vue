@@ -1,22 +1,25 @@
-<script setup>
-import { formatMoney as money } from "../lib/format.js";
+<script setup lang="ts">
+import type { ProjectShare } from '../lib/invoice-domain.ts'
+import { errorText } from '../lib/invoice-ui-types.ts'
+import type { InvoiceFact } from '../lib/invoice-domain.ts'
+import { formatMoney as money } from "../lib/format.ts";
 import { computed, ref, shallowRef, watch } from 'vue';
-import { directory } from '../lib/expense-directory.js';
-import { invoiceActions } from '../invoiceStore.js';
-import { isMultiProject, moneyCents, projectAllocationState, withProjectAllocation } from '../lib/invoice-allocation.js';
-import { toast } from '../lib/toast.js';
+import { directory } from '../lib/expense-directory.ts';
+import { invoiceActions } from '../invoiceStore.ts';
+import { isMultiProject, moneyCents, projectAllocationState, withProjectAllocation } from '../lib/invoice-allocation.ts';
+import { toast } from '../lib/toast.ts';
 
-const props = defineProps({ entry: { type: Object, required: true }, draft: Boolean });
-const emit = defineEmits(['close', 'apply']);
+const props = defineProps<{entry:InvoiceFact;draft?:boolean}>();
+const emit = defineEmits<{close:[];apply:[draft:InvoiceFact]}>();
 const mode = shallowRef('single');
 const project = shallowRef('');
-const rows = ref([]);
+const rows = ref<ReturnType<typeof makeRow>[]>([]);
 const message = shallowRef('');
 const original = shallowRef('');
 let seq = 0;
-const makeRow = (row = {}) => ({ id: ++seq, project: row.project || '', total: row.total ?? '', remark: row.remark || '' });
-const snapshot = entry => JSON.stringify([entry.total, entry.allocation, entry.project, entry.projectAllocations]);
-watch(() => props.entry.key, () => {
+const makeRow = (row:ProjectShare = {}) => ({ id: ++seq, project: row.project || '', total: row.total ?? '', remark: row.remark || '' });
+const snapshot = (entry:InvoiceFact) => JSON.stringify([entry.total, entry.allocation, entry.project, entry.projectAllocations]);
+watch(() => props.entry.key ?? "", () => {
   mode.value = isMultiProject(props.entry) ? 'multi' : 'single';
   project.value = props.entry.project || '';
   rows.value = isMultiProject(props.entry) ? (props.entry.projectAllocations || []).map(makeRow) : [makeRow({ project: project.value, total: props.entry.total })];
@@ -24,9 +27,9 @@ watch(() => props.entry.key, () => {
   message.value = '';
 }, { immediate: true });
 const state = computed(() => projectAllocationState(props.entry, rows.value));
-const options = computed(() => [...new Set([...directory.projects, props.entry.project, ...(props.entry.projectAllocations || []).map(row => row.project)].filter(Boolean))]);
+const options = computed(() => [...new Set([...directory.projects, props.entry.project, ...(props.entry.projectAllocations || []).map(row => row.project)].filter((name): name is string => !!name))]);
 const canSave = computed(() => mode.value === 'single' ? !!project.value : !state.value.errors.length);
-function percentage(row) {
+function percentage(row:ProjectShare) {
   const total = moneyCents(props.entry.total), cents = moneyCents(row.total);
   return total && cents !== null ? `${(cents / total * 100).toFixed(2)}%` : '—';
 }
@@ -40,11 +43,12 @@ function save() {
       emit('close');
       return;
     }
+    if (!props.entry.key) { message.value = '找不到台账记录。'; return; }
     const result = invoiceActions.saveProjectAllocation(props.entry.key, selection);
-    if (!result.ok) { message.value = result.message; return; }
+    if (!result.ok) { message.value = result.message ?? ''; return; }
     toast(mode.value === 'multi' && !state.value.complete ? '已保存，剩余金额待分配' : '工地分配已保存');
     emit('close');
-  } catch (error) { message.value = error.message; }
+  } catch (error) { message.value = errorText(error); }
 }
 </script>
 

@@ -1,7 +1,7 @@
-<script setup>
+<script setup lang="ts">
 import { computed } from "vue";
 
-const props = defineProps({ text: { type: String, default: "" }, tail: { type: Number, default: 5 } });
+const props = withDefaults(defineProps<{ text?: string, tail?: number, title?: string }>(), { text: "", tail: 5 });
 const parts = computed(() => {
   const chars = Array.from(props.text);
   if (props.tail <= 0 || chars.length <= props.tail) return [props.text, ""];
@@ -10,5 +10,5 @@ const parts = computed(() => {
 </script>
 
 <template>
-  <span class="middle-ellipsis" :title="text" :aria-label="text"><span class="middle-ellipsis-start">{{ parts[0] }}</span><span class="middle-ellipsis-end">{{ parts[1] }}</span></span>
+  <span class="middle-ellipsis" :title="title || text" :aria-label="text"><span class="middle-ellipsis-start">{{ parts[0] }}</span><span class="middle-ellipsis-end">{{ parts[1] }}</span></span>
 </template>

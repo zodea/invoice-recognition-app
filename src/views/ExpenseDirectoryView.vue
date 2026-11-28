@@ -1,68 +1,73 @@
-<script setup>
-import { notifyArchiveRemoval } from '../lib/archive-feedback.js';
+<script setup lang="ts">
+import { notifyArchiveRemoval } from '../lib/archive-feedback.ts';
 import { computed, ref } from 'vue';
-import { useConfirmation } from '../composables/useConfirmation.js';
-import { directory, saveDirectory, deleteArchive, resolveArchiveName } from '../lib/expense-directory.js';
-import { invoiceStore } from '../invoiceStore.js';
-import { dailyJournalStore, countJournalExpense } from '../lib/daily-journal-store.js';
-import { paymentStore, countPaymentExpense } from '../lib/payment-store.js';
-import { expenseSummary } from '../lib/expense-summary.js';
-import { formatMoney } from '../lib/format.js';
-import { toast, toastError, toastWarn } from '../lib/toast.js';
-import { archiveKinds } from '../lib/directory-merge.js';
+import { useConfirmation } from '../composables/useConfirmation.ts';
+import { directory, saveDirectory, deleteArchive, resolveArchiveName } from '../lib/expense-directory.ts';
+import { invoiceStore } from '../invoiceStore.ts';
+import { dailyJournalStore, countJournalExpense } from '../lib/daily-journal-store.ts';
+import { paymentStore, countPaymentExpense } from '../lib/payment-store.ts';
+import { expenseSummary } from '../lib/expense-summary.ts';
+import { formatMoney } from '../lib/format.ts';
+import { toast, toastError, toastWarn } from '../lib/toast.ts';
+import { archiveKinds } from '../lib/directory-merge.ts';
 
-const emit = defineEmits(['inspect-buyers']);
+import type {DirectoryKind} from '../lib/expense-types';
+import type {ArchiveGroup,ArchiveStats,ExpenseSource,RecordsMode,SummaryGroup} from '../components/expense-presentation';
+const emit=defineEmits<{'inspect-buyers':[]}>();
 const tab = ref('summary'), bySeller = ref(false), groupBy = ref('both'), projectFilter = ref(''), allocationFilter = ref('');
-const recordsOpen = ref(false), recordsMode = ref('archives');
+const recordsOpen = ref(false), recordsMode=ref<RecordsMode>('archives');
 const { confirmation, requestConfirmation, answerConfirmation } = useConfirmation();
-const archiveCount = computed(() => Object.keys(archiveKinds).reduce((count, key) => count + directory[key].length, 0));
+const archiveCount = computed(() => (Object.keys(archiveKinds) as DirectoryKind[]).reduce((count, key) => count + directory[key].length, 0));
 const displayKinds = { ...archiveKinds, aliases: '别名' };
-const buyerGroup = computed(() => [{ kind: 'buyers', label: '购买方', names: directory.buyers }]);
-const siteGroups = computed(() => [
+const buyerGroup = computed<ArchiveGroup[]>(() => [{ kind: 'buyers', label: '购买方', names: directory.buyers }]);
+const siteGroups = computed<ArchiveGroup[]>(() => [
   { kind: 'projects', label: '工地', names: directory.projects },
   { kind: 'allocations', label: '费用归属', names: directory.allocations },
 ]);
-function showRecords(mode) { recordsMode.value = mode; recordsOpen.value = true; }
+function showRecords(mode:RecordsMode) { recordsMode.value = mode; recordsOpen.value = true; }
 
-function add(kind, value) {
+function add(kind:DirectoryKind, value:string) {
   if (directory[kind].includes(value)) { toastWarn('该档案已存在'); return; }
   try {
     saveDirectory({ ...directory, [kind]: [...directory[kind], value], deletedArchives: directory.deletedArchives.filter(r => r.kind !== kind || r.value !== value) });
     toast('已新增' + archiveKinds[kind]);
-  } catch (error) { toastError('保存失败：' + error.message); }
+  } catch (error) { toastError('保存失败：' + (error instanceof Error ? error.message : String(error))); }
 }
-async function remove(kind, value) {
+async function remove(kind:DirectoryKind, value:string) {
   const count = stats.value[kind]?.get(value)?.count || 0;
   if (!await requestConfirmation('删除' + archiveKinds[kind], '将“' + value + '”移入档案回收站？关联 ' + count + ' 条记录，原记录保留。')) return;
   try { deleteArchive(kind, value); notifyArchiveRemoval(kind, value); }
-  catch (error) { toastError('删除失败：' + error.message); }
+  catch (error) { toastError('删除失败：' + (error instanceof Error ? error.message : String(error))); }
 }
 const sources = computed(() => [
-  ...Object.entries(invoiceStore.ledger).map(([key, entry]) => ({ kind: 'invoice', key, entry })),
-  ...paymentStore.rows.filter(countPaymentExpense).map(entry => ({ kind: 'payment', key: entry.id, entry })),
-  ...dailyJournalStore.rows.filter(countJournalExpense).map(entry => ({ kind: 'journal', key: entry.id, entry })),
+  ...Object.entries(invoiceStore.ledger).map(([key, entry]) => ({ kind: 'invoice' as const, key, entry })),
+  ...paymentStore.rows.filter(countPaymentExpense).map(entry => ({ kind: 'payment' as const, key: entry.id, entry })),
+  ...dailyJournalStore.rows.filter(countJournalExpense).map(entry => ({ kind: 'journal' as const, key: entry.id, entry })),
 ]);
 const entries = computed(() => sources.value.map(row => row.entry));
 const groups = computed(() => expenseSummary(entries.value, false, { groupBy: 'both' }));
-function optionsFor(key, configured) {
+function optionsFor(key:'project'|'allocation', configured:string[]) {
   return [...new Set([...configured, ...groups.value.map(row => row[key])])].sort((a, b) => a.localeCompare(b, 'zh-CN'));
 }
 const projectOptions = computed(() => optionsFor('project', directory.projects));
 const allocationOptions = computed(() => optionsFor('allocation', directory.allocations));
 const summaryOptions = computed(() => ({ groupBy: groupBy.value, projectFilter: projectFilter.value, allocationFilter: allocationFilter.value }));
 const summary = computed(() => expenseSummary(entries.value, bySeller.value, summaryOptions.value));
-function outsideArchive(key, value) {
+function outsideArchive(key:string, value:string) {
   if (key === 'buyer' && value !== '未归属公司') return !directory.buyers.includes(resolveArchiveName('buyers', value));
   if (key === 'project' && !['未指定工地', '待分配'].includes(value)) return !directory.projects.includes(resolveArchiveName('projects', value));
   return false;
 }
-const columns = computed(() => [
-  ['buyer', '购买方'], ...(groupBy.value !== 'allocation' ? [['project', '工地']] : []),
-  ...(groupBy.value !== 'project' ? [['allocation', '费用归属']] : []), ...(bySeller.value ? [['seller', '厂家']] : []),
-]);
-const detailGroup = ref(null);
-const groupKey = record => JSON.stringify([record.buyer, record.project, record.allocation, record.seller]);
-const detailSources = computed(() => {
+const columns = computed(() => {
+  const list: [keyof Pick<SummaryGroup,'buyer'|'project'|'allocation'|'seller'>,string][] = [['buyer','购买方']];
+  if (groupBy.value !== 'allocation') list.push(['project','工地']);
+  if (groupBy.value !== 'project') list.push(['allocation','费用归属']);
+  if (bySeller.value) list.push(['seller','厂家']);
+  return list;
+});
+const detailGroup=ref<SummaryGroup|null>(null);
+const groupKey = (record:SummaryGroup) => JSON.stringify([record.buyer, record.project, record.allocation, record.seller]);
+const detailSources=computed<ExpenseSource[]>(() => {
   if (!detailGroup.value) return [];
   const key = groupKey(detailGroup.value);
   return sources.value.flatMap(row => {
@@ -70,14 +75,14 @@ const detailSources = computed(() => {
     return group ? [{ ...row, groupedCents: group.cents, reimbursedCents: group.reimbursedCents }] : [];
   });
 });
-const stats = computed(() => {
+const stats=computed<ArchiveStats>(() => {
   const buyers = new Map(), projects = new Map(), allocations = new Map();
-  const addStats = (map, key, count, cents = 0) => {
+  const addStats = (map:NonNullable<ArchiveStats[DirectoryKind]>, key:string, count:number, cents = 0) => {
     const previous = map.get(key) || { count: 0, cents: 0 };
     const total = previous.cents + cents;
     map.set(key, { count: previous.count + count, cents: total, total: formatMoney(total / 100) });
   };
-  for (const entry of Object.values(invoiceStore.ledger)) addStats(buyers, resolveArchiveName('buyers', entry.buyer), 1);
+  for (const entry of Object.values(invoiceStore.ledger)) addStats(buyers, resolveArchiveName('buyers', entry.buyer ?? ''), 1);
   for (const entry of entries.value) {
     const rows = expenseSummary([entry], false, { groupBy: 'both' });
     const totalsByProject = new Map();
@@ -108,7 +113,7 @@ const stats = computed(() => {
         </div>
       </header>
       <TabsRoot v-model="tab" class="min-w-0">
-        <TabsList class="mb-2 flex items-center gap-2 border-b border-line" aria-label="基础档案视图">
+        <TabsList class="mb-2 flex items-center gap-2 border-b border-line" v-bind="{'aria-label':'基础档案视图'}">
           <TabsTrigger value="summary" class="directory-tab">费用汇总分析</TabsTrigger>
           <TabsTrigger value="archives" class="directory-tab">档案与别名维护</TabsTrigger>
         </TabsList>

@@ -1,10 +1,16 @@
-<script setup>
+<script setup lang="ts">
+import UiSelect from '../components/ui/UiSelect.vue';
+import UiDialog from '../components/ui/UiDialog.vue';
+import UiPopover from '../components/ui/UiPopover.vue';
 import { computed, ref, watch } from 'vue';
-import { store, actions, collectProblems } from '../store.js';
+import { store, actions, collectProblems } from '../store.ts';
 
+const projectDialogOpen = ref(false);
 const partitionFiles = computed(() => store.activePartitionId === 'all' ? store.files : store.files.filter(file => file.partitionId === store.activePartitionId));
 const supplier = ref('');
 const suppliers = computed(() => [...new Set(partitionFiles.value.map(file => file.company).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN')));
+const projectOptions = computed(() => [{value: 'all', label: '全部工地'}, ...store.partitions.map(part => ({value: part.id, label: part.name}))]);
+const supplierOptions = computed(() => [{value: '', label: '全部供应商'}, ...suppliers.value.map(name => ({value: name, label: name}))]);
 watch(suppliers, values => { if (supplier.value && !values.includes(supplier.value)) supplier.value = ''; });
 watch(() => store.activePartitionId, () => { supplier.value = ''; });
 const visibleFiles = computed(() => supplier.value ? partitionFiles.value.filter(file => file.company === supplier.value) : partitionFiles.value);
@@ -13,7 +19,7 @@ const selectedFileId = ref(''), collapsed = ref(false), projectsCollapsed = ref(
 const selectedFile = computed(() => visibleFiles.value.find(file => file.id === selectedFileId.value) || visibleFiles.value[0]);
 watch(selectedFile, file => { selectedFileId.value = file?.id || ''; });
 const pending = computed(() => store.files.filter(file => file.ocrStatus !== 'done').length);
-function status(file) {
+function status(file: import('../store.ts').DeliveryFile) {
   if (file.rendering) return { label: '读取中', tone: 'ui-badge-neutral' };
   if (file.ocrStatus === 'error') return { label: '识别失败', tone: 'ui-badge-danger' };
   if (file.ocrStatus === 'running') return { label: '识别中', tone: 'ui-badge-brand' };
@@ -29,29 +35,22 @@ function status(file) {
       <UploadZone compact />
       <button type="button" class="ui-btn" :disabled="!pending || store.ocrBusy" @click="actions.runOcrAll">识别全部未识别（{{ pending }}）</button>
       <button type="button" class="ui-btn" :disabled="!store.files.length || store.ocrBusy" @click="actions.stageFromStore()">重新整理</button>
-      <DialogRoot>
-        <DialogTrigger class="ui-btn">管理工地</DialogTrigger>
-        <DialogPortal>
-          <DialogOverlay class="ui-overlay z-45" />
-          <DialogContent class="ui-dialog z-46 w-[min(420px,94vw)] max-h-[85vh] p-3">
-            <header class="mb-2 flex items-center justify-between"><DialogTitle class="text-sm font-semibold">管理项目分区</DialogTitle><DialogClose class="ui-btn">关闭</DialogClose></header>
-            <DialogDescription class="sr-only">新增、重命名或移除工地分区。</DialogDescription>
-            <ProjectSidebar v-model:collapsed="projectsCollapsed" />
-          </DialogContent>
-        </DialogPortal>
-      </DialogRoot>
+      <button type="button" class="ui-btn" aria-haspopup="dialog" @click="projectDialogOpen = true">管理工地</button>
+      <UiDialog v-model:open="projectDialogOpen" title="管理项目分区" description="新增、重命名或移除工地分区。" width="min(420px,94vw)" show-close>
+        <ProjectSidebar v-model:collapsed="projectsCollapsed" />
+      </UiDialog>
       <button v-if="problemCount" type="button" class="ui-btn text-warn" @click="store.problemsOpen = true">问题（{{ problemCount }}）</button>
-      <PopoverRoot>
-        <PopoverTrigger class="ui-btn ml-auto" aria-label="送货单整理帮助">?</PopoverTrigger>
-        <PopoverPortal><PopoverContent class="ui-popover z-45 w-[min(370px,94vw)]" :side-offset="6" align="end">
+      <div class="ml-auto">
+        <UiPopover label="送货单整理帮助" position="bottom span-left" class="w-[min(370px,94vw)]">
+          <template #trigger>?</template>
           <h2 class="mb-2 text-sm font-semibold">送货单整理</h2>
           <ul class="list-disc grid gap-1.5 pl-4 text-xs leading-relaxed text-ink-secondary">
             <li>选择或拖入 PDF、图片和文件夹。文件夹可在整理树中按工地与供应商整理。</li>
             <li>按红章核对供应商，通过单据抬头选择归属工地。原图支持拖动和 Ctrl + 滚轮缩放。</li>
             <li>勾选同公司合并后导出同工地、同供应商的合并 PDF。导出同时生成汇总 Excel。</li>
           </ul>
-        </PopoverContent></PopoverPortal>
-      </PopoverRoot>
+        </UiPopover>
+      </div>
     </header>
     <p v-if="store.ocrMsg && !store.staging" class="px-1 text-xs text-ink-secondary" role="status">{{ store.ocrMsg }}</p>
     <DeliveryTree />
@@ -64,12 +63,8 @@ function status(file) {
           </header>
           <template v-if="!collapsed">
             <div class="grid grid-cols-2 gap-1.5 border-b border-line px-2 py-2">
-              <select :value="store.activePartitionId" class="ui-input" aria-label="筛选工地" @change="actions.setActivePartition($event.target.value)">
-                <option value="all">全部工地</option><option v-for="part in store.partitions" :key="part.id" :value="part.id">{{ part.name }}</option>
-              </select>
-              <select v-model="supplier" class="ui-input" aria-label="筛选供应商">
-                <option value="">全部供应商</option><option v-for="name in suppliers" :key="name">{{ name }}</option>
-              </select>
+              <UiSelect label="筛选工地" :model-value="store.activePartitionId" :options="projectOptions" @update:model-value="value => { if (value) actions.setActivePartition(value) }" />
+              <UiSelect label="筛选供应商" :model-value="supplier" :options="supplierOptions" @update:model-value="supplier = $event ?? ''" />
             </div>
             <div class="min-h-0 flex-1 overflow-auto p-1.5">
               <button v-for="file in visibleFiles" :key="file.id" type="button" class="ui-focus grid w-full min-w-0 gap-1 rounded-md border border-transparent px-2 py-1.5 text-left hover:bg-surface"

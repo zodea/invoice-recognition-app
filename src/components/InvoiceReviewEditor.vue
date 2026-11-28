@@ -1,31 +1,38 @@
-<script setup>
-import { isMultiProject, projectNames } from '../lib/invoice-allocation.js';
+<script setup lang="ts">
+import type { InvoiceFact } from '../lib/invoice-domain.ts'
+import { errorText } from '../lib/invoice-ui-types.ts'
+import type { KeyedInvoice } from '../lib/invoice-ui-types.ts'
+import { isMultiProject, projectNames } from '../lib/invoice-allocation.ts';
 import { useExpenseOptions } from "../composables/useExpenseOptions";
-import { invoiceTypes, recentInvoiceProjects } from '../lib/invoice-workspace-fields.js';
+import { invoiceTypes, recentInvoiceProjects } from '../lib/invoice-workspace-fields.ts';
 const expenseChoices = useExpenseOptions();
+function fieldOptions(key: string) {
+  const choices: Partial<Record<string, string[]>> = expenseChoices.value;
+  return choices[key];
+}
 import { computed, ref, watch } from 'vue';
-import { invoiceActions, invoiceStore } from '../invoiceStore.js';
+import { invoiceActions, invoiceStore } from '../invoiceStore.ts';
 import { invoiceProblems } from '../lib/invoice-review';
-import { allocationKind } from '../lib/payment-allocation.js';
+import { allocationKind } from '../lib/payment-allocation.ts';
 import { directory } from '../lib/expense-directory';
-const props=defineProps({entry:Object}); const emit=defineEmits(['close']);
-import { flashAcceptedField } from '../lib/field-feedback.js';
+const props=defineProps<{entry:KeyedInvoice}>(); const emit=defineEmits<{close:[]}>();
+import { flashAcceptedField } from '../lib/field-feedback.ts';
 
-const allocationField = ref(null);
-function adoptProject(project) {
+const allocationField = ref<HTMLLabelElement|null>(null);
+function adoptProject(project:string) {
   draft.value.project = project;
   draft.value.allocation = '指定工地';
   checked.value = false;
   flashAcceptedField(allocationField.value);
 }
-const draft=ref({}); const message=ref(''); const checked=ref(false);
+const draft=ref<InvoiceFact>({}); const message=ref(''); const checked=ref(false);
 watch(()=>props.entry, e=>{draft.value={...e,allocation:allocationKind(e)};checked.value=false;message.value='';},{immediate:true});
 const problems=computed(()=>[...invoiceProblems(draft.value), ...(draft.value.allocation==='指定工地' && !draft.value.project ? ['请选择工地，或改选加油、个人报账、待确认'] : [])]);
 const kinds = computed(() => [...new Set([...invoiceTypes, draft.value.type].filter(Boolean))]);
 const recent = computed(() => recentInvoiceProjects(Object.values(invoiceStore.ledger), directory.projects));
-const fields=[['service','费用名称'],['purpose','用途'],['expenseOwner','费用归属人'],['paymentDate','支付日期'],['payer','付款人'],['reimburser','报销人'],['assignmentNote','归属备注'],['remark','备注']];
+const fields = [['service','费用名称'],['purpose','用途'],['expenseOwner','费用归属人'],['paymentDate','支付日期'],['payer','付款人'],['reimburser','报销人'],['assignmentNote','归属备注'],['remark','备注']] as const;
 const filled = computed(() => fields.filter(([key]) => String(draft.value[key] || '').trim()).length);
-function save(){try{const r=invoiceActions.saveReviewedInvoice(props.entry.key,draft.value);if(r.ok)emit('close');else message.value=r.message;}catch(e){message.value=e.message;}}
+function save(){try{const r=invoiceActions.saveReviewedInvoice(props.entry.key,draft.value);if(r.ok)emit('close');else message.value=r.message ?? "";}catch(e){message.value=errorText(e);}}
 </script>
 <template>
   <section aria-label="编辑与复核发票" class="review-editor grid gap-3" @input="checked = false">
@@ -47,7 +54,7 @@ function save(){try{const r=invoiceActions.saveReviewedInvoice(props.entry.key,d
     <UiDisclosure class="ui-section border-l-3" :class="filled ? 'border-l-brand' : 'border-dashed'">
       <template #label>经手、付款与备注 <span :class="filled ? 'ui-badge-brand' : 'ui-badge'">{{ filled ? `已填 ${filled} 项` : '未填写' }}</span></template>
       <div class="grid grid-cols-2 gap-2">
-        <label v-for="[key, label] in fields" :key="key" class="ui-label">{{ label }}<SearchSelect v-if="expenseChoices[key]" :multiline="key === 'purpose'" v-model="draft[key]" :options="expenseChoices[key]" :label="label" :allow-custom="key === 'purpose'" @update:model-value="checked = false" /><textarea v-else-if="['service','remark','assignmentNote'].includes(key)" v-model="draft[key]" rows="1" class="ui-input growing-field" :title="draft[key]" /><input v-else v-model="draft[key]" class="ui-input" :type="key === 'paymentDate' ? 'date' : 'text'" /></label>
+        <label v-for="[key, label] in fields" :key="key" class="ui-label">{{ label }}<SearchSelect v-if="fieldOptions(key)" :multiline="key === 'purpose'" v-model="draft[key]" :options="fieldOptions(key) ?? []" :label="label" :allow-custom="key === 'purpose'" @update:model-value="checked = false" /><textarea v-else-if="['service','remark','assignmentNote'].includes(key)" v-model="draft[key]" rows="1" class="ui-input growing-field" :title="draft[key]" /><input v-else v-model="draft[key]" class="ui-input" :type="key === 'paymentDate' ? 'date' : 'text'" /></label>
       </div>
     </UiDisclosure>
     <ul v-if="problems.length" role="alert"><li v-for="problem in problems" :key="problem">{{ problem }}</li></ul>

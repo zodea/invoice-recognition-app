@@ -1,10 +1,12 @@
-<script setup>
-import { useDebouncedFilter } from '../composables/useDebouncedFilter.js';
+<script setup lang="ts">
+import { useDebouncedFilter } from '../composables/useDebouncedFilter.ts';
 import { computed, ref } from 'vue';
 
-const props = defineProps({ title: String, groups: Array, stats: Object });
-const emit = defineEmits(['add', 'remove']);
-const kind = ref(props.groups[0].kind);
+import type {ArchiveGroup,ArchiveStats} from './expense-presentation';
+import type {DirectoryKind} from '../lib/expense-types';
+const props=defineProps<{title:string;groups:ArchiveGroup[];stats:ArchiveStats}>();
+const emit = defineEmits<{add:[kind:DirectoryKind,value:string];remove:[kind:DirectoryKind,value:string]}>();
+const kind = ref<DirectoryKind>(props.groups[0]?.kind ?? 'people');
 const query = ref('');
 const { applied: appliedQuery } = useDebouncedFilter(query);
 const name = ref('');

@@ -1,23 +1,24 @@
-<script setup>
-import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue';
+<script setup lang="ts">
+import { defineAsyncComponent, computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue';
 import ConfirmAction from '../components/ConfirmAction.vue';
 import ExpenseAssignmentImport from '../components/ExpenseAssignmentImport.vue';
 import BookkeepingDetailDrawer from '../components/bookkeeping/BookkeepingDetailDrawer.vue';
 import PaymentImportWorkbench from '../components/bookkeeping/PaymentImportWorkbench.vue';
-import { useConfirmation } from '../composables/useConfirmation.js';
-import { useDebouncedFilter } from '../composables/useDebouncedFilter.js';
-import { directory } from '../lib/expense-directory.js';
-import { fileHash } from '../lib/file-utils.js';
-import { formatMoney } from '../lib/format.js';
-import { getLedgerAttachment } from '../lib/ledger-attachments.js';
+import { useConfirmation } from '../composables/useConfirmation.ts';
+import { useDebouncedFilter } from '../composables/useDebouncedFilter.ts';
+import { directory } from '../lib/expense-directory.ts';
+import { fileHash } from '../lib/file-utils.ts';
+import { formatMoney } from '../lib/format.ts';
+import { flushLocalData } from '../lib/local-data.ts';
+import { getLedgerAttachment } from '../lib/ledger-attachments.ts';
 import {
   activePaymentAttachments,
   linkPaymentFile,
   paymentAttachmentItems,
-} from '../lib/payment-attachments.js';
-import { pickPaymentExportWriter } from '../lib/payment-evidence-export.js';
-import { exportPaymentList } from '../lib/payment-list-export.js';
-import { paymentStore, savePayments } from '../lib/payment-store.js';
+} from '../lib/payment-attachments.ts';
+import { pickPaymentExportWriter } from '../lib/payment-evidence-export.ts';
+import { exportPaymentList } from '../lib/payment-list-export.ts';
+import { paymentStore, savePayments } from '../lib/payment-store.ts';
 import {
   checkReimbursementEligibility,
   computeBookkeepingSummary,
@@ -28,10 +29,12 @@ import {
   planBatchReimbursement,
   recordDisplayProject,
   recordStatusCapsule,
-} from '../lib/bookkeeping.js';
-import { toast, toastError, toastInfo, toastWarn } from '../lib/toast.js';
+} from '../lib/bookkeeping.ts';
+import { toast, toastError, toastInfo, toastWarn } from '../lib/toast.ts';
 
-const importStudioRef = useTemplateRef('importStudio');
+import type { PaymentRow, PaymentSelection } from '../lib/payment-types.ts';
+import type { PaymentBatchEntry } from '../composables/usePaymentBatch.ts';
+const importStudioRef = useTemplateRef<InstanceType<typeof PaymentImportWorkbench>>('importStudio');
 const { confirmation, requestConfirmation, answerConfirmation } = useConfirmation();
 
 // 明确拆开两个工作界面：「付款与报销台账（已入库分页管理）」与「导入清单与配图核对（上传专场）」
@@ -46,7 +49,7 @@ const { applied: appliedSearch } = useDebouncedFilter(searchQuery);
 
 const page = shallowRef(1);
 const pageSize = shallowRef(20);
-const selectedIds = shallowRef([]);
+const selectedIds = shallowRef<string[]>([]);
 const batchPeriod = shallowRef('');
 const savingImport = shallowRef(false);
 const exporting = shallowRef(false);
@@ -114,7 +117,7 @@ const isCurrentPageAllSelected = computed(
     pageSelectableIds.value.every(id => selectedIds.value.includes(id))
 );
 
-function toggleSelectCurrentPage(checked) {
+function toggleSelectCurrentPage(checked:boolean) {
   const pageSet = new Set(pageSelectableIds.value);
   if (checked) {
     selectedIds.value = [...new Set([...selectedIds.value, ...pageSelectableIds.value])];
@@ -132,7 +135,7 @@ const selectedTotalAmount = computed(() => {
   );
 });
 
-async function executeBatchReimbursement(targetStatus) {
+async function executeBatchReimbursement(targetStatus:string) {
   if (!selectedIds.value.length) return;
   const plan = planBatchReimbursement(paymentStore.rows, selectedIds.value, targetStatus);
 
@@ -154,9 +157,13 @@ async function executeBatchReimbursement(targetStatus) {
   if (!ok) return;
 
   const eligibleSet = new Set(plan.eligible.map(r => r.id));
-  savePayments(
-    paymentStore.rows.map(r => (eligibleSet.has(r.id) ? { ...r, reimbursement: targetStatus } : r))
-  );
+  try {
+    savePayments(paymentStore.rows.map(row => eligibleSet.has(row.id) ? {...row,reimbursement:targetStatus} : row));
+    await flushLocalData();
+  } catch (error) {
+    toastError('报销状态尚未写入，请重试保存：'+(error instanceof Error ? error.message : String(error)));
+    return;
+  }
   // 保留被拦截未能报销的勾选项以便用户定位补全，清除已完成项
   selectedIds.value = plan.blocked.map(b => b.record.id);
   toastInfo(
@@ -165,17 +172,17 @@ async function executeBatchReimbursement(targetStatus) {
   );
 }
 
-function openRecordDrawer(record) {
+function openRecordDrawer(record:PaymentRow) {
   if (!record?.id) return;
   activeRecordId.value = record.id;
   drawerOpen.value = true;
 }
 
-function saveDrawerRecord(updated) {
+function saveDrawerRecord(updated:PaymentRow) {
   savePayments(paymentStore.rows.map(r => (r.id === updated.id ? { ...updated } : r)));
 }
 
-async function deleteDrawerRecord(record) {
+async function deleteDrawerRecord(record:PaymentRow) {
   if (!record) return;
   const ok = await requestConfirmation(
     '删除付款记录',
@@ -189,7 +196,7 @@ async function deleteDrawerRecord(record) {
   toastInfo('已删除该笔付款记录');
 }
 
-async function handleImportCommit(entries) {
+async function handleImportCommit(entries:PaymentBatchEntry[]) {
   if (savingImport.value) return;
   savingImport.value = true;
   try {
@@ -207,7 +214,7 @@ async function handleImportCommit(entries) {
         kind,
         omit,
       }));
-      const merge = items => [...new Map([...(items || []), ...plan].map(p => [p.hash, p])).values()];
+      const merge = (items?:PaymentSelection[]) => [...new Map([...(items || []), ...plan].map(p => [p.hash, p])).values()];
       const row = prior || record;
       next.set(
         record.id,
@@ -235,18 +242,25 @@ async function handleImportCommit(entries) {
         failed++;
       }
     }
+    await flushLocalData();
     importStudioRef.value?.reset();
     stageTab.value = 'ledger';
     toast(
       `入库完成：新增 ${additions} 笔，关联 ${jobs.length - failed} 份凭证${failed ? `（${failed} 份待补存）` : ''}，已切回付款台账`
     );
   } catch (err) {
-    toastError(err?.message || String(err));
+    toastError(err instanceof Error ? err.message : String(err));
   } finally {
     savingImport.value = false;
   }
 }
 
+const ReimbursementPanel = defineAsyncComponent(() => import('../components/reimbursement/ReimbursementPanel.vue'));
+const templateOpen = shallowRef(false);
+const reimbursementRows = computed(() => {
+  const selected = new Set(selectedIds.value);
+  return selected.size ? filteredRecords.value.filter(record => selected.has(record.id)) : filteredRecords.value;
+});
 async function exportRecords() {
   if (exporting.value) return;
   const selSet = new Set(selectedIds.value);
@@ -274,13 +288,13 @@ async function exportRecords() {
     );
     toast(`已导出 ${result.filename}（共 ${targets.length} 笔，${result.fileCount} 份凭证副本）`);
   } catch (err) {
-    toastError('导出失败：' + (err?.message || err));
+    toastError('导出失败：' + (err instanceof Error ? err.message : err));
   } finally {
     exporting.value = false;
   }
 }
 
-async function openExternalFilesOrRecord(files, id) {
+async function openExternalFilesOrRecord(files?:File[], id?:string) {
   if (files?.length) {
     stageTab.value = 'import';
     await nextTick();
@@ -329,6 +343,7 @@ defineExpose({ openExternalFilesOrRecord });
 
       <div v-if="stageTab === 'ledger'" class="pw-right">
         <ExpenseAssignmentImport compact />
+        <button type="button" class="pw-btn" :disabled="!reimbursementRows.length" @click="templateOpen = true">报销模板导出</button>
         <button type="button" class="pw-btn" :disabled="exporting || !filteredRecords.length" @click="exportRecords">
           {{ exporting ? '正在导出…' : (selectedIds.length ? `导出已选 (${selectedIds.length})` : '导出清单与凭证') }}
         </button>
@@ -382,7 +397,7 @@ defineExpose({ openExternalFilesOrRecord });
                   :checked="isCurrentPageAllSelected"
                   title="全选本页记录"
                   aria-label="全选本页记录"
-                  @change="toggleSelectCurrentPage($event.target.checked)"
+                  @change="toggleSelectCurrentPage(($event.target as HTMLInputElement).checked)"
                 />
               </th>
               <th class="col-nowrap">下单日期</th>
@@ -449,9 +464,9 @@ defineExpose({ openExternalFilesOrRecord });
                 <span
                   v-if="row.isFirst && recordStatusCapsule(row.record)"
                   class="pw-capsule"
-                  :class="'tone-' + recordStatusCapsule(row.record).tone"
+                  :class="'tone-' + recordStatusCapsule(row.record)?.tone"
                 >
-                  {{ recordStatusCapsule(row.record).label }}
+                  {{ recordStatusCapsule(row.record)?.label }}
                 </span>
               </td>
               <td class="col-nowrap">
@@ -489,7 +504,7 @@ defineExpose({ openExternalFilesOrRecord });
               type="checkbox"
               :disabled="!pageSelectableIds.length"
               :checked="isCurrentPageAllSelected"
-              @change="toggleSelectCurrentPage($event.target.checked)"
+              @change="toggleSelectCurrentPage(($event.target as HTMLInputElement).checked)"
             />
             <span>全选本页 ({{ pageSelectableIds.length }} 笔)</span>
           </label>
@@ -548,6 +563,7 @@ defineExpose({ openExternalFilesOrRecord });
       @delete="deleteDrawerRecord"
     />
   </div>
+  <ReimbursementPanel v-if="templateOpen" kind="payment" :records="reimbursementRows" @close="templateOpen = false" />
 </template>
 
 <style scoped>

@@ -1,5 +1,6 @@
-<script setup>
-const open = defineModel('open', { type: Boolean, required: true });
+<script setup lang="ts">
+defineSlots<{default():import('vue').VNode[]}>()
+const open = defineModel<boolean>('open', { required: true });
 </script>
 
 <template>

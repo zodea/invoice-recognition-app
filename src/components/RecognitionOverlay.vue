@@ -1,7 +1,7 @@
-<script setup>
+<script setup lang="ts">
 import { computed } from 'vue';
-import { keyFieldRegions } from '../lib/recognition-regions.js';
-const props = defineProps({ fields: Object, regions: Array, page: Number, rotation: Number });
+import { keyFieldRegions } from '../lib/recognition-regions.ts';
+const props = defineProps<{fields:Parameters<typeof keyFieldRegions>[0];regions:Parameters<typeof keyFieldRegions>[1];page?:number;rotation?:number}>();
 const boxes = computed(() => keyFieldRegions(props.fields, props.regions, props.page, props.rotation));
 </script>
 

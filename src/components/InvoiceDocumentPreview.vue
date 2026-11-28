@@ -1,18 +1,19 @@
-<script setup>
+<script setup lang="ts">
+import type { CurrentInvoice, WorkspaceStatus } from '../lib/invoice-ui-types.ts'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
-import { invoiceActions, invoiceStore } from "../invoiceStore.js";
+import { invoiceActions, invoiceStore } from "../invoiceStore.ts";
 import { createPreviewPan } from "../lib/preview-pan";
-import { centerPreviewAt, previewCenter } from '../lib/preview-navigation.js';
+import { centerPreviewAt, previewCenter } from '../lib/preview-navigation.ts';
 
-const props = defineProps({ invoice: { type: Object, default: null }, status: Object, empty: Boolean });
-const emit = defineEmits(['adopt-paper-total']);
+const props = defineProps<{invoice?:CurrentInvoice|null;status?:WorkspaceStatus;empty?:boolean}>();
+const emit = defineEmits<{'adopt-paper-total':[reason:string]}>();
 const statusTone = computed(() => props.status?.tone === 'danger' ? 'border-danger-line bg-danger-soft text-danger' : 'border-warn-line bg-warn-soft text-warn');
 const page = ref(0);
 const zoom = ref(1);
 const showRegions = ref(false);
 const showText = ref(false);
-const viewport = ref(null);
-const pageElement = ref(null);
+const viewport = ref<HTMLElement|null>(null);
+const pageElement = ref<HTMLElement|null>(null);
 const zoomPercent = computed({ get: () => Math.round(zoom.value * 100), set: value => { zoom.value = Math.max(1, Math.min(4, Number(value) / 100)); } });
 const dragging = ref(false);
 const pan = createPreviewPan(() => viewport.value, value => { dragging.value = value; });
@@ -31,9 +32,9 @@ watch([() => props.invoice?.id, page, () => props.invoice?.rotation], async () =
   await nextTick();
   viewport.value?.scrollTo({ left: 0, top: 0 });
 });
-function changeZoom(delta) { zoom.value = Math.max(1, Math.min(4, Math.round((zoom.value + delta) * 100) / 100)); }
+function changeZoom(delta:number) { zoom.value = Math.max(1, Math.min(4, Math.round((zoom.value + delta) * 100) / 100)); }
 async function resetZoom() { zoom.value = 1; await nextTick(); viewport.value?.scrollTo({ top: 0, left: 0 }); }
-function onWheel(event) { if (event.ctrlKey || event.metaKey) { event.preventDefault(); changeZoom(event.deltaY < 0 ? .25 : -.25); } }
+function onWheel(event:WheelEvent) { if (event.ctrlKey || event.metaKey) { event.preventDefault(); changeZoom(event.deltaY < 0 ? .25 : -.25); } }
 onBeforeUnmount(pan.cancel);
 </script>
 
@@ -62,9 +63,9 @@ onBeforeUnmount(pan.cancel);
     <section v-if="showText && invoice?.rawText" id="invoice-recognized-text" class="document-text" aria-label="识别文本"><pre>{{ invoice.rawText }}</pre></section>
     <div class="document-stage">
     <div ref="viewport" class="document-canvas" :class="{ 'can-pan': pages[page], dragging }" tabindex="0" aria-label="票面预览，按住拖动平移，使用工具栏缩放" @pointerdown="pan.down" @pointermove="pan.move" @pointerup="pan.up" @pointercancel="pan.up" @lostpointercapture="pan.up" @wheel="onWheel">
-      <div v-if="pages[page]" ref="pageElement" class="document-page" :style="{ width: `${zoom * 100}%` }">
+      <div v-if="invoice && pages[page]" ref="pageElement" class="document-page" :style="{ width: `${zoom * 100}%` }">
         <DocumentImage :file="invoice.blob" :name="invoice.name" :src="pages[page]" :page-number="page + 1" :rotation="invoice.rotation" style="width: 100%" :alt="`发票预览：${invoice.name}，第 ${page + 1} 页`" draggable="false" @dragstart.prevent />
-        <RecognitionOverlay v-if="showRegions" :fields="invoice.fields" :regions="invoice.recognitionRegions" :page="page" :rotation="invoice.rotation" />
+        <RecognitionOverlay v-if="showRegions" :fields="{...invoice.fields}" :regions="invoice.recognitionRegions" :page="page" :rotation="invoice.rotation" />
       </div>
       <div v-else class="work-empty"><strong>{{ invoice?.rendering || invoice?.previewStatus === 'running' || invoice?.previewStatus === 'queued' ? '正在加载票面…' : invoice ? '暂无票面预览' : empty ? '还没有导入票据' : '请选择发票' }}</strong><span v-if="empty">将 PDF、图片或文件夹拖入窗口，或使用上方导入按钮。</span></div>
     </div>

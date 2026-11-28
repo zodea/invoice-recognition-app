@@ -1,7 +1,9 @@
-<script setup>
-import { useDebouncedFilter } from '../composables/useDebouncedFilter.js';
-import { computed, reactive, ref } from "vue";
-import { invoiceStore } from "../invoiceStore.js";
+<script setup lang="ts">
+import UiDataTable from '../components/ui/UiDataTable.vue';
+import { supplierColumns } from '../components/supplier-table-columns';
+import { useDebouncedFilter } from '../composables/useDebouncedFilter.ts';
+import { computed, ref } from "vue";
+import { invoiceStore } from "../invoiceStore.ts";
 import {
   supplierStore,
   saveSuppliers,
@@ -9,27 +11,30 @@ import {
   collectFromInvoices,
   companySearchUrl,
   normalizeCompanyName,
-} from "../lib/supplier-directory.js";
+} from "../lib/supplier-directory.ts";
 import { openExternal } from "../lib/open-external";
-import { downloadBytes } from "../lib/file-utils.js";
+import { downloadBytes } from "../lib/file-utils.ts";
 import { saveBytesToChosenDir } from "../lib/invoice-export-package";
 import { toast, toastError, toastInfo, toastWarn } from "../lib/toast";
 
-import { directory } from '../lib/expense-directory.js';
-import { useConfirmation } from '../composables/useConfirmation.js';
-import { SUPPLIER_TYPES } from '../lib/supplier-schema.js';
+import { directory } from '../lib/expense-directory.ts';
+import { useConfirmation } from '../composables/useConfirmation.ts';
+import { SUPPLIER_TYPES } from '../lib/supplier-schema.ts';
 const {confirmation,requestConfirmation,answerConfirmation}=useConfirmation();
+type Supplier = import('../lib/supplier-types').Supplier;
+type ImportResult = ReturnType<typeof import('../lib/supplier-db').importSuppliersWorkbookBytes>;
 const db=supplierStore;
-const typeOpen=ref(false),selectedType=ref(SUPPLIER_TYPES[0]),typeFilter=ref(''),importResult=ref(null);
+const typeOpen=ref(false),selectedType=ref(SUPPLIER_TYPES[0]),typeFilter=ref(''),importResult=ref<ImportResult|null>(null);
 const query = ref("");
 
 
 // 编辑状态：editingId = 行 id；新增时先 push 草稿再编辑
 const editingId = ref("");
-const draft = reactive(emptySupplier());
+const draft = ref(emptySupplier());
 
-function persist() {
-  saveSuppliers(db.list);
+function persist(next:Supplier) {
+  saveSuppliers(db.list.map(row => row.id === next.id ? next : row));
+  detailSupplier.value = next;
 }
 
 const { applied: appliedQuery } = useDebouncedFilter(query);
@@ -44,24 +49,24 @@ const filtered = computed(() => {
 });
 
 function startAdd(){typeOpen.value=true;}
-function confirmType(){for(const key of Object.keys(draft))delete draft[key];Object.assign(draft,emptySupplier(),{type:selectedType.value});editingId.value='__new__';typeOpen.value=false;}
-function startEdit(s){for(const key of Object.keys(draft))delete draft[key];Object.assign(draft,emptySupplier(),JSON.parse(JSON.stringify(s)));editingId.value=s.id;}
-function saved(again){editingId.value='';if(again)startAdd();}
-async function remove(s){if(!await requestConfirmation('删除分供方','删除「'+s.name+'」的档案？历史票据仍保留原名称。'))return;try{saveSuppliers(db.list.filter(x=>x.id!==s.id));toastInfo('已删除：'+s.name);}catch(e){toastError(e.message);}}
-async function downloadTemplate(){try{const response=await fetch(new URL('../assets/supplier-import.xlsx',import.meta.url));if(!response.ok)throw new Error('模板读取失败');const { withSupplierTemplateOptions } = await import('../lib/supplier-template.js');const bytes=withSupplierTemplateOptions(new Uint8Array(await response.arrayBuffer()),{projects:directory.projects,suppliers:db.list});const name='分供方批量导入模板（下拉选项）.xlsx';const r=await saveBytesToChosenDir(bytes,name);if(r.fallbackDownload)downloadBytes(bytes,name,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');else if(!r.canceled)toast('模板已保存');}catch(e){toastError(e.message);}}
+function confirmType(){draft.value={...emptySupplier(),type:selectedType.value ?? '大宗供应商'};editingId.value='__new__';typeOpen.value=false;}
+function startEdit(s:Supplier){draft.value={...emptySupplier(),...s};editingId.value=s.id;}
+function saved(again:boolean){editingId.value='';if(again)startAdd();}
+async function remove(s:Supplier){if(!await requestConfirmation('删除分供方','删除「'+s.name+'」的档案？历史票据仍保留原名称。'))return;try{saveSuppliers(db.list.filter(x=>x.id!==s.id));toastInfo('已删除：'+s.name);}catch(e){toastError((e instanceof Error ? e.message : String(e)));}}
+async function downloadTemplate(){try{const response=await fetch(new URL('../assets/supplier-import.xlsx',import.meta.url));if(!response.ok)throw new Error('模板读取失败');const { withSupplierTemplateOptions } = await import('../lib/supplier-template.ts');const bytes=withSupplierTemplateOptions(new Uint8Array(await response.arrayBuffer()),{projects:directory.projects,suppliers:db.list});const name='分供方批量导入模板（下拉选项）.xlsx';const r=await saveBytesToChosenDir(bytes,name);if(r.fallbackDownload)downloadBytes(bytes,name,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');else if(!r.canceled)toast('模板已保存');}catch(e){toastError((e instanceof Error ? e.message : String(e)));}}
 
-async function jumpSearch(s) {
+async function jumpSearch(s:Supplier) {
   try {
     await openExternal(companySearchUrl(s.name));
   } catch (e) {
-    toastError("打开爱企查失败：" + ((e && e.message) || e));
+    toastError("打开爱企查失败：" + (e instanceof Error ? e.message : String(e)));
   }
 }
 
 // 公司详情（合作工地/材料单价/采购支付记录）
 const detailOpen = ref(false);
-const detailSupplier = ref(null);
-function openDetail(s) {
+const detailSupplier = ref<Supplier|null>(null);
+function openDetail(s:Supplier) {
   detailSupplier.value = s;
   detailOpen.value = true;
 }
@@ -88,20 +93,20 @@ async function exportExcel() {
   const mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
   let bytes;
   try {
-    const { exportSuppliersWorkbookBytes } = await import('../lib/supplier-db.js');
+    const { exportSuppliersWorkbookBytes } = await import('../lib/supplier-db.ts');
     bytes = exportSuppliersWorkbookBytes(db.list);
     const r = await saveBytesToChosenDir(bytes, name);
     if (r.canceled) toastInfo("已取消导出。");
     else if (r.fallbackDownload) { downloadBytes(bytes, name, mime); toastInfo("已下载分供方资料 Excel。"); }
     else toast(`已保存：${r.saved}`);
   } catch (e) {
-    if (!bytes) { toastError("生成工作簿失败：" + (e?.message || e)); return; }
+    if (!bytes) { toastError("生成工作簿失败：" + (e instanceof Error ? e.message : String(e))); return; }
     downloadBytes(bytes, name, mime);
     toastWarn("保存目录失败，已改为下载。");
   }
 }
 
-async function onImportPick([file]) {
+async function onImportPick([file]:File[]) {
   if (!file) {
     toastWarn("请选择 .xlsx / .xls 文件。");
     return;
@@ -109,13 +114,13 @@ async function onImportPick([file]) {
   try {
     const bytes = new Uint8Array(await file.arrayBuffer());
     const next=JSON.parse(JSON.stringify(db.list));
-    const { importSuppliersWorkbookBytes } = await import('../lib/supplier-db.js');
+    const { importSuppliersWorkbookBytes } = await import('../lib/supplier-db.ts');
     const r = importSuppliersWorkbookBytes(next, bytes);
     saveSuppliers(next);
     importResult.value=r;
     toast(`导入完成：读取 ${r.imported} 行，新增 ${r.added} 家，补充 ${r.updated} 家。`);
   } catch (err) {
-    toastError("导入失败：" + ((err && err.message) || err));
+    toastError("导入失败：" + (err instanceof Error ? err.message : String(err)));
   }
 }
 
@@ -142,39 +147,19 @@ async function onImportPick([file]) {
     <DialogRoot :open="!!importResult" @update:open="value=>{if(!value)importResult=null}"><DialogPortal><DialogOverlay class="supplier-choice-overlay" /><DialogContent class="supplier-import-result"><DialogTitle>批量导入结果</DialogTitle><DialogDescription v-if="importResult">成功读取 {{ importResult.imported }} 行，新增 {{ importResult.added }} 家，补充 {{ importResult.updated }} 家。资料和附件可稍后在编辑界面补全。</DialogDescription><ul v-if="importResult?.errors.length"><li v-for="(error,index) in importResult.errors" :key="index">{{ error.sheet }} 第 {{ error.row }} 行 · {{ error.name }}：{{ error.message }}</li></ul><p v-else>没有发现格式错误。</p><button class="btn-primary" @click="importResult=null">知道了</button></DialogContent></DialogPortal></DialogRoot>
     <ConfirmAction :request="confirmation" @answer="answerConfirmation" />
 
-    <!-- 列表：vxe-table，固定表头 + 固定首列(公司全称)/尾列(操作)，超宽超高滚动 -->
+    <!-- 列表：固定表头 + 固定首列(公司全称)/尾列(操作)，超宽超高滚动 -->
     <div class="ui-panel min-h-[380px] flex-1 overflow-hidden p-2">
-      <vxe-table
-        :data="filtered"
-        height="auto"
-        size="small"
-        border
-        show-overflow
-        :row-config="{ isHover: true }"
-        :column-config="{ resizable: true }"
-        :empty-text="db.list.length ? '没有匹配的分供方。' : '还没有分供方。可手动新增、从已识别发票收集，或导入现有 Excel。'"
-      >
-        <vxe-column type="seq" title="#" width="52" fixed="left" />
-        <vxe-column field="name" title="公司全称" min-width="230" fixed="left">
-          <template #default="{ row }">
+      <UiDataTable label="分供方列表" :columns="supplierColumns" :rows="filtered" :row-key="row => row.id" resizable :empty-text="db.list.length ? '没有匹配的分供方。' : '还没有分供方。可手动新增、从已识别发票收集，或导入现有 Excel。'">
+        <template #cell-seq="{ index }">{{ index + 1 }}</template>
+        <template #cell-name="{ row }">
             <button class="border-none bg-transparent p-0 text-brand font-600 cursor-pointer hover:underline text-left" style="max-width: 100%" @click="openDetail(row)">
               <MiddleEllipsis :text="row.name" />
             </button>
           </template>
-        </vxe-column>
-        <vxe-column title="简称/别名" min-width="130">
-          <template #default="{ row }">{{ [row.shortName,...(row.aliases || [])].filter(Boolean).join("、") }}</template>
-        </vxe-column>
-        <vxe-column title="类型 / 资料" width="160"><template #default="{ row }">{{ row.type || SUPPLIER_TYPES[0] }}<br /><small class="text-ink-soft">{{ row.status || '待补全' }} · {{ (row.attachments || []).length }} 个附件</small></template></vxe-column>
-        <vxe-column field="taxNo" title="税号" width="185" />
-        <vxe-column field="bank" title="开户行" min-width="150" />
-        <vxe-column field="bankAccount" title="银行账号" width="175" />
-        <vxe-column title="联系人/电话" width="150">
-          <template #default="{ row }">{{ [row.contact, row.phone].filter(Boolean).join(" / ") }}</template>
-        </vxe-column>
-        <vxe-column field="note" title="备注" min-width="120" />
-        <vxe-column title="操作" width="190" fixed="right">
-          <template #default="{ row }">
+        <template #cell-aliases="{ row }">{{ [row.shortName,...(row.aliases || [])].filter(Boolean).join("、") }}</template>
+        <template #cell-type="{ row }">{{ row.type || SUPPLIER_TYPES[0] }}<br /><small class="text-ink-soft">{{ row.status || '待补全' }} · {{ (row.attachments || []).length }} 个附件</small></template>
+        <template #cell-contact="{ row }">{{ [row.contact, row.phone].filter(Boolean).join(" / ") }}</template>
+        <template #cell-actions="{ row }">
             <div class="flex gap-1.5 flex-wrap">
               <button class="btn px-2 py-1 text-xs" @click="openDetail(row)">详情</button>
               <button class="btn px-2 py-1 text-xs text-brand border-brand" title="在爱企查搜索该公司（免登录）" @click="jumpSearch(row)">爱企查</button>
@@ -182,8 +167,7 @@ async function onImportPick([file]) {
               <button class="btn-danger px-2 py-1 text-xs" @click="remove(row)">删除</button>
             </div>
           </template>
-        </vxe-column>
-      </vxe-table>
+      </UiDataTable>
     </div>
 
     <SupplierDetail v-model:open="detailOpen" :supplier="detailSupplier" @changed="persist" />

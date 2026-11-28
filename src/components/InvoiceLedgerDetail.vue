@@ -1,38 +1,42 @@
-<script setup>
+<script setup lang="ts">
+import type { InvoiceFact } from '../lib/invoice-domain.ts'
+import { errorText } from '../lib/invoice-ui-types.ts'
+import type { KeyedInvoice } from '../lib/invoice-ui-types.ts'
+defineSlots<{navigation():import('vue').VNode[]}>()
 function optionName(name = '') {
   const chars = Array.from(name);
   return chars.length > 38 ? chars.slice(0, 21).join('') + '…' + chars.slice(-14).join('') : name;
 }
-import { formatMoney as money } from "../lib/format.js";
-import { isMultiProject, projectNames, projectExpenseRows, projectAllocationState } from '../lib/invoice-allocation.js';
+import { formatMoney as money } from "../lib/format.ts";
+import { isMultiProject, projectNames, projectExpenseRows, projectAllocationState } from '../lib/invoice-allocation.ts';
 import { useExpenseOptions } from "../composables/useExpenseOptions";
 const expenseChoices = useExpenseOptions();
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
-import { createPreviewPan } from '../lib/preview-pan.js';
-import { invoiceActions } from "../invoiceStore.js";
-import { deductionStatus, missingReimbursementFields, redInvoiceStatus } from "../lib/invoice-ledger-state.js";
+import { createPreviewPan } from '../lib/preview-pan.ts';
+import { invoiceActions } from "../invoiceStore.ts";
+import { deductionStatus, missingReimbursementFields, redInvoiceStatus } from "../lib/invoice-ledger-state.ts";
 import { getLedgerAttachment, saveLedgerAttachment } from "../lib/ledger-attachments";
-import { rotateImageUrl } from '../lib/image-utils.js';
-import { isPdf } from '../lib/file-utils.js';
+import { rotateImageUrl } from '../lib/image-utils.ts';
+import { isPdf } from '../lib/file-utils.ts';
 
 import { invoiceProblems } from "../lib/invoice-review";
 const editing = ref(false);
 const allocationOpen = ref(false);
-const props = defineProps({ entry: { type: Object, required: true }, version: { type: Number, default: 0 }, editInitially: Boolean, initialSupplement:{type:String,default:''} });
-const emit = defineEmits(["close", "attachment-change"]);
+const props = withDefaults(defineProps<{entry:KeyedInvoice;version?:number;editInitially?:boolean;initialSupplement?:string}>(),{version:0,initialSupplement:''});
+const emit = defineEmits<{close:[];'attachment-change':[]}>();
 watch(() => props.entry.key, () => { editing.value = props.editInitially; }, { immediate: true });
 
-const attachment = ref(null);
-const attachmentBundle = ref(null), selectedAttachment = ref(props.initialSupplement);
+const attachment = ref<import('../lib/legacy-ledger-attachments.ts').Supplement|import('../lib/legacy-ledger-attachments.ts').Attachment|null>(null);
+const attachmentBundle = ref<import('../lib/legacy-ledger-attachments.ts').Attachment|null>(null), selectedAttachment = ref(props.initialSupplement);
 const attachmentTab = ref(props.initialSupplement ? 'supplements' : 'original');
-const isTrip = item => /行程单/.test([item.type, item.name].filter(Boolean).join(' '));
+const isTrip = (item:import('../lib/legacy-ledger-attachments.ts').FileMetadata) => /行程单/.test([item.type, item.name].filter(Boolean).join(' '));
 const trips = computed(() => (attachmentBundle.value?.supplements || []).filter(isTrip));
 const others = computed(() => (attachmentBundle.value?.supplements || []).filter(item => !isTrip(item)));
 const rotation = ref(0);
-const preview = ref(null), panning = ref(false);
+const preview = ref<HTMLElement|null>(null), panning = ref(false);
 const pan = createPreviewPan(() => preview.value, value => { panning.value = value; });
-function changeZoom(delta) { zoom.value = Math.max(75, Math.min(400, zoom.value + delta)); }
-function onWheel(event) {
+function changeZoom(delta:number) { zoom.value = Math.max(75, Math.min(400, zoom.value + delta)); }
+function onWheel(event:WheelEvent) {
   if (!(event.ctrlKey || event.metaKey) || !images.value.length) return;
   event.preventDefault();
   changeZoom(event.deltaY < 0 ? 25 : -25);
@@ -44,7 +48,7 @@ watch(attachmentTab, value => {
   zoom.value = 100;
   preview.value?.scrollTo(0, 0);
 });
-const images = ref([]);
+const images = ref<(string|null)[]>([]);
 const message = ref("");
 const formMessage = ref("");
 const zoom = ref(100);
@@ -56,7 +60,7 @@ const isPdfAttachment = computed(() => isPdf(attachment.value));
 const missing = computed(() => missingReimbursementFields(props.entry));
 const detailTotals = computed(() => {
   const lines = props.entry.details || [];
-  const sum = key => {
+  const sum = (key:'amount'|'total'|'tax') => {
     if (!lines.length || lines.some(line => line[key] === "" || line[key] == null || !Number.isFinite(Number(line[key])))) return "";
     return Math.round(lines.reduce((sum, line) => sum + Number(line[key]), 0) * 100) / 100;
   };
@@ -64,7 +68,7 @@ const detailTotals = computed(() => {
   return { amount: sum("amount"), tax: sum("tax"), total };
 });
 function clearImages() { for (const url of images.value) if (url?.startsWith("blob:")) URL.revokeObjectURL(url); images.value = []; }
-async function imagePreviewUrl(blob, angle) {
+async function imagePreviewUrl(blob:Blob, angle:number) {
   const original = URL.createObjectURL(blob);
   let result;
   try { result = await rotateImageUrl(original, angle); return result; }
@@ -84,13 +88,13 @@ async function loadAttachment() {
       const initial = found?.supplements?.[0];
       if (initial) {
         attachmentTab.value = isTrip(initial) ? 'supplements' : 'others';
-        selectedAttachment.value = initial.hash;
+        selectedAttachment.value = initial.hash ?? '';
         return;
       }
     }
     if (attachmentTab.value !== 'original' && !selectedAttachment.value) {
       const first = (attachmentTab.value === 'supplements' ? trips.value : others.value)[0];
-      if (first) { selectedAttachment.value = first.hash; return; }
+      if (first) { selectedAttachment.value = first.hash ?? ''; return; }
     }
     const source = attachmentTab.value === 'original' ? (found?.blob ? found : null)
       : found?.supplements?.find(item => item.hash === selectedAttachment.value);
@@ -100,7 +104,7 @@ async function loadAttachment() {
     if (identity === displayedSource && images.value.length) return;
     let result;
     if (isPdf(source)) {
-      const { renderPdfPages } = await import('../lib/pdftext.js');
+      const { renderPdfPages } = await import('../lib/pdftext.ts');
       result = await renderPdfPages(source.blob, { maxPages: 20, scale: 2, rotation: angle, maxPixels: 360000 });
     } else {
       result = [await imagePreviewUrl(source.blob, angle)];
@@ -108,37 +112,38 @@ async function loadAttachment() {
     if (result[0]) await new Promise(resolve => {
       const image = new Image();
       image.onload = image.onerror = resolve;
-      image.src = result[0];
+      if (result[0]) image.src = result[0];
     });
-    if (current !== generation) { result.forEach(url => URL.revokeObjectURL(url)); return; }
+    if (current !== generation) { result.forEach(url => url && URL.revokeObjectURL(url)); return; }
     clearImages();
     attachment.value = source;
     images.value = result;
     displayedSource = identity;
     displayedSlot = slot;
     message.value = result.some(Boolean) ? "" : "无法生成预览，请检查原件。";
-  } catch (err) { if (current === generation) message.value = `原件读取失败：${err.message || err}`; }
+  } catch (err) { if (current === generation) message.value = `原件读取失败：${errorText(err)}`; }
   finally { if (current === generation) loading.value = false; }
 }
 watch(() => props.entry.key, () => { selectedAttachment.value=props.initialSupplement; attachmentBundle.value=null; });
 watch([() => props.entry.key, () => props.version, attachmentTab, selectedAttachment, rotation], loadAttachment, { immediate: true });
 watch(() => props.entry.key, () => { formMessage.value = ""; zoom.value = 100; });
 onBeforeUnmount(() => { generation++; pan.cancel(); clearImages(); });
-async function attach([file]) {
+async function attach([file]:File[]) {
   if (!file) return;
   const key = props.entry.key;
   try { await saveLedgerAttachment(key, file); emit("attachment-change"); }
-  catch (err) { message.value = `保存失败：${err.message || err}`; }
+  catch (err) { message.value = `保存失败：${errorText(err)}`; }
 }
-function updateValue(key, value) {
-  try { const r=invoiceActions.updateReconciliation(props.entry.key,{[key]:value});formMessage.value=r.ok?"":r.message; } catch(error) { formMessage.value="保存失败："+error.message; }
+function updateValue(key:string, value:string) {
+  try { const r=invoiceActions.updateReconciliation(props.entry.key,{[key]:value});formMessage.value=r.ok?"":r.message ?? ""; } catch(error) { formMessage.value="保存失败："+errorText(error); }
 }
-function update(key, event) {
+function update(key:keyof InvoiceFact, event:Event) {
+  if (!(event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement)) return;
   try {
     const result = invoiceActions.updateReconciliation(props.entry.key, { [key]: event.target.value });
-    if (!result.ok) { event.target.value = props.entry[key] || (key === "reimbursement" ? "未核对" : ""); formMessage.value = result.message; }
+    if (!result.ok) { event.target.value = String(props.entry[key] || (key === "reimbursement" ? "未核对" : "")); formMessage.value = result.message ?? ""; }
     else formMessage.value = "";
-  } catch (err) { formMessage.value = `保存失败：${err.message || err}`; }
+  } catch (err) { formMessage.value = `保存失败：${errorText(err)}`; }
 }
 </script>
 
@@ -157,11 +162,11 @@ function update(key, event) {
       <section class="preview-pane" aria-label="发票原件预览">
         <div class="border-b border-line bg-panel px-3 py-2">
           <TabsRoot v-model="attachmentTab">
-            <TabsList class="flex flex-wrap gap-1" aria-label="选择原件类型">
+            <TabsList as-child><div class="flex flex-wrap gap-1" aria-label="选择原件类型">
               <TabsTrigger value="original" class="ui-btn-sm data-[state=active]:bg-brand-soft data-[state=active]:text-brand-deep">主发票原件</TabsTrigger>
               <TabsTrigger value="supplements" class="ui-btn-sm data-[state=active]:bg-brand-soft data-[state=active]:text-brand-deep">行程单附件 ({{ trips.length }})</TabsTrigger>
               <TabsTrigger v-if="others.length" value="others" class="ui-btn-sm data-[state=active]:bg-brand-soft data-[state=active]:text-brand-deep">其他附件 ({{ others.length }})</TabsTrigger>
-            </TabsList>
+            </div></TabsList>
             <TabsContent value="original" />
             <TabsContent value="supplements">
               <select v-if="trips.length" v-model="selectedAttachment" class="ui-input mt-2 max-w-full" aria-label="选择行程单附件">
@@ -192,7 +197,7 @@ function update(key, event) {
           <div v-if="!loading && !attachment && !message && attachmentTab === 'original'" class="preview-empty"><strong>还没有关联发票原件</strong><p>识别发票后可自动匹配，也可手动关联 PDF 或图片。</p></div>
           <p v-if="loading || message" class="preview-loading" role="status">{{ message || '正在加载预览…' }}</p>
           <div v-for="(url, index) in images" :key="index" class="preview-page" :style="{ width: `${zoom}%` }">
-            <DocumentImage :file="attachment?.blob" :name="attachment?.name" :src="url" :page-number="index + 1" :rotation="rotation" :alt="`发票原件第 ${index + 1} 页`" draggable="false" />
+            <DocumentImage :file="attachment?.blob" :name="attachment?.name" :src="url ?? undefined" :page-number="index + 1" :rotation="rotation" :alt="`发票原件第 ${index + 1} 页`" draggable="false" />
           </div>
           <p v-if="isPdfAttachment && images.length === 20" class="preview-note">预览最多显示前 20 页。</p>
         </div>

@@ -1,36 +1,29 @@
-<script setup>
+<script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, shallowRef, useTemplateRef } from 'vue';
 import AppIcon from '../AppIcon.vue';
 import EvidenceDocument from '../EvidenceDocument.vue';
 import EvidenceThumbnail from '../EvidenceThumbnail.vue';
 import SupplierMatch from '../SupplierMatch.vue';
-import { directory, saveDirectory, suggestAllocation } from '../../lib/expense-directory.js';
-import { formatMoney } from '../../lib/format.js';
+import { directory, saveDirectory, suggestAllocation } from '../../lib/expense-directory.ts';
+import { formatMoney } from '../../lib/format.ts';
 import {
   INFLOW_KINDS,
   PERSONAL_PROJECT_LABEL,
   calcDraftLinesTotal,
   calcLineSubtotal,
-} from '../../lib/bookkeeping.js';
-import { recognizePaymentEvidenceFile } from '../../lib/payment-evidence-import.js';
-import { matchSupplierExact, supplierStore } from '../../lib/supplier-directory.js';
-import { toastInfo, toastWarn } from '../../lib/toast.js';
+} from '../../lib/bookkeeping.ts';
+import { recognizePaymentEvidenceFile } from '../../lib/payment-evidence-import.ts';
+import { matchSupplierExact, supplierStore } from '../../lib/supplier-directory.ts';
+import { toastInfo, toastWarn } from '../../lib/toast.ts';
 
-const props = defineProps({
-  recentProjects: { type: Array, default: () => [] },
-  defaultPayer: { type: String, default: '' },
-  defaultPaymentMethod: { type: String, default: '微信' },
-  historicalPayers: { type: Array, default: () => [] },
-  saving: { type: Boolean, default: false },
-  active: { type: Boolean, default: true },
-});
-
-const emit = defineEmits(['submit']);
+import type { PaymentCandidate, QuickEntrySubmission } from '../../lib/payment-types.ts';
+const props = withDefaults(defineProps<{recentProjects?:string[],defaultPayer?:string,defaultPaymentMethod?:string,historicalPayers?:string[],saving?:boolean,active?:boolean}>(),{recentProjects:()=>[],historicalPayers:()=>[],active:true});
+const emit = defineEmits<{submit:[value:QuickEntrySubmission]}>();
 
 const filePickerRef = useTemplateRef('filePicker');
 const recognizing = shallowRef(false);
 const dragActive = shallowRef(false);
-const pendingEvidence = shallowRef(null);
+const pendingEvidence = shallowRef<PaymentCandidate|null>(null);
 const inlinePreviewOpen = shallowRef(true);
 const modalPreviewOpen = shallowRef(false);
 const newProjectName = shallowRef('');
@@ -50,7 +43,7 @@ function emptyLine() {
 
 const form = reactive({
   kind: 'site_expense',
-  inflowKind: INFLOW_KINDS[0],
+  inflowKind: INFLOW_KINDS[0] ?? '备用金拨入',
   date: todayIso(),
   payer: props.defaultPayer || directory.people[0] || '',
   paymentMethod: props.defaultPaymentMethod || directory.paymentMethods[0] || '微信',
@@ -82,7 +75,7 @@ function onLineInput() {
   syncCalculatedAmount();
 }
 
-function onCashCheckChange(checked) {
+function onCashCheckChange(checked:boolean) {
   form.cashWithoutEvidence = checked;
   if (checked) {
     form.paymentMethod = '现金';
@@ -93,7 +86,7 @@ function addLine() {
   form.lines.push(emptyLine());
 }
 
-function removeLine(index) {
+function removeLine(index:number) {
   if (form.lines.length <= 1) {
     form.lines[0] = emptyLine();
   } else {
@@ -103,7 +96,7 @@ function removeLine(index) {
   syncCalculatedAmount();
 }
 
-function selectProject(name) {
+function selectProject(name:string) {
   if (!name) return;
   form.project = name;
 }
@@ -122,7 +115,7 @@ function confirmQuickProject() {
   addingProject.value = false;
 }
 
-function applySellerIntelligence(sellerName) {
+function applySellerIntelligence(sellerName:string) {
   const clean = String(sellerName || '').trim();
   if (!clean) return;
   const matched = matchSupplierExact(supplierStore.list, clean);
@@ -139,7 +132,7 @@ function applySellerIntelligence(sellerName) {
   }
 }
 
-async function processEvidenceFile(file) {
+async function processEvidenceFile(file:File) {
   if (!file || recognizing.value) return;
   recognizing.value = true;
   pendingEvidence.value = { file, fields: {}, warnings: [] };
@@ -154,21 +147,21 @@ async function processEvidenceFile(file) {
     }
     if (f.date) form.date = f.date;
     if (f.seller || f.counterparty) {
-      form.seller = f.seller || f.counterparty;
+      form.seller = f.seller || f.counterparty || '';
       applySellerIntelligence(form.seller);
     }
     if (f.total !== '' && f.total != null && Number.isFinite(Number(f.total))) {
       form.amount = Number(f.total).toFixed(2);
       form.amountManual = true;
-      if (form.lines.length === 1 && !form.lines[0].purpose && f.message) {
-        form.lines[0].purpose = f.message;
+      if (form.lines.length === 1 && !form.lines[0]!.purpose && f.message) {
+        form.lines[0]!.purpose = f.message;
       }
     }
     const hintParts = [form.seller, form.amount ? `¥${form.amount}` : ''].filter(Boolean);
     toastInfo(hintParts.length ? `已识别凭证：${hintParts.join(' · ')}` : '已载入原件预览，可对照原图补全信息');
   } catch (err) {
-    pendingEvidence.value = { file, fields: {}, warnings: [err.message] };
-    toastWarn('已载入原件预览，自动识别未完成：' + (err?.message || err));
+    pendingEvidence.value = { file, fields: {}, warnings: [err instanceof Error ? err.message : String(err)] };
+    toastWarn('已载入原件预览，自动识别未完成：' + (err instanceof Error ? err.message : err));
   } finally {
     recognizing.value = false;
   }
@@ -178,13 +171,14 @@ function triggerFilePick() {
   filePickerRef.value?.click();
 }
 
-function onFileChange(event) {
-  const file = event.target.files?.[0];
-  event.target.value = '';
+function onFileChange(event:Event) {
+  const input = event.currentTarget as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
   if (file) processEvidenceFile(file);
 }
 
-function onPaste(event) {
+function onPaste(event:ClipboardEvent) {
   if (!props.active) return;
   const items = Array.from(event.clipboardData?.items || []);
   const imgItem = items.find(item => item.type.startsWith('image/'));
@@ -197,7 +191,7 @@ function onPaste(event) {
   processEvidenceFile(named);
 }
 
-function onDrop(event) {
+function onDrop(event:DragEvent) {
   dragActive.value = false;
   const file = Array.from(event.dataTransfer?.files || []).find(f => /\.(?:pdf|png|jpe?g|webp|bmp|gif|tiff?)$/i.test(f.name));
   if (file) processEvidenceFile(file);
@@ -456,7 +450,7 @@ function handleSubmit() {
 
       <div v-if="form.kind !== 'inflow'" class="cash-row">
         <label class="cash-check">
-          <input :checked="form.cashWithoutEvidence" type="checkbox" @change="onCashCheckChange($event.target.checked)" />
+          <input :checked="form.cashWithoutEvidence" type="checkbox" @change="onCashCheckChange(($event.target as HTMLInputElement).checked)" />
           <span>现金免凭（自动设为现金方式）</span>
         </label>
         <span v-if="linesTotal > 0" class="ui-money text-xs text-slate-400">明细合计 ¥{{ formatMoney(linesTotal) }}</span>

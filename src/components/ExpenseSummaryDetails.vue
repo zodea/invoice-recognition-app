@@ -1,16 +1,18 @@
-<script setup>
-import { useDebouncedFilter } from '../composables/useDebouncedFilter.js';
+<script setup lang="ts">
+import { useDebouncedFilter } from '../composables/useDebouncedFilter.ts';
 import { computed, ref, watch } from 'vue';
-import { directory } from '../lib/expense-directory.js';
-import { invoiceActions } from '../invoiceStore.js';
-import { allocationKind } from '../lib/payment-allocation.js';
-import { isMultiProject } from '../lib/invoice-allocation.js';
-import { formatMoney } from '../lib/format.js';
+import { directory } from '../lib/expense-directory.ts';
+import { updateJournalAssignment } from '../lib/daily-journal-store';
+import { invoiceActions } from '../invoiceStore.ts';
+import { allocationKind } from '../lib/payment-allocation.ts';
+import { isMultiProject } from '../lib/invoice-allocation.ts';
+import { formatMoney } from '../lib/format.ts';
 
-const props = defineProps({ sources: Array, group: Object });
-const emit = defineEmits(['close']);
-const selected = ref(null), allocation = ref(''), project = ref(''), message = ref('');
-const query = ref(''), page = ref(1), sourceType = ref('all'), split = ref(null), saved = ref('');
+import type {ExpenseSource,SummaryGroup,SummaryEntry} from './expense-presentation';
+const props=defineProps<{sources:ExpenseSource[];group:SummaryGroup}>();
+const emit = defineEmits<{close:[]}>();
+const selected = ref<(ExpenseSource & {fingerprint:string})|null>(null), allocation = ref(''), project = ref(''), message = ref('');
+const query = ref(''), page = ref(1), sourceType = ref('all'), split = ref<(SummaryEntry & {key:string})|null>(null), saved = ref('');
 const { applied: appliedQuery } = useDebouncedFilter(query);
 const filtered = computed(() => {
   const term = appliedQuery.value.trim().toLowerCase();
@@ -25,7 +27,7 @@ const choices = computed(() => [...new Set(['指定工地', '公司开支', '个
 watch([query, sourceType], () => { page.value = 1; selected.value = null; });
 watch(pages, count => { page.value = Math.min(page.value, count); });
 
-function edit(row) {
+function edit(row:ExpenseSource) {
   selected.value = { ...row, fingerprint: JSON.stringify(row.entry) };
   allocation.value = allocationKind(row.entry);
   project.value = row.entry.project || '';
@@ -36,12 +38,12 @@ function save() {
   if (!row) return;
   if (allocation.value === '指定工地' && !project.value) { message.value = '请选择工地'; return; }
   try {
-    const change = { id: row.key, kind: row.kind, targetKey: row.key, fingerprint: row.fingerprint, canApply: true,
-      patch: { allocation: allocation.value, project: allocation.value === '指定工地' ? project.value : '' } };
-    invoiceActions.applyAssignmentImport([change], [change.id]);
+    const patch = { allocation: allocation.value, project: allocation.value === '指定工地' ? project.value : '' };
+    if (row.kind === 'journal') updateJournalAssignment(row.key, row.fingerprint, patch);
+    else invoiceActions.applyAssignmentImport([{ id:row.key, kind:row.kind, targetKey:row.key, fingerprint:row.fingerprint, canApply:true, patch }], [row.key]);
     selected.value = null;
     saved.value = '已保存该笔记录的工地和费用归属。';
-  } catch (error) { message.value = error.message; }
+  } catch (error) { message.value = (error instanceof Error ? error.message : String(error)); }
 }
 </script>
 
@@ -58,7 +60,7 @@ function save() {
     </dl>
     <div class="ui-panel overflow-hidden">
       <div class="flex flex-wrap items-center gap-2 border-b border-line px-3 py-2" role="group" aria-label="筛选费用明细">
-        <button v-for="[value, label] in [['all', '全部'], ['invoice', '仅发票'], ['payment', '仅垫资']]" :key="value" type="button" class="ui-btn"
+        <button v-for="[value, label] in [['all', '全部'], ['invoice', '仅发票'], ['payment', '仅垫资'], ['journal', '仅日常速记']]" :key="value" type="button" class="ui-btn"
           :class="{ 'bg-brand-soft text-brand-deep': sourceType === value }" :aria-pressed="sourceType === value" @click="sourceType = value">{{ label }}</button>
         <input v-model="query" class="ui-input w-60" placeholder="搜索票号、日期、厂家或金额" aria-label="搜索费用明细" type="search" />
       </div>
@@ -69,7 +71,7 @@ function save() {
           <tbody>
             <template v-for="row in filtered.slice((page - 1) * 30, page * 30)" :key="row.kind + ':' + row.key">
               <tr>
-                <td><span :class="row.kind === 'invoice' ? 'ui-badge-brand' : 'ui-badge-neutral'">{{ row.kind === 'invoice' ? '发票' : '垫资' }}</span></td>
+                <td><span :class="row.kind === 'invoice' ? 'ui-badge-brand' : 'ui-badge-neutral'">{{ row.kind === 'invoice' ? '发票' : row.kind === 'journal' ? '日常速记' : '垫资' }}</span></td>
                 <td class="ui-money">{{ row.entry.date || '—' }}</td>
                 <td><span class="block max-w-70 whitespace-normal break-words">{{ row.entry.seller || '—' }}</span></td>
                 <td><MiddleEllipsis :text="row.entry.number || row.key" class="max-w-46 ui-money" /></td>

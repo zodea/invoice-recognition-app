@@ -1,23 +1,27 @@
-<script setup>
+<script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
-import { getLedgerAttachment } from '../lib/ledger-attachments.js';
-import { buildPrintLayout, openForPrint } from '../lib/invoice-layout.js';
-import { downloadBytes } from '../lib/file-utils.js';
-import { saveBytesToChosenDir } from '../lib/invoice-export-package.js';
-import { isTauri } from '../lib/platform.js';
-import { invoiceStore } from '../invoiceStore.js';
+import { getLedgerAttachment } from '../lib/ledger-attachments.ts';
+import { buildPrintLayout, openForPrint } from '../lib/invoice-layout.ts';
+import { downloadBytes } from '../lib/file-utils.ts';
+import { saveBytesToChosenDir } from '../lib/invoice-export-package.ts';
+import { isTauri } from '../lib/platform.ts';
+import { invoiceStore } from '../invoiceStore.ts';
 
-const props = defineProps({ entries: { type: Array, required: true } });
-const emit = defineEmits(['close']);
+import type { KeyedInvoice } from '../lib/invoice-ui-types.ts';
+import { errorText } from '../lib/invoice-ui-types.ts';
+
+type OriginalFile = Parameters<typeof buildPrintLayout>[0][number];
+const props = defineProps<{ entries: KeyedInvoice[] }>();
+const emit = defineEmits<{close:[]}>();
 const perPage = ref(invoiceStore.perPage);
-const files = shallowRef(null), missing = ref([]), skipped = ref([]);
-const output = shallowRef(null), pages = ref(0), page = ref(1);
+const files = shallowRef<OriginalFile[] | null>(null), missing = ref<string[]>([]), skipped = ref<string[]>([]);
+const output = shallowRef<Uint8Array<ArrayBuffer> | null>(null), pages = ref(0), page = ref(1);
 const image = ref(''), notice = ref(''), loading = ref(true);
-const sheet = ref(null), targetWidth = ref(0);
+const sheet = ref<HTMLElement | null>(null), targetWidth = ref(0);
 const exporting = ref(false), exportNotice = ref('');
 const previewFile = computed(() => output.value && new Blob([output.value], { type: 'application/pdf' }));
 let alive = true;
-let resizeObserver;
+let resizeObserver: ResizeObserver | undefined;
 
 function measureSheet() {
   const width = sheet.value?.clientWidth || 0;
@@ -38,7 +42,7 @@ async function exportMergedPdf() {
       downloadBytes(bytes, name);
     }
   } catch (error) {
-    exportNotice.value = `导出失败：${error?.message || error}`;
+    exportNotice.value = `导出失败：${errorText(error)}`;
   } finally {
     exporting.value = false;
   }
@@ -58,7 +62,7 @@ onUnmounted(() => {
 });
 onMounted(async () => {
   window.addEventListener('resize', measureSheet);
-  const originals = [], unavailable = [];
+  const originals: OriginalFile[] = [], unavailable: string[] = [];
   for (const entry of props.entries) {
     if (!alive) return;
     try {
@@ -77,12 +81,12 @@ watch([files, perPage], async ([originals, count], _, onCleanup) => {
   loading.value = true;
   try {
     if (!originals.length) return;
-    let layout;
+    let layout: { skipped: string[]; pages:number } = { skipped: [], pages: 0 };
     const bytes = await buildPrintLayout(originals, { perPage: count, onLayout: info => { layout = info; } });
     if (!active) return;
     skipped.value = layout.skipped;
-    if (layout.pages) { pages.value = layout.pages; output.value = bytes; }
-  } catch (error) { if (active) notice.value = '排版失败：' + error.message; }
+    if (layout.pages) { pages.value = layout.pages; output.value = Uint8Array.from(bytes); }
+  } catch (error) { if (active) notice.value = '排版失败：' + errorText(error); }
   finally { if (active) loading.value = false; }
 });
 watch([previewFile, page, targetWidth], async ([file, number, width], _, onCleanup) => {
@@ -93,13 +97,13 @@ watch([previewFile, page, targetWidth], async ([file, number, width], _, onClean
   if (!file || !width) return;
   notice.value = '';
   try {
-    const { renderPdfPages } = await import('../lib/pdftext.js');
+    const { renderPdfPages } = await import('../lib/pdftext.ts');
     const [result] = await renderPdfPages(file, { firstPage: number, maxPages: 1, scale: 1, targetWidth: width, signal: controller.signal });
     if (controller.signal.aborted) { if (result) URL.revokeObjectURL(result); return; }
-    url = result;
+    url = result || '';
     if (url) image.value = url;
     else notice.value = '本页无法显示，请核对原件。';
-  } catch (error) { if (!controller.signal.aborted) notice.value = '预览失败：' + error.message; }
+  } catch (error) { if (!controller.signal.aborted) notice.value = '预览失败：' + errorText(error); }
 });
 </script>
 <template>
@@ -115,7 +119,7 @@ watch([previewFile, page, targetWidth], async ([file, number, width], _, onClean
         <span aria-live="polite">{{ pages ? page + ' / ' + pages + ' 页' : '—' }}</span>
         <button class="btn" :disabled="page >= pages" @click="page++">下一页</button>
         <button class="ui-btn" :disabled="!output || exporting" @click="exportMergedPdf">{{ exporting ? '正在导出…' : '导出合并 PDF' }}</button>
-        <button class="ui-btn-primary" :disabled="!output || !image" @click="openForPrint(output)">打印 {{ files ? files.length - skipped.length : 0 }} 张发票</button>
+        <button class="ui-btn-primary" :disabled="!output || !image" @click="output && openForPrint(output)">打印 {{ files ? files.length - skipped.length : 0 }} 张发票</button>
         <span v-if="exportNotice" role="status">{{ exportNotice }}</span>
       </div>
       <UiDisclosure v-if="missing.length || skipped.length" class="ledger-print-warning"><template #label>有 {{ missing.length + skipped.length }} 张未排入打印，查看原因</template>

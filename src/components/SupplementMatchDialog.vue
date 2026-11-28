@@ -1,12 +1,13 @@
-<script setup>
-import { useDebouncedFilter } from '../composables/useDebouncedFilter.js';
+<script setup lang="ts">
+import { errorText } from '../lib/invoice-ui-types.ts'
+import { useDebouncedFilter } from '../composables/useDebouncedFilter.ts';
 import { computed, shallowRef, watch } from 'vue';
-import { invoiceActions, invoiceStore } from '../invoiceStore.js';
-import { getLedgerAttachment } from '../lib/ledger-attachments.js';
-import { supplementInvoiceCandidates, searchSupplementInvoices } from '../lib/invoice-supplements.js';
-import { useConfirmation } from '../composables/useConfirmation.js';
+import { invoiceActions, invoiceStore } from '../invoiceStore.ts';
+import { getLedgerAttachment } from '../lib/ledger-attachments.ts';
+import { supplementInvoiceCandidates, searchSupplementInvoices } from '../lib/invoice-supplements.ts';
+import { useConfirmation } from '../composables/useConfirmation.ts';
 
-const selected = shallowRef(''), message = shallowRef(''), query = shallowRef(''), original = shallowRef(null);
+const selected = shallowRef(''), message = shallowRef(''), query = shallowRef(''), original = shallowRef<File | null>(null);
 const record = computed(() => invoiceStore.supplements.find(item => item.hash === invoiceStore.matchSupplementHash));
 const candidates = computed(() => record.value ? supplementInvoiceCandidates(record.value, invoiceStore.ledger) : []);
 const ranks = computed(() => new Map(candidates.value.map((item, index) => [item.entry.key, { index, ...item }])));
@@ -25,21 +26,22 @@ watch(() => invoiceStore.matchSupplementHash, async (hash, _, onCleanup) => {
   try {
     const attachment = await getLedgerAttachment('supplement:' + hash);
     if (!stale) original.value = attachment?.blob || null;
-  } catch (error) { if (!stale) message.value = error.message; }
+  } catch (error) { if (!stale) message.value = errorText(error); }
 }, { immediate: true });
 async function link() {
-  try { await invoiceActions.confirmSupplementLink(record.value.hash, selected.value); message.value = '已关联主票。'; }
-  catch (error) { message.value = error.message; }
+  try { if(!record.value)return;await invoiceActions.confirmSupplementLink(record.value.hash, selected.value); message.value = '已关联主票。'; }
+  catch (error) { message.value = errorText(error); }
 }
 async function unlink() {
+  if(!record.value)return;
   const hash = record.value.hash;
   if (!await requestConfirmation('解除附件关联', '将附件移回待匹配队列，原件仍保留。', '解除关联')) return;
   try { invoiceActions.unlinkSupplement(hash); message.value = '已解除关联，原件仍保留。'; }
-  catch (error) { message.value = error.message; }
+  catch (error) { message.value = errorText(error); }
 }
 async function retry() {
   try { const result = await invoiceActions.retrySupplementMatches(); message.value = `已关联 ${result.linked} 份，仍待匹配 ${result.pending} 份${result.failed ? `，失败 ${result.failed} 份` : ''}。`; }
-  catch (error) { message.value = error.message; }
+  catch (error) { message.value = errorText(error); }
 }
 </script>
 
@@ -51,7 +53,7 @@ async function retry() {
         <div class="flex items-center gap-2 border-b border-line p-3"><div class="flex flex-1 gap-2 overflow-auto" aria-label="附件队列"><button v-for="item in queue" :key="item.hash" class="ui-btn" :class="{ 'bg-brand-soft': item.hash === record?.hash }" :aria-pressed="item.hash === record?.hash" :title="item.relativePath || item.name" @click="invoiceStore.matchSupplementHash = item.hash"><MiddleEllipsis class="max-w-45" :text="item.name" :tail="14" /><span :class="item.ledgerKey ? 'ui-badge-ok' : 'ui-badge-warn'">{{ item.ledgerKey ? '已关联' : '待匹配' }}</span></button></div><button class="ui-btn" :disabled="invoiceStore.savingIntake" @click="retry">重新自动匹配</button></div>
         <div class="supplement-columns">
           <section class="overflow-auto p-3" aria-label="附件预览">
-            <h3 class="mb-2 font-semibold">附件原件</h3><EvidenceDocument :file="original" />
+            <h3 class="mb-2 font-semibold">附件原件</h3><EvidenceDocument :file="original ?? undefined" />
             <dl v-if="record" class="ui-section mt-3 grid gap-1 text-xs"><dt class="text-ink-soft">相对路径</dt><dd class="break-all"><MiddleEllipsis :text="record.relativePath || record.name" :tail="14" /></dd><dt class="text-ink-soft">识别摘要</dt><dd>{{ [record.fields.seller, record.fields.date, record.fields.total === '' || record.fields.total == null ? '' : `¥${record.fields.total}`].filter(Boolean).join(' · ') || '无摘要' }}</dd></dl>
           </section>
           <section class="flex min-h-0 flex-col gap-2 p-3" aria-label="候选主票">

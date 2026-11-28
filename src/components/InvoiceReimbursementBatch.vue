@@ -1,9 +1,9 @@
-<script setup>
+<script setup lang="ts">
 import { ref } from "vue";
-import { useConfirmation } from "../composables/useConfirmation.js";
+import { useConfirmation } from "../composables/useConfirmation.ts";
 const { confirmation, requestConfirmation, answerConfirmation } = useConfirmation();
-const props = defineProps({ selectedCount: Number, visibleCount: Number });
-const emit = defineEmits(["select-filtered", "clear", "mark"]);
+const props = defineProps<{selectedCount:number;visibleCount:number}>();
+const emit = defineEmits<{'select-filtered':[];clear:[];mark:[date:string]}>();
 const date = ref("");
 async function mark() {
   if (!date.value || !props.selectedCount) return;

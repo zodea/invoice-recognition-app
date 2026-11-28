@@ -1,13 +1,16 @@
-<script setup>
+<script setup lang="ts">
+import UiDataTable from './ui/UiDataTable.vue';
+import { materialColumns, purchaseColumns, paymentColumns } from './supplier-table-columns';
 import { computed, reactive } from "vue";
-import { directory } from "../lib/expense-directory.js";
+import { directory } from "../lib/expense-directory.ts";
 import { store } from "../store";
-import { aggregateSupplierDelivery, emptyPurchase, emptyPayment, companySearchUrl } from "../lib/supplier-directory.js";
+import { aggregateSupplierDelivery, emptyPurchase, emptyPayment, companySearchUrl } from "../lib/supplier-directory.ts";
 import { openExternal } from "../lib/open-external";
-import { toast, toastError, toastInfo, toastWarn } from "../lib/toast";
+import { toast, toastError, toastWarn } from "../lib/toast";
 
-const props = defineProps({ open: Boolean, supplier: Object });
-const emit = defineEmits(["update:open", "changed"]);
+import type { Supplier } from '../lib/supplier-types';
+const props=defineProps<{open:boolean,supplier:Supplier|null}>();
+const emit = defineEmits<{'update:open':[boolean],changed:[next:Supplier]}>();
 
 // 合作数据：从送货单整理（分区=工地）实时聚合；送货单识别完成越多，这里越全
 const coop = computed(() => {
@@ -25,54 +28,47 @@ const draftP = reactive(emptyPurchase());
 const draftM = reactive(emptyPayment());
 
 function recalcDraftTotal() {
-  const q = parseFloat(draftP.quantity);
-  const p = parseFloat(draftP.unitPrice);
+  const q = parseFloat(String(draftP.quantity));
+  const p = parseFloat(String(draftP.unitPrice));
   if (Number.isFinite(q) && Number.isFinite(p)) draftP.total = Math.round(q * p * 100) / 100;
 }
 function addPurchase() {
+  if(!props.supplier) return;
   if (!draftP.date && !draftP.item) {
     toastWarn("采购记录至少填 日期 或 材料。");
     return;
   }
-  if (!props.supplier.purchases) props.supplier.purchases = [];
-  props.supplier.purchases.push({ ...draftP });
+  emit("changed", { ...props.supplier, purchases: [...purchases.value, { ...draftP }] });
   Object.assign(draftP, emptyPurchase());
-  emit("changed");
   toast("已添加采购记录。");
 }
-function delPurchase(id) {
-  const arr = props.supplier.purchases || [];
-  const i = arr.findIndex((x) => x.id === id);
-  if (i >= 0) arr.splice(i, 1);
-  emit("changed");
+function delPurchase(id:string) {
+  if (props.supplier) emit("changed", { ...props.supplier, purchases: purchases.value.filter(row => row.id !== id) });
 }
 function addPayment() {
+  if(!props.supplier) return;
   if (!draftM.date || !(Number(draftM.amount) > 0)) {
     toastWarn("支付记录需要 日期 和 金额。");
     return;
   }
-  if (!props.supplier.payments) props.supplier.payments = [];
-  props.supplier.payments.push({ ...draftM });
+  emit("changed", { ...props.supplier, payments: [...payments.value, { ...draftM }] });
   Object.assign(draftM, emptyPayment());
-  emit("changed");
   toast("已添加支付记录。");
 }
-function delPayment(id) {
-  const arr = props.supplier.payments || [];
-  const i = arr.findIndex((x) => x.id === id);
-  if (i >= 0) arr.splice(i, 1);
-  emit("changed");
+function delPayment(id:string) {
+  if (props.supplier) emit("changed", { ...props.supplier, payments: payments.value.filter(row => row.id !== id) });
 }
 
 async function jumpSearch() {
+  if(!props.supplier) return;
   try {
     await openExternal(companySearchUrl(props.supplier.name));
   } catch (e) {
-    toastError("打开爱企查失败：" + ((e && e.message) || e));
+    toastError("打开爱企查失败：" + (e instanceof Error ? e.message : String(e)));
   }
 }
 
-const money = (v) => (Number(v) || 0).toFixed(2);
+const money = (v:unknown) => (Number(v) || 0).toFixed(2);
 </script>
 
 <template>
@@ -112,15 +108,9 @@ const money = (v) => (Number(v) || 0).toFixed(2);
         <!-- 材料明细 -->
         <div class="panel p-2.5 mb-3">
           <h3 class="m-0 mb-2 text-sm font-700">材料与单价（{{ coop.items.length }} 条）</h3>
-          <vxe-table v-if="coop.items.length" :data="coop.items" height="260" size="mini" border show-overflow :row-config="{ isHover: true }">
-            <vxe-column field="date" title="日期" width="100" fixed="left" />
-            <vxe-column field="site" title="工地" width="120" />
-            <vxe-column field="name" title="材料名称" min-width="200" />
-            <vxe-column field="unit" title="单位" width="60" />
-            <vxe-column field="quantity" title="数量" width="80" align="right" />
-            <vxe-column field="unitPrice" title="单价" width="90" align="right" />
-            <vxe-column field="total" title="总价" width="100" align="right" />
-          </vxe-table>
+          <UiDataTable label="材料与单价" :columns="materialColumns" v-if="coop.items.length" :rows="coop.items" :row-key="(_, index) => index" :height="260">
+        
+      </UiDataTable>
           <div v-else class="text-ink-soft text-xs">暂无材料明细。</div>
         </div>
 
@@ -136,20 +126,11 @@ const money = (v) => (Number(v) || 0).toFixed(2);
             <input class="field-input" v-model="draftP.total" placeholder="总价" inputmode="decimal" />
             <button class="btn-primary px-2 py-1" @click="addPurchase">＋ 添加</button>
           </div>
-          <vxe-table v-if="purchases.length" :data="purchases" height="200" size="mini" border show-overflow>
-            <vxe-column field="date" title="日期" width="100" fixed="left" />
-            <vxe-column field="site" title="工地" width="110" />
-            <vxe-column field="item" title="材料/事项" min-width="180" />
-            <vxe-column field="quantity" title="数量" width="70" align="right" />
-            <vxe-column field="unitPrice" title="单价" width="80" align="right" />
-            <vxe-column field="total" title="总价" width="90" align="right" />
-            <vxe-column field="note" title="备注" min-width="100" />
-            <vxe-column title="" width="60" fixed="right">
-              <template #default="{ row }">
+          <UiDataTable label="采购记录" :columns="purchaseColumns" v-if="purchases.length" :rows="purchases" :row-key="row => row.id" :height="200">
+        <template #cell-actions="{ row }">
                 <button class="btn-danger px-1.5 py-0.5 text-xs" @click="delPurchase(row.id)">删</button>
               </template>
-            </vxe-column>
-          </vxe-table>
+      </UiDataTable>
           <div v-else class="text-ink-soft text-xs">暂无采购记录。</div>
         </div>
 
@@ -164,18 +145,11 @@ const money = (v) => (Number(v) || 0).toFixed(2);
             <input class="field-input" v-model="draftM.note" placeholder="备注" />
             <button class="btn-primary px-2 py-1" @click="addPayment">＋ 添加</button>
           </div>
-          <vxe-table v-if="payments.length" :data="payments" height="180" size="mini" border show-overflow>
-            <vxe-column field="date" title="日期" width="100" fixed="left" />
-            <vxe-column field="site" title="工地" width="110" />
-            <vxe-column field="amount" title="金额" width="100" align="right" />
-            <vxe-column field="method" title="方式" width="110" />
-            <vxe-column field="note" title="备注" min-width="120" />
-            <vxe-column title="" width="60" fixed="right">
-              <template #default="{ row }">
+          <UiDataTable label="支付记录" :columns="paymentColumns" v-if="payments.length" :rows="payments" :row-key="row => row.id" :height="180">
+        <template #cell-actions="{ row }">
                 <button class="btn-danger px-1.5 py-0.5 text-xs" @click="delPayment(row.id)">删</button>
               </template>
-            </vxe-column>
-          </vxe-table>
+      </UiDataTable>
           <div v-else class="text-ink-soft text-xs">暂无支付记录。</div>
         </div>
       </DialogContent>

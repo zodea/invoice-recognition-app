@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { onMounted, shallowRef } from 'vue';
-import { localDataState as data, withLocalDataPaused, flushLocalData } from '../lib/local-data.js';
-import { invokeTauri } from '../lib/platform.js';
-import { toast, toastError } from '../lib/toast.js';
+import { localDataState as data, withLocalDataPaused, flushLocalData } from '../lib/local-data.ts';
+import { invokeTauri } from '../lib/platform.ts';
+import { toast, toastError } from '../lib/toast.ts';
 
 type Summary = { ledger: number; payments: number; suppliers: number; trash: number; records: number; files: number; bytes: number };
 type Preview = { path: string; summary: Summary };
@@ -11,7 +11,7 @@ const preview = shallowRef<Preview | null>(null);
 const result = shallowRef('');
 const working = shallowRef(false);
 const restored = shallowRef(false);
-onMounted(async () => { if (data.desktop) { try { summary.value = (await invokeTauri('local_data_init')).summary; } catch (e) { toastError(String(e)); } } });
+onMounted(async () => { if (data.desktop) { try { summary.value = (await invokeTauri<{summary:Summary}>('local_data_init')).summary; } catch (e) { toastError(String(e)); } } });
 
 async function run(operation: () => Promise<void>) {
   working.value = true;

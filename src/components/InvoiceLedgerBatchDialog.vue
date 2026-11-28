@@ -1,11 +1,13 @@
-<script setup>
+<script setup lang="ts">
+import { errorText } from '../lib/invoice-ui-types.ts'
+import type { KeyedInvoice } from '../lib/invoice-ui-types.ts'
 import { computed, ref } from 'vue';
-import { invoiceActions, invoiceStore } from '../invoiceStore.js';
-import { directory } from '../lib/expense-directory.js';
-import { isMultiProject, withProjectAllocation } from '../lib/invoice-allocation.js';
+import { invoiceActions, invoiceStore } from '../invoiceStore.ts';
+import { directory } from '../lib/expense-directory.ts';
+import { isMultiProject, withProjectAllocation } from '../lib/invoice-allocation.ts';
 
-const props = defineProps({ action: String, entries: Array });
-const emit = defineEmits(['close', 'saved']);
+const props = defineProps<{action:string;entries:KeyedInvoice[]}>();
+const emit = defineEmits<{close:[];saved:[message:string]}>();
 const changingProject = computed(() => props.action === 'project');
 const project = ref('');
 const today = new Date();
@@ -18,7 +20,7 @@ function submit() {
     if (changingProject.value) {
       const review = eligible.value.map(entry => {
         const { allocation, projectAllocations } = withProjectAllocation(entry, { mode: 'single', project: project.value });
-        return { id: entry.key, kind: 'invoice', targetKey: entry.key, canApply: true, fingerprint: JSON.stringify(entry),
+        return { id: entry.key, kind: 'invoice' as const, targetKey: entry.key, canApply: true, fingerprint: JSON.stringify(invoiceStore.ledger[entry.key] ?? entry),
           patch: { project: project.value, allocation, projectAllocations } };
       });
       const result = invoiceActions.applyAssignmentImport(review, review.map(entry => entry.id));
@@ -27,7 +29,7 @@ function submit() {
       const result = invoiceActions.markReimbursedBatch(props.entries.map(entry => entry.key), date.value);
       emit('saved', '已标记 ' + result.marked + ' 张，原已报销 ' + result.already + ' 张，记录已移除 ' + result.missing + ' 张。');
     }
-  } catch (error) { message.value = error.message; }
+  } catch (error) { message.value = errorText(error); }
 }
 </script>
 
@@ -45,7 +47,7 @@ function submit() {
           <label v-else class="ui-label">报销日期<input v-model="date" class="ui-input" type="date" required /></label>
           <p v-if="message" class="text-xs text-danger" role="alert">{{ message }}</p>
           <footer class="flex justify-end gap-2">
-            <DialogClose type="button" class="ui-btn">取消</DialogClose>
+            <DialogClose as-child><button type="button" class="ui-btn">取消</button></DialogClose>
             <button type="submit" class="ui-btn-primary" :disabled="invoiceStore.savingIntake || (changingProject ? !project || !eligible.length : !date)">确认</button>
           </footer>
         </form>

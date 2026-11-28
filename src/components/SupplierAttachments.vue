@@ -1,30 +1,36 @@
-<script setup>
-import { supplierAttachmentGroups } from '../lib/supplier-schema.js';
-import { getLedgerAttachment } from '../lib/ledger-attachments.js';
-import { downloadBytes } from "../lib/file-utils.js";
-import { toastWarn, toastError } from '../lib/toast.js';
-const props=defineProps({type:String,modelValue:{type:Array,default:()=>[]}});
-const emit=defineEmits(['update:modelValue']);
-function add(group,files){
+<script setup lang="ts">
+import { supplierAttachmentGroups } from '../lib/supplier-schema.ts';
+import { getLedgerAttachment } from '../lib/ledger-attachments.ts';
+import { downloadBytes } from "../lib/file-utils.ts";
+import { toastWarn, toastError } from '../lib/toast.ts';
+import type { SupplierAttachment } from '../lib/supplier-types';
+type Group=ReturnType<typeof supplierAttachmentGroups>[number];
+const props=withDefaults(defineProps<{type:string;modelValue?:SupplierAttachment[]}>(),{modelValue:()=>[]});
+const emit=defineEmits<{'update:modelValue':[files:SupplierAttachment[]]}>();
+function add(group:Group,files?:FileList|null){
  const next=[...props.modelValue];
  for(const file of Array.from(files||[])){
   if(next.filter(f=>f.group===group.key).length>=group.limit){toastWarn(group.label+'最多 '+group.limit+' 个附件');break;}
   if(next.some(f=>f.group===group.key&&f.name===file.name&&f.size===file.size))continue;
-  next.push({id:crypto.randomUUID(),group:group.key,name:file.name,size:file.size,file});
+  next.push({id:crypto.randomUUID(),key:'',group:group.key,name:file.name,size:file.size,file});
  }
  emit('update:modelValue',next);
 }
-async function download(item){try{const file=item.file||(await getLedgerAttachment(item.key))?.blob;if(!file)throw new Error('附件文件不存在');downloadBytes(new Uint8Array(await file.arrayBuffer()),item.name,file.type||'application/octet-stream');}catch(e){toastError(e.message);}}
+async function download(item:SupplierAttachment){try{const file=item.file||(await getLedgerAttachment(item.key))?.blob;if(!file)throw new Error('附件文件不存在');downloadBytes(new Uint8Array(await file.arrayBuffer()),item.name,file.type||'application/octet-stream');}catch(e){toastError((e instanceof Error ? e.message : String(e)));}}
+function chooseFiles(group:Group,event:Event){
+ const input=event.currentTarget;
+ if(input instanceof HTMLInputElement){add(group,input.files);input.value=''}
+}
 </script>
 <template>
  <div class="attachment-grid">
   <section v-for="group in supplierAttachmentGroups(type)" :key="group.key">
    <label>{{ group.label }}</label>
-   <div class="supplier-drop" tabindex="0" :aria-label="group.label+'附件区'" @dragover.prevent @drop.prevent="add(group,$event.dataTransfer.files)" @paste="add(group,$event.clipboardData.files)">
-    <label class="select-file">选择<input type="file" multiple @change="add(group,$event.target.files);$event.target.value=''" /></label>
+   <div class="supplier-drop" tabindex="0" :aria-label="group.label+'附件区'" @dragover.prevent @drop.prevent="add(group,$event.dataTransfer?.files)" @paste="add(group,$event.clipboardData?.files)">
+    <label class="select-file">选择<input type="file" multiple @change="chooseFiles(group,$event)" /></label>
     <span>拖拽或点击后粘贴（{{ modelValue.filter(f=>f.group===group.key).length }}/{{ group.limit }}）</span>
    </div>
-   <div v-for="item in modelValue.filter(f=>f.group===group.key)" :key="item.id" class="supplier-file"><button type="button" class="text-action" :title="item.name" @click="download(item)">{{ item.name }}</button><button type="button" class="text-action" @click="emit('update:modelValue',modelValue.filter(f=>f.id!==item.id))">移除</button></div>
+   <div v-for="item in modelValue.filter(f=>f.group===group.key)" :key="item.id ?? item.key" class="supplier-file"><button type="button" class="text-action" :title="item.name" @click="download(item)">{{ item.name }}</button><button type="button" class="text-action" @click="emit('update:modelValue',modelValue.filter(f=>(f.id ?? f.key)!==(item.id ?? item.key)))">移除</button></div>
   </section>
  </div>
 </template>

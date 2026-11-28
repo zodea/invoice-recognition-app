@@ -1,20 +1,21 @@
-<script setup>
+<script setup lang="ts">
 import { reactive, ref, computed } from 'vue';
-import { supplierFields, supplierMissingFields, SUPPLIER_CATEGORIES, SUPPLIER_RATINGS, TAXPAYER_TYPES, CONTACT_FIELDS, INVOICE_FIELDS } from '../lib/supplier-schema.js';
-import { supplierStore, saveSuppliers, normalizeCompanyName } from '../lib/supplier-directory.js';
-import { directory } from '../lib/expense-directory.js';
-import { saveLedgerAttachment } from '../lib/ledger-attachments.js';
-import { toast,toastError,toastWarn } from '../lib/toast.js';
-const props=defineProps({record:{type:Object,required:true},isNew:Boolean});
-const emit=defineEmits(['close','saved']);
-const draft=reactive({...JSON.parse(JSON.stringify(props.record)),aliasesText:(props.record.aliases||[]).join('、'),attachments:[...(props.record.attachments||[])]});
-const saving=ref(false),missing=ref([]);
-const options={category:SUPPLIER_CATEGORIES,rating:SUPPLIER_RATINGS,taxpayerType:TAXPAYER_TYPES};
+import { supplierFields, supplierMissingFields, SUPPLIER_CATEGORIES, SUPPLIER_RATINGS, TAXPAYER_TYPES, CONTACT_FIELDS, INVOICE_FIELDS } from '../lib/supplier-schema.ts';
+import { supplierStore, saveSuppliers, normalizeCompanyName } from '../lib/supplier-directory.ts';
+import { directory } from '../lib/expense-directory.ts';
+import { saveLedgerAttachment } from '../lib/ledger-attachments.ts';
+import { toast,toastError,toastWarn } from '../lib/toast.ts';
+import type { Supplier } from '../lib/supplier-types';
+const props=defineProps<{record:Supplier;isNew?:boolean}>();
+const emit=defineEmits<{close:[];saved:[again:boolean]}>();
+const draft=reactive({...props.record,aliasesText:(props.record.aliases||[]).join('、'),attachments:[...(props.record.attachments||[])]});
+const saving=ref(false),missing=ref<string[]>([]);
+const options:Partial<Record<string,string[]>>={category:SUPPLIER_CATEGORIES,rating:SUPPLIER_RATINGS,taxpayerType:TAXPAYER_TYPES};
 const fields=computed(()=>supplierFields(draft.type));
 const contacts=computed(()=>draft.type==='房东'?CONTACT_FIELDS.slice(0,2):CONTACT_FIELDS);
 const invoices=computed(()=>draft.type==='房东'?INVOICE_FIELDS.slice(0,3):INVOICE_FIELDS);
 function close(){if(!saving.value)emit('close');}
-async function save(mode){
+async function save(mode:string){
  if(saving.value)return;
  const name=String(draft.name||'').trim();
  if(name.length<2){toastWarn('请填写分供方名称（至少两个字）');return;}
@@ -24,12 +25,12 @@ async function save(mode){
  saving.value=true;
  try{
   const attachments=[];
-  for(const a of draft.attachments){const {file,...meta}=a;if(file){meta.key='supplier:'+draft.id+':'+a.id;await saveLedgerAttachment(meta.key,file);}attachments.push(meta);}
+  for(const a of draft.attachments){const {file,...meta}=a;if(file){meta.key='supplier:'+draft.id+':'+(a.id ?? crypto.randomUUID());await saveLedgerAttachment(meta.key,file);}attachments.push(meta);}
   const {aliasesText,...rest}=draft;
   const record={...rest,name,aliases:aliasesText.split(/[、,，;；/]+/).map(v=>v.trim()).filter(Boolean),attachments,status:mode==='draft'?'待补全':'已建档'};
   const next=supplierStore.list.map(s=>s.id===record.id?record:s);if(!next.some(s=>s.id===record.id))next.push(record);
   saveSuppliers(next);toast('分供方已保存'+(mode==='draft'?'，资料可稍后补充':''));emit('saved',mode==='new');
- }catch(e){toastError('保存失败：'+e.message);}finally{saving.value=false;}
+ }catch(e){toastError('保存失败：'+(e instanceof Error ? e.message : String(e)));}finally{saving.value=false;}
 }
 </script>
 <template>

@@ -1,13 +1,15 @@
-<script setup>
-import { notifyArchiveRemoval } from '../lib/archive-feedback.js';
-import { useDebouncedFilter } from '../composables/useDebouncedFilter.js';
+<script setup lang="ts">
+import { notifyArchiveRemoval } from '../lib/archive-feedback.ts';
+import { useDebouncedFilter } from '../composables/useDebouncedFilter.ts';
 import { computed, ref, watch } from 'vue';
-import { directory, addArchiveAlias, removeArchiveAlias, resolveArchiveName } from '../lib/expense-directory.js';
-import { useConfirmation } from '../composables/useConfirmation.js';
-import { toast, toastError } from '../lib/toast.js';
+import { directory, addArchiveAlias, removeArchiveAlias, resolveArchiveName } from '../lib/expense-directory.ts';
+import { useConfirmation } from '../composables/useConfirmation.ts';
+import { toast, toastError } from '../lib/toast.ts';
 
-const props = defineProps({ stats: Object });
-const query = ref(''), name = ref(''), kind = ref('buyers'), target = ref('');
+import type {ArchiveAlias} from '../lib/expense-types';
+import type {ArchiveStats} from './expense-presentation';
+const props=defineProps<{stats:ArchiveStats}>();
+const query = ref(''), name = ref(''), kind = ref<ArchiveAlias['kind']>('buyers'), target = ref('');
 const { applied: appliedQuery } = useDebouncedFilter(query);
 const targets = computed(() => directory[kind.value]);
 watch(targets, values => { if (!values.includes(target.value)) target.value = ''; });
@@ -22,13 +24,13 @@ function add() {
     addArchiveAlias({ name: name.value.trim(), kind: kind.value, target: target.value });
     name.value = '';
     toast('已新增别名');
-  } catch (error) { toastError(error.message); }
+  } catch (error) { toastError((error instanceof Error ? error.message : String(error))); }
 }
-async function remove(alias) {
+async function remove(alias:ArchiveAlias) {
   const count = props.stats[alias.kind]?.get(alias.target)?.count || 0;
   if (!await requestConfirmation('删除别名', '将“' + alias.name + '”移入档案回收站？标准名“' + alias.target + '”关联 ' + count + ' 条记录，原记录保留。')) return;
   try { removeArchiveAlias(alias); notifyArchiveRemoval('aliases', alias.name); }
-  catch (error) { toastError('删除失败：' + error.message); }
+  catch (error) { toastError('删除失败：' + (error instanceof Error ? error.message : String(error))); }
 }
 </script>
 

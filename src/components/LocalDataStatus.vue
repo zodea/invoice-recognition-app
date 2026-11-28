@@ -1,10 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { localDataState as data, flushLocalData } from '../lib/local-data.js';
+import { localDataState as data, flushLocalData } from '../lib/local-data.ts';
 
-defineProps({
-  compact: { type: Boolean, default: false },
-});
+withDefaults(defineProps<{ compact?: boolean }>(), { compact: false });
 
 const label = computed(() =>
   data.error ? '保存失败，请重试' : data.pending || data.fileWrites ? '正在保存…' : '本地数据已同步'
@@ -19,7 +17,7 @@ async function retry() {
 </script>
 
 <template>
-  <div v-if="data.desktop" class="local-data-status" :class="{ 'is-compact': compact }" aria-live="polite" :title="data.root || label">
+  <div v-if="data.desktop || data.pending || data.error || data.notice" class="local-data-status" :class="{ 'is-compact': compact }" aria-live="polite" :title="data.root || label">
     <span class="status-dot" :class="data.error ? 'is-error' : data.pending || data.fileWrites ? 'is-pending' : 'is-ok'" aria-hidden="true"></span>
     <span v-show="!compact" class="status-text" :class="data.error ? 'text-danger' : ''">{{ label }}</span>
     <div v-if="data.error || data.notice" class="local-data-error" role="alert">

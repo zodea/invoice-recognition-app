@@ -1,11 +1,12 @@
-<script setup>
+<script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue';
-import { centerPreviewAt, visiblePreviewRegion } from '../lib/preview-navigation.js';
+import { centerPreviewAt, visiblePreviewRegion } from '../lib/preview-navigation.ts';
 
-const props = defineProps({ viewport: Object, page: Object, src: String, enabled: Boolean });
-const map = ref(null);
-const region = ref(null);
-let observer, observedViewport, animation, pointerId = null;
+const props = defineProps<{viewport: HTMLElement | null, page: Element | null, src?: string | null, enabled?: boolean}>();
+const map = ref<HTMLButtonElement | null>(null);
+const region = ref<ReturnType<typeof visiblePreviewRegion>>(null);
+let observer: ResizeObserver | undefined, observedViewport: HTMLElement | null = null;
+let animation: number | null = null, pointerId: number | null = null;
 
 function measure() {
   animation = null;
@@ -35,30 +36,31 @@ watch([() => props.viewport, () => props.page, () => props.src, () => props.enab
   schedule();
 }, { flush: 'post', immediate: true });
 
-function navigate(event) {
+function navigate(event: PointerEvent) {
   const rect = map.value?.getBoundingClientRect();
   if (!rect?.width || !rect?.height) return;
   centerPreviewAt(props.viewport, props.page, { x: (event.clientX - rect.left) / rect.width, y: (event.clientY - rect.top) / rect.height });
   schedule();
 }
-function down(event) {
+function down(event: PointerEvent) {
   if (event.button !== 0 || pointerId !== null) return;
   event.preventDefault();
   pointerId = event.pointerId;
   map.value?.setPointerCapture(pointerId);
   navigate(event);
 }
-function move(event) { if (event.pointerId === pointerId) navigate(event); }
+function move(event: PointerEvent) { if (event.pointerId === pointerId) navigate(event); }
 function cancelDrag() {
   const id = pointerId;
   pointerId = null;
   if (id != null && map.value?.hasPointerCapture(id)) map.value.releasePointerCapture(id);
 }
-function up(event) { if (event.pointerId === pointerId) cancelDrag(); }
-function keydown(event) {
+function up(event: PointerEvent) { if (event.pointerId === pointerId) cancelDrag(); }
+function keydown(event: KeyboardEvent) {
   const viewport = props.viewport;
   if (!viewport) return;
-  const delta = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
+  const directions: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+  const delta = directions[event.key];
   if (delta) {
     event.preventDefault();
     viewport.scrollLeft += delta[0] * viewport.clientWidth * .3;
@@ -66,7 +68,7 @@ function keydown(event) {
     schedule();
   }
 }
-function keyboardClick(event) {
+function keyboardClick(event: MouseEvent) {
   if (event.detail === 0) { centerPreviewAt(props.viewport, props.page, { x: .5, y: .5 }); schedule(); }
 }
 onBeforeUnmount(disconnect);

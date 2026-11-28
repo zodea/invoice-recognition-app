@@ -1,11 +1,11 @@
-<script setup>
+<script setup lang="ts">
 import { computed, nextTick, ref, useTemplateRef, watch } from 'vue';
-import { toChineseUpper } from '../lib/chinese-money.js';
+import { toChineseUpper } from '../lib/chinese-money.ts';
 
-import { flashAcceptedField } from '../lib/field-feedback.js';
+import { flashAcceptedField } from '../lib/field-feedback.ts';
 
-const props = defineProps({ label: String, paperReason: String });
-const value = defineModel({ default: '' });
+const props = defineProps<{label?:string;paperReason?:string}>();
+const value = defineModel<string|number>({ default: '' });
 const anchor = useTemplateRef('anchor');
 const tooltip = useTemplateRef('tooltip');
 watch(() => props.paperReason, reason => { if (reason) flashAcceptedField(anchor.value); }, { flush: 'post' });

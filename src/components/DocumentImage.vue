@@ -1,37 +1,38 @@
-<script setup>
+<script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { isPdf } from '../lib/file-utils.js';
-import { acquirePreview, previewKey } from '../lib/preview-cache.js';
+import { isPdf } from '../lib/file-utils.ts';
+import { acquirePreview, previewKey } from '../lib/preview-cache.ts';
 
-const props = defineProps({
-  file: Object,
-  name: String,
-  src: String,
-  pageNumber: { type: Number, default: 1 },
-  rotation: { type: Number, default: 0 },
-  alt: String,
-});
-const element = ref(null);
+const props = withDefaults(defineProps<{
+  file?: Blob | null, name?: string, src?: string | null, pageNumber?: number, rotation?: number, alt?: string, draggable?: boolean | 'false' | 'true'
+}>(), { pageNumber: 1, rotation: 0, alt: '' });
+const emit = defineEmits<{dragstart: [event: DragEvent]}>();
+const element = ref<HTMLImageElement | null>(null);
 const highResolution = ref('');
 const width = ref(0);
 const pixelRatio = ref(1);
 const visible = ref(false);
 const aspectRatio = ref('');
-let generation = 0, timer, observer, visibilityObserver;
+let generation = 0;
+let timer: ReturnType<typeof setTimeout> | undefined, observer: ResizeObserver | undefined, visibilityObserver: IntersectionObserver | undefined;
 let renderedWidth = 0;
 
-let currentPage;
+let currentPage: Awaited<ReturnType<typeof acquirePreview>> | null = null;
 function release() {
   currentPage?.release();
   currentPage = null;
   highResolution.value = '';
   renderedWidth = 0;
 }
+function loaded() {
+  const image = element.value;
+  if (!aspectRatio.value && image?.naturalWidth) aspectRatio.value = image.naturalWidth + ' / ' + image.naturalHeight;
+}
 function measure() {
   width.value = element.value?.getBoundingClientRect().width || 0;
   pixelRatio.value = window.devicePixelRatio || 1;
 }
-watch([() => props.file, () => props.name, () => props.pageNumber, () => props.rotation, width, pixelRatio, visible], (current, previous = []) => {
+watch([() => props.file, () => props.name, () => props.pageNumber, () => props.rotation, width, pixelRatio, visible], (current, previous) => {
   const request = ++generation;
   clearTimeout(timer);
   if (current.slice(0, 4).some((value, index) => value !== previous[index])) { release(); aspectRatio.value = ''; }
@@ -43,9 +44,10 @@ watch([() => props.file, () => props.name, () => props.pageNumber, () => props.r
   timer = setTimeout(async () => {
     try {
       const { file, pageNumber, rotation } = props;
+      if (!file) return;
       const key = previewKey(file, pageNumber, rotation, targetWidth);
       const page = await acquirePreview(key, async () => {
-        const { renderPdfPages } = await import('../lib/pdftext.js');
+        const { renderPdfPages } = await import('../lib/pdftext.ts');
         const [url] = await renderPdfPages(file, { firstPage: pageNumber, maxPages: 1, targetWidth, rotation });
         if (!url) return '';
         const decoded = new Image();
@@ -65,10 +67,11 @@ watch([() => props.file, () => props.name, () => props.pageNumber, () => props.r
 });
 
 onMounted(() => {
+  if (!element.value) return;
   measure();
   observer = new ResizeObserver(measure);
   observer.observe(element.value);
-  visibilityObserver = new IntersectionObserver(([entry]) => { visible.value = entry.isIntersecting; }, { rootMargin: '200px' });
+  visibilityObserver = new IntersectionObserver(([entry]) => { visible.value = !!entry?.isIntersecting; }, { rootMargin: '200px' });
   visibilityObserver.observe(element.value);
   window.addEventListener('resize', measure);
 });
@@ -83,5 +86,5 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <img ref="element" :src="highResolution || src || undefined" :alt="alt" decoding="async" :style="aspectRatio ? { aspectRatio } : undefined" @load="event => { if (!aspectRatio && event.target.naturalWidth) aspectRatio = `${event.target.naturalWidth} / ${event.target.naturalHeight}`; }" />
+  <img ref="element" :src="highResolution || src || undefined" :alt="alt" :draggable="draggable" @dragstart="emit('dragstart', $event)" decoding="async" :style="aspectRatio ? { aspectRatio } : undefined" @load="loaded" />
 </template>

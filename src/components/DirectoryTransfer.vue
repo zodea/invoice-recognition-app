@@ -1,43 +1,44 @@
-<script setup>
+<script setup lang="ts">
 import { computed, ref, shallowRef } from 'vue';
-import { directory, saveDirectory } from '../lib/expense-directory.js';
-import { mergeDirectoryWorkbook } from '../lib/directory-merge.js';
-import { saveBytesToChosenDir } from '../lib/invoice-export-package.js';
-import { downloadBytes } from '../lib/file-utils.js';
-import { toast, toastError } from '../lib/toast.js';
+import { directory, saveDirectory } from '../lib/expense-directory.ts';
+import { mergeDirectoryWorkbook } from '../lib/directory-merge.ts';
+import { saveBytesToChosenDir } from '../lib/invoice-export-package.ts';
+import { downloadBytes } from '../lib/file-utils.ts';
+import { toast, toastError } from '../lib/toast.ts';
 
-defineProps({ compact: Boolean });
-const open = ref(false), busy = ref(false), source = shallowRef(null), filename = ref(''), message = ref('');
+defineProps<{compact?:boolean}>();
+const open = ref(false), busy = ref(false), source = shallowRef<import('../lib/directory-merge').DirectoryImport|null>(null), filename = ref(''), message = ref('');
 const plan = computed(() => source.value && mergeDirectoryWorkbook(directory, source.value));
 const labels = { added: '新增档案', restored: '恢复档案', rules: '新增厂家归属', trash: '新增回收站条目', skipped: '已有或重复' };
 let generation = 0;
-function toggle(value) {
+function toggle(value:boolean) {
   generation++;
   open.value = value; source.value = null; message.value = ''; filename.value = ''; busy.value = false;
 }
-async function read([file]) {
+async function read([file]:File[]) {
+  if (!file) return;
   const version = ++generation;
   busy.value = true; source.value = null; message.value = ''; filename.value = file.name;
-  try { const { readDirectoryWorkbook } = await import('../lib/directory-workbook.js');
+  try { const { readDirectoryWorkbook } = await import('../lib/directory-workbook.ts');
     const data = readDirectoryWorkbook(await file.arrayBuffer()); if (generation === version) source.value = data; }
-  catch (error) { if (generation === version) message.value = error.message; }
+  catch (error) { if (generation === version) message.value = (error instanceof Error ? error.message : String(error)); }
   finally { if (generation === version) busy.value = false; }
 }
 function confirm() {
   if (!plan.value?.changed) return;
   try { const { next, changed } = plan.value; saveDirectory(next); toggle(false); toast('已合并基础档案，共 ' + changed + ' 项变更。'); }
-  catch (error) { message.value = error.message; }
+  catch (error) { message.value = (error instanceof Error ? error.message : String(error)); }
 }
 async function download() {
   try {
-    const { exportDirectoryWorkbook } = await import('../lib/directory-workbook.js');
+    const { exportDirectoryWorkbook } = await import('../lib/directory-workbook.ts');
     const bytes = exportDirectoryWorkbook(directory);
     const name = '基础档案.xlsx';
     const result = await saveBytesToChosenDir(bytes, name);
     if (result.canceled) return;
     if (result.fallbackDownload) downloadBytes(bytes, name, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     toast(result.saved ? '基础档案已保存：' + result.saved : '已导出基础档案');
-  } catch (error) { toastError('导出失败：' + error.message); }
+  } catch (error) { toastError('导出失败：' + (error instanceof Error ? error.message : String(error))); }
 }
 </script>
 

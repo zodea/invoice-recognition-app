@@ -1,23 +1,26 @@
-<script setup>
-import { formatMoney as money } from "../lib/format.js";
-import {matchesInvoiceAmount} from '../lib/invoice-amount-filter.js';
-import {listLedgerAttachmentMetadata} from '../lib/ledger-attachments.js';
-import { directory, resolveArchiveName } from '../lib/expense-directory.js';
-import { allocationKind } from '../lib/payment-allocation.js';
-import { projectNames, isMultiProject, projectAllocationState, projectExpenseRows } from '../lib/invoice-allocation.js';
+<script setup lang="ts">
+import type { InvoiceFact } from '../lib/invoice-domain.ts'
+import type { KeyedInvoice } from '../lib/invoice-ui-types.ts'
+import { errorText } from '../lib/invoice-ui-types.ts'
+import { formatMoney as money } from "../lib/format.ts";
+import {matchesInvoiceAmount} from '../lib/invoice-amount-filter.ts';
+import {listLedgerAttachmentMetadata} from '../lib/ledger-attachments.ts';
+import { directory, resolveArchiveName } from '../lib/expense-directory.ts';
+import { allocationKind } from '../lib/payment-allocation.ts';
+import { projectNames, isMultiProject, projectAllocationState, projectExpenseRows } from '../lib/invoice-allocation.ts';
 const { confirmation, requestConfirmation, answerConfirmation } = useConfirmation();
-import { readTrashCleanupQueue } from '../lib/ledger-trash-purge.js';
-import { buyerCheckLabels, matchesBuyerCheck, normalizeBuyerName } from '../lib/invoice-buyer-check.js';
+import { readTrashCleanupQueue } from '../lib/ledger-trash-purge.ts';
+import { buyerCheckLabels, matchesBuyerCheck, normalizeBuyerName } from '../lib/invoice-buyer-check.ts';
 import { deductionDisplay } from "../lib/invoice-status-display";
 import { invoiceExpenseColumns } from "../lib/expense-columns";
 import { invoiceProblems } from "../lib/invoice-review";
-import { invoiceActions, invoiceStore } from "../invoiceStore.js";
-import { deductionStatus, redInvoiceStatus } from "../lib/invoice-ledger-state.js";
+import { invoiceActions, invoiceStore } from "../invoiceStore.ts";
+import { deductionStatus, redInvoiceStatus } from "../lib/invoice-ledger-state.ts";
 import { planLedgerMatches } from "../lib/ledger-matching";
 
-const props = defineProps({ initialBuyerCheck: { type: String, default: 'all' } });
+const props = withDefaults(defineProps<{initialBuyerCheck?:string}>(),{initialBuyerCheck:'all'});
 
-const defaultFilters = {
+const defaultFilters:import('../lib/invoice-ui-types.ts').LedgerFilters = {
   preset: 'all', query: '', project: '', buyer: '', startDate: '', endDate: '',
   selection: 'all', reimbursement: 'all', red: 'all', attachment: 'all',
   amountQuery: '', amountField: 'total', supplementOnly: false, min: '', max: '', buyerCheck: 'all',
@@ -35,56 +38,56 @@ function flushFilters() {
 }
 const filtersPending = computed(() => filters.value.query !== queryFilter.value || filters.value.min !== minFilter.value
   || filters.value.max !== maxFilter.value || filters.value.amountQuery !== amountFilter.value);
-const hasFilters = computed(() => Object.keys(defaultFilters).some(key => filters.value[key] !== defaultFilters[key]));
+const hasFilters = computed(() => (Object.keys(defaultFilters) as (keyof typeof defaultFilters)[]).some(key => filters.value[key] !== defaultFilters[key]));
 const { checker: buyerChecker, configured: buyersConfigured, counts: buyerCounts } = useBuyerCheck(() => entries.value);
 function scanBuyers() { filters.value = { ...defaultFilters, preset: 'buyer' }; }
 watch(() => props.initialBuyerCheck, value => { if (value === 'issues') scanBuyers(); });
-const checkedKeys = ref([]);
+const checkedKeys = ref<string[]>([]);
 const trashOpen = ref(false);
 const trashNotice = ref('');
 const pendingCleanup = ref(0);
 function refreshCleanupQueue() {
  try { pendingCleanup.value = readTrashCleanupQueue().length; }
- catch (error) { trashNotice.value = error.message; }
+ catch (error) { trashNotice.value = errorText(error); }
 }
 function openTrash() { trashNotice.value = ''; refreshCleanupQueue(); trashOpen.value = true; }
-async function purgeEntries(ids) {
+async function purgeEntries(ids:string[]) {
  try {
   const result = await invoiceActions.purgeLedgerTrash(ids);
   trashNotice.value = result.warning || (result.changed ? '已永久删除 '+result.changed+' 张记录，并清理无引用的原件副本。' : '原件副本清理完成。');
- } catch(error) { trashNotice.value = '清理未完成：'+error.message; }
+ } catch(error) { trashNotice.value = '清理未完成：'+errorText(error); }
  finally { refreshCleanupQueue(); }
 }
 const editInitially = ref(false);
-const projectRows = entry => isMultiProject(entry) ? projectExpenseRows(entry) : allocationKind(entry) === '指定工地' ? projectExpenseRows(entry) : [];
-const projectOptions = computed(() => [...new Set([...directory.projects, ...entries.value.flatMap(entry => projectRows(entry).map(row => resolveArchiveName('projects', row.project)))].filter(Boolean))]);
-const filteredProjectTotal = computed(() => filtered.value.reduce((sum, entry) => sum + projectRows(entry).filter(row => resolveArchiveName('projects', row.project) === filters.value.project).reduce((subtotal,row) => subtotal + Math.round(row.total * 100),0),0) / 100);
-const supplementCounts = ref({}), tripCounts = ref({}), initialSupplement = ref('');
-const reviewKeys = ref([]), reviewingSelection = ref(false), batch = ref(null);
+const projectRows = (entry:KeyedInvoice) => isMultiProject(entry) ? projectExpenseRows(entry) : allocationKind(entry) === '指定工地' ? projectExpenseRows(entry) : [];
+const projectOptions = computed(() => [...new Set([...directory.projects, ...entries.value.flatMap(entry => projectRows(entry).map(row => resolveArchiveName('projects', row.project ?? '')))].filter(Boolean))]);
+const filteredProjectTotal = computed(() => filtered.value.reduce((sum, entry) => sum + projectRows(entry).filter(row => resolveArchiveName('projects', row.project ?? '') === filters.value.project).reduce((subtotal,row) => subtotal + Math.round(Number(row.total ?? 0) * 100),0),0) / 100);
+const supplementCounts = ref<Record<string,number>>({}), tripCounts = ref<Record<string,number>>({}), initialSupplement = ref('');
+const reviewKeys = ref<string[]>([]), reviewingSelection = ref(false), batch = ref<{action:string;entries:KeyedInvoice[]}|null>(null);
 const attachmentsReady = ref(false);
-const printEntries = ref([]);
+const printEntries = ref<KeyedInvoice[]>([]);
 const checkedEntries = computed(() => {
   const keys = new Set(checkedKeys.value);
   return filtered.value.filter(entry => keys.has(entry.key));
 });
 const reviewIndex = computed(() => reviewKeys.value.indexOf(selectedKey.value));
 const checkedTotal = computed(() => checkedEntries.value.reduce((sum, entry) => sum + Math.round((Number(entry.total) || 0) * 100), 0) / 100);
-function openDetail(entry, attachment = '', edit = false, fromSelection = false) {
+function openDetail(entry:KeyedInvoice, attachment = '', edit = false, fromSelection = false) {
   reviewingSelection.value = fromSelection;
   reviewKeys.value = (fromSelection ? checkedEntries.value : filtered.value).map(item => item.key);
   editInitially.value = edit;
   initialSupplement.value = attachment;
   selectedKey.value = entry.key;
 }
-function moveDetail(offset) {
+function moveDetail(offset:number) {
   initialSupplement.value = '';
-  selectedKey.value = reviewKeys.value[reviewIndex.value + offset];
+  selectedKey.value = reviewKeys.value[reviewIndex.value + offset] ?? selectedKey.value;
 }
 function reviewSelection() {
-  if (checkedEntries.value.length) openDetail(checkedEntries.value[0], '', false, true);
+  if (checkedEntries.value.length) openDetail(checkedEntries.value[0]!, '', false, true);
 }
-function openBatch(action) { batch.value = { action, entries: checkedEntries.value.slice() }; }
-const sortKey = ref("date");
+function openBatch(action:string) { batch.value = { action, entries: checkedEntries.value.slice() }; }
+const sortKey = ref<keyof InvoiceFact>("date");
 const sortDir = ref("desc");
 const page = ref(1);
 const pageSize = ref(20);
@@ -93,20 +96,20 @@ const attachmentKeys = ref(new Set());
 const attachmentVersion = ref(0);
 const notice = ref("");
 const syncing = ref(false);
-const entries = computed(() => Object.values(invoiceStore.ledger || {}));
-const selected = computed(() => invoiceStore.ledger[selectedKey.value] || null);
+const entries = computed<KeyedInvoice[]>(() => Object.entries(invoiceStore.ledger).map(([key,entry])=>({...entry,key})));
+const selected = computed(() => entries.value.find(entry=>entry.key === selectedKey.value));
 const matchPlan = computed(() => planLedgerMatches(invoiceStore.ledger, invoiceStore.invoices));
 const eligibleCount = computed(() => matchPlan.value.matches.filter(({ key }) => !attachmentKeys.value.has(key)).length);
-const presets = [
+const presets:import('../lib/invoice-ui-types.ts').LedgerPreset[] = [
   { key: 'all', label: '全部', test: () => true },
   { key: 'unreimbursed', label: '未报销', test: entry => entry.reimbursement !== '已报销' },
   { key: 'deduction', label: '待抵扣', test: entry => deductionStatus(entry) === '未勾选' && !redInvoiceStatus(entry) },
-  { key: 'trip', label: '含行程单', test: entry => tripCounts.value[entry.key] > 0 },
+  { key: 'trip', label: '含行程单', test: entry => (tripCounts.value[entry.key] ?? 0) > 0 },
   { key: 'missing', label: '缺原件', test: entry => attachmentsReady.value && !attachmentKeys.value.has(entry.key) },
   { key: 'buyer', label: '购方异常', test: entry => matchesBuyerCheck(buyerChecker.value(entry), 'issues') },
   { key: 'red', label: '红字票', test: entry => Boolean(redInvoiceStatus(entry)) },
 ];
-const buyerOptions = computed(() => [...new Set([...directory.buyers, ...entries.value.map(entry => resolveArchiveName('buyers', entry.buyer))].filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN')));
+const buyerOptions = computed(() => [...new Set([...directory.buyers, ...entries.value.map(entry => resolveArchiveName('buyers', entry.buyer ?? ''))].filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN')));
 const invalidRange = computed(() => {
   const { min, max, startDate, endDate } = filters.value;
   if (startDate && endDate && startDate > endDate) return '开始日期不能晚于结束日期。';
@@ -128,15 +131,15 @@ const baseResults = computed(() => {
     }
     if (supplementOnly && !supplementCounts.value[e.key]) return false;
     if (!matchesBuyerCheck(buyerChecker.value(e), buyerCheck)) return false;
-    if (project && !projectRows(e).some(row => resolveArchiveName('projects', row.project) === project)) return false;
-    if (buyer && normalizeBuyerName(resolveArchiveName('buyers', e.buyer)) !== normalizeBuyerName(buyer)) return false;
+    if (project && !projectRows(e).some(row => resolveArchiveName('projects', row.project ?? '') === project)) return false;
+    if (buyer && normalizeBuyerName(resolveArchiveName('buyers', e.buyer ?? '')) !== normalizeBuyerName(buyer)) return false;
     const date = String(e.date || '').slice(0, 10);
     if ((startDate && (!date || date < startDate)) || (endDate && (!date || date > endDate))) return false;
     if (q) {
       const details = Array.isArray(e.details) ? e.details.map(line => line.service) : [];
       const text = [
         e.number, e.seller, e.buyer, e.type, e.reimburser, projectNames(e), e.purpose, e.tags,
-        resolveArchiveName('buyers', e.buyer), resolveArchiveName('projects', e.project),
+        resolveArchiveName('buyers', e.buyer ?? ''), resolveArchiveName('projects', e.project ?? ''),
         e.service, e.remark, e.assignmentNote, ...details,
       ].join(' ').toLowerCase();
       if (!q.split(/\s+/).every(word => text.includes(word))) return false;
@@ -155,7 +158,7 @@ const baseResults = computed(() => {
 });
 const presetCounts = computed(() => Object.fromEntries(presets.map(({ key, test }) => [key, baseResults.value.filter(test).length])));
 const filtered = computed(() => {
-  const list = baseResults.value.filter(presets.find(({ key }) => key === filters.value.preset).test);
+  const list = baseResults.value.filter(presets.find(({ key }) => key === filters.value.preset)?.test ?? (()=>true));
   const direction = sortDir.value === "asc" ? 1 : -1;
   return list.slice().sort((a, b) => {
     const key = sortKey.value;
@@ -163,30 +166,30 @@ const filtered = computed(() => {
     return String(a[key] || "").localeCompare(String(b[key] || ""), "zh-CN") * direction;
   });
 });
-const totals = computed(() => filtered.value.reduce((a, e) => {
-  for (const k of ["amount", "tax", "total", "validTax"]) if (e[k] !== "" && e[k] != null) { a[k] += Number(e[k]) || 0; a[`${k}Count`]++; }
+const totals = computed(() => filtered.value.reduce<import('../lib/invoice-ui-types.ts').LedgerTotals>((a, e) => {
+  for (const k of ["amount", "tax", "total", "validTax"] as const) if (e[k] !== "" && e[k] != null) { a[k] += Number(e[k]) || 0; a[`${k}Count`]++; }
   return a;
 }, { amount: 0, tax: 0, total: 0, validTax: 0, amountCount: 0, taxCount: 0, totalCount: 0, validTaxCount: 0 }));
 const pageCount = computed(() => Math.max(1, Math.ceil(filtered.value.length / pageSize.value)));
 const paged = computed(() => filtered.value.slice((Math.min(page.value, pageCount.value) - 1) * pageSize.value, Math.min(page.value, pageCount.value) * pageSize.value));
 const allPageChecked = computed(() => paged.value.length > 0 && paged.value.every(e => checkedKeys.value.includes(e.key)));
 const somePageChecked = computed(() => paged.value.some(e => checkedKeys.value.includes(e.key)));
-function togglePage(checked) {
+function togglePage(checked:boolean) {
  const pageKeys = paged.value.map(e=>e.key);
  checkedKeys.value = checked ? [...new Set([...checkedKeys.value,...pageKeys])] : checkedKeys.value.filter(k=>!pageKeys.includes(k));
 }
-async function deleteEntries(keys) {
+async function deleteEntries(keys:string[]) {
  const actual = [...new Set(keys)].filter(k=>Object.hasOwn(invoiceStore.ledger,k));
  if(!actual.length || !await requestConfirmation('删除 '+actual.length+' 张发票','记录将退出台账、汇总和导出，原件保留，可在回收站恢复。'))return;
- try{const r=invoiceActions.deleteLedgerEntries(actual);notice.value=r.warning || '';checkedKeys.value=[];}catch(e){notice.value='删除失败，原记录仍保留：'+e.message;}
+ try{const r=invoiceActions.deleteLedgerEntries(actual);notice.value=r.warning || '';checkedKeys.value=[];}catch(e){notice.value='删除失败，原记录仍保留：'+errorText(e);}
 }
-function restoreEntries(ids) {
- try{const r=invoiceActions.restoreLedgerEntries(ids);trashNotice.value='已恢复 '+r.changed+' 张'+(r.conflicts?'；'+r.conflicts+' 张同号码已存在，未覆盖':'')+'。'+(r.warning||'');notice.value=trashNotice.value;}catch(e){trashNotice.value='恢复失败，回收站备份仍保留：'+e.message;}
+function restoreEntries(ids:string[]) {
+ try{const r=invoiceActions.restoreLedgerEntries(ids);trashNotice.value='已恢复 '+r.changed+' 张'+(r.conflicts?'；'+r.conflicts+' 张同号码已存在，未覆盖':'')+'。'+(r.warning||'');notice.value=trashNotice.value;}catch(e){trashNotice.value='恢复失败，回收站备份仍保留：'+errorText(e);}
 }
 watch(filtered, rows => {const visible=new Set(rows.map(e=>e.key));checkedKeys.value=checkedKeys.value.filter(k=>visible.has(k));});
 watch(pageCount, count => {page.value=Math.min(page.value,count);});
-function setSort(key) { if (sortKey.value === key) sortDir.value = sortDir.value === "asc" ? "desc" : "asc"; else { sortKey.value = key; sortDir.value = "desc"; } }
-function sortIcon(key) { return sortKey.value === key ? (sortDir.value === "asc" ? "↑" : "↓") : "↕"; }
+function setSort(key:keyof InvoiceFact) { if (sortKey.value === key) sortDir.value = sortDir.value === "asc" ? "desc" : "asc"; else { sortKey.value = key; sortDir.value = "desc"; } }
+function sortIcon(key:keyof InvoiceFact) { return sortKey.value === key ? (sortDir.value === "asc" ? "↑" : "↓") : "↕"; }
 function resetFilters() { filters.value = { ...defaultFilters }; }
 async function refreshAttachments() {
   try {
@@ -197,7 +200,7 @@ async function refreshAttachments() {
     attachmentsReady.value = true;
     attachmentVersion.value++;
   }
-  catch (err) { notice.value = `无法读取原件：${err.message || err}`; }
+  catch (err) { notice.value = `无法读取原件：${errorText(err)}`; }
 }
 async function syncCurrent() {
   syncing.value = true;
@@ -239,7 +242,7 @@ onMounted(refreshAttachments);
       <div class="ledger-table-wrap" tabindex="0" aria-label="发票列表，可上下及左右滚动">
         <table class="ledger-table">
           <thead><tr>
-            <th scope="col" class="ledger-select"><input type="checkbox" :disabled="filtersPending || !paged.length" aria-label="全选当前页" :checked="allPageChecked" :indeterminate="somePageChecked && !allPageChecked" @change="togglePage($event.target.checked)" /></th>
+            <th scope="col" class="ledger-select"><input type="checkbox" :disabled="filtersPending || !paged.length" aria-label="全选当前页" :checked="allPageChecked" :indeterminate="somePageChecked && !allPageChecked" @change="togglePage(($event.target as HTMLInputElement).checked)" /></th>
             <th v-for="[key, label] in invoiceExpenseColumns" :key="key" scope="col" :class="{ numeric: key === 'total' }" :aria-sort="sortKey === key ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined"><button class="ui-focus" @click="setSort(key)">{{ label }} {{ sortIcon(key) }}</button></th>
             <th scope="col">购买方</th><th scope="col">复核状态</th><th scope="col">报销状态</th><th scope="col">发票状态</th><th scope="col">抵扣 / 勾选时间</th><th scope="col">原件</th><th scope="col">附件</th><th scope="col" class="sticky-action">操作</th>
           </tr></thead>
@@ -277,7 +280,7 @@ onMounted(refreshAttachments);
     <LedgerPrintPreview v-if="printEntries.length" :entries="printEntries" @close="printEntries=[]" />
     <DialogRoot :open="!!selected" @update:open="value => { if (!value) selectedKey = '' }">
       <DialogPortal><DialogOverlay class="ui-overlay z-50" />
-        <DialogContent class="ui-dialog ledger-detail-dialog z-51 flex flex-col overflow-hidden w-[92vw] max-w-[1120px] h-[86vh]" :aria-describedby="undefined">
+        <DialogContent class="ui-dialog ledger-detail-dialog z-51 flex flex-col overflow-hidden w-[92vw] max-w-[1120px] h-[86vh]">
           <DialogTitle class="sr-only">发票详情</DialogTitle>
           <InvoiceLedgerDetail v-if="selected" :key="selectedKey" :entry="selected" :initial-supplement="initialSupplement"
             :edit-initially="editInitially" :version="attachmentVersion" @close="selectedKey = ''" @attachment-change="refreshAttachments">

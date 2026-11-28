@@ -1,19 +1,22 @@
-<script setup>
+<script setup lang="ts">
+import type { InvoiceFact } from '../lib/invoice-domain.ts'
+import type { KeyedInvoice } from '../lib/invoice-ui-types.ts'
+import { errorText } from '../lib/invoice-ui-types.ts'
 import { useExpenseOptions } from "../composables/useExpenseOptions";
 const expenseChoices = useExpenseOptions();
 import { computed, ref } from "vue";
-import { invoiceActions, invoiceStore } from "../invoiceStore.js";
-import { deductionStatus, historyStatus, missingReimbursementFields } from "../lib/invoice-ledger-state.js";
+import { invoiceActions, invoiceStore } from "../invoiceStore.ts";
+import { deductionStatus, historyStatus, missingReimbursementFields } from "../lib/invoice-ledger-state.ts";
 
-defineProps({ open: Boolean });
-const emit = defineEmits(["update:open"]);
+defineProps<{open:boolean}>();
+const emit = defineEmits<{'update:open':[value:boolean]}>();
 const query = ref("");
 const filter = ref("all");
 const page = ref(1);
 const message = ref("");
-const selectedKeys = ref([]);
+const selectedKeys = ref<string[]>([]);
 const currentKeys = computed(() => new Set(invoiceStore.invoices.filter(i => i.status === "done").map(i => historyStatus(invoiceStore.ledger, i).entry?.key).filter(Boolean)));
-const entries = computed(() => Object.values(invoiceStore.ledger).filter(e => {
+const entries = computed(() => Object.entries(invoiceStore.ledger).map(([key,entry])=>({...entry,key})).filter(e => {
   const match = currentKeys.value.has(e.key);
   const reimbursed = e.reimbursement === "已报销";
   if (filter.value === "current" && !match) return false;
@@ -24,19 +27,21 @@ const entries = computed(() => Object.values(invoiceStore.ledger).filter(e => {
 }));
 const pages = computed(() => Math.max(1, Math.ceil(entries.value.length / 20)));
 const shown = computed(() => entries.value.slice((Math.min(page.value, pages.value) - 1) * 20, Math.min(page.value, pages.value) * 20));
-function update(e, key, event) {
+function update(e:KeyedInvoice, key:keyof InvoiceFact, event:Event|{target:{value:string}}) {
   try {
-    const result = invoiceActions.updateReconciliation(e.key, { [key]: event.target.value });
-    if (!result.ok) { message.value = result.message; event.target.value = e[key] || (key === "reimbursement" ? "未核对" : ""); }
+    const target = event.target;
+    if (!target || !("value" in target)) return;
+    const result = invoiceActions.updateReconciliation(e.key, { [key]: String(target.value) });
+    if (!result.ok) { message.value = result.message ?? ""; target.value = String(e[key] || (key === "reimbursement" ? "未核对" : "")); }
     else message.value = "";
-  } catch (err) { message.value = `保存失败：${err.message || err}`; }
+  } catch (err) { message.value = `保存失败：${errorText(err)}`; }
 }
-function markBatch(date) {
+function markBatch(date:string) {
   try {
     const result = invoiceActions.markReimbursedBatch(selectedKeys.value, date);
     message.value = `已标记 ${result.marked} 条；跳过已报销 ${result.already} 条${result.missing ? `，找不到 ${result.missing} 条` : ""}。`;
     selectedKeys.value = [];
-  } catch (err) { message.value = `保存失败：${err.message || err}`; }
+  } catch (err) { message.value = `保存失败：${errorText(err)}`; }
 }
 </script>
 <template>

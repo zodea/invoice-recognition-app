@@ -1,4 +1,5 @@
-<script setup>
+<script setup lang="ts">
+import UiCheckbox from "./ui/UiCheckbox.vue";
 import { computed, ref } from "vue";
 import { store, actions } from "../store";
 import {
@@ -12,9 +13,10 @@ import {
   computeSuggestions,
   PENDING_GROUP,
 } from "../lib/delivery-tree";
-import { loadSuppliers } from "../lib/supplier-directory.js";
+import { loadSuppliers } from "../lib/supplier-directory.ts";
 import { toast, toastInfo, toastWarn } from "../lib/toast";
 
+import type { DeliverySite, DeliveryGroup } from '../lib/delivery-tree.ts'
 const tree = computed(() => store.staging?.tree);
 const mode = computed(() => store.staging?.mode);
 const stats = computed(() => (tree.value ? treeStats(tree.value) : null));
@@ -22,24 +24,28 @@ const supplierNames = loadSuppliers().map((s) => s.name);
 
 const dragHint = ref("");
 
-function onFileDragStart(e, fileKey) {
+function onFileDragStart(e: DragEvent, fileKey: string) {
+  if (!e.dataTransfer) return;
   e.dataTransfer.setData("text/tree-file", fileKey);
   e.dataTransfer.effectAllowed = "move";
   dragHint.value = "拖到目标分组上放下";
 }
-function onGroupDragStart(e, groupKey) {
+function onGroupDragStart(e: DragEvent, groupKey: string) {
+  if (!e.dataTransfer) return;
   e.dataTransfer.setData("text/tree-group", groupKey);
   e.dataTransfer.effectAllowed = "move";
   dragHint.value = "拖到目标工地上放下";
 }
-function onDropToGroup(e, groupKey) {
+function onDropToGroup(e: DragEvent, groupKey: string) {
+  if (!tree.value || !e.dataTransfer) return;
   const fk = e.dataTransfer.getData("text/tree-file");
   if (fk && moveFile(tree.value, fk, groupKey)) {
     computeSuggestions(tree.value);
   }
   dragHint.value = "";
 }
-function onDropToSite(e, siteKey) {
+function onDropToSite(e: DragEvent, siteKey: string) {
+  if (!tree.value || !e.dataTransfer) return;
   const gk = e.dataTransfer.getData("text/tree-group");
   if (gk && moveGroup(tree.value, gk, siteKey)) {
     computeSuggestions(tree.value);
@@ -51,7 +57,8 @@ function onDropToSite(e, siteKey) {
     const site = tree.value.sites.find((s) => s.key === siteKey);
     if (site) {
       let g = site.groups.find((x) => x.rawName === PENDING_GROUP);
-      if (!g) g = addGroup(tree.value, siteKey, PENDING_GROUP);
+      if (!g) g = addGroup(tree.value, siteKey, PENDING_GROUP) ?? undefined;
+      if (!g) return;
       moveFile(tree.value, fk, g.key);
       computeSuggestions(tree.value);
     }
@@ -59,24 +66,25 @@ function onDropToSite(e, siteKey) {
   dragHint.value = "";
 }
 
-function onSiteCheckbox(site, checked) {
-  if (checked) return; // 已是工地
+function onSiteCheckbox(site: DeliverySite, checked: boolean) {
+  if (!tree.value || checked) return; // 已是工地
   if (tree.value.sites.length < 2) {
     toastWarn("只有一个工地，无法降级。先新建或保留。");
     return;
   }
   const target = tree.value.sites.find((s) => s.key !== site.key);
+  if (!target) return;
   demoteSiteToGroup(tree.value, site.key, target.key);
   toastInfo(`已并入「${target.name}」。`);
 }
-function onGroupCheckbox(group, checked) {
-  if (!checked) return;
+function onGroupCheckbox(group: DeliveryGroup, checked: boolean) {
+  if (!tree.value || !checked) return;
   const s = promoteGroupToSite(tree.value, group.key);
   if (s) toastInfo(`「${group.rawName}」已升级为工地。`);
 }
 
-function applySuggestion(f) {
-  if (f.suggestGroupKey && moveFile(tree.value, f.key, f.suggestGroupKey)) {
+function applySuggestion(f: DeliveryGroup['files'][number]) {
+  if (tree.value && f.suggestGroupKey && moveFile(tree.value, f.key, f.suggestGroupKey)) {
     computeSuggestions(tree.value);
   }
 }
@@ -90,7 +98,7 @@ function cancel() {
   toastInfo("已取消，未做任何更改。");
 }
 
-const viaLabel = { name: "全称", alias: "别名", fuzzy: "模糊" };
+const viaLabel: Record<string,string> = { name: "全称", alias: "别名", fuzzy: "模糊" };
 </script>
 
 <template>
@@ -126,9 +134,7 @@ const viaLabel = { name: "全称", alias: "别名", fuzzy: "模糊" };
         @drop.prevent="onDropToSite($event, site.key)"
       >
         <header class="flex items-center gap-2 px-2.5 py-2 bg-[#f0f5ff] rounded-t-lg border-b border-line">
-          <label class="inline-flex items-center gap-1 text-xs text-ink-soft" title="取消勾选=并入其它工地">
-            <input type="checkbox" :checked="true" @change="onSiteCheckbox(site, $event.target.checked)" /> 是工地
-          </label>
+          <span title="取消勾选=并入其它工地"><UiCheckbox :model-value="true" label="是工地" @update:model-value="onSiteCheckbox(site, $event)" /></span>
           <input
             v-model="site.name"
             class="field-input !w-60 font-700 text-ink"
@@ -147,9 +153,7 @@ const viaLabel = { name: "全称", alias: "别名", fuzzy: "模糊" };
             @drop.prevent.stop="onDropToGroup($event, g.key)"
           >
             <div class="flex items-center gap-2 px-2 py-1.5 bg-[#fafbfc] rounded-t-md cursor-grab" draggable="true" @dragstart="onGroupDragStart($event, g.key)">
-              <label class="inline-flex items-center gap-1 text-xs text-ink-soft" title="勾选=把这个组升级为独立工地">
-                <input type="checkbox" :checked="false" @change="onGroupCheckbox(g, $event.target.checked)" /> 是工地
-              </label>
+              <span title="勾选=把这个组升级为独立工地"><UiCheckbox :model-value="false" label="是工地" @update:model-value="onGroupCheckbox(g, $event)" /></span>
               <b class="text-[13px]">{{ g.rawName }}</b>
               <span v-if="g.mergedFrom.length" class="chip bg-[#fef9c3] text-[#854d0e] px-1.5" :title="'已自动合并：' + g.mergedFrom.join('、')">+{{ g.mergedFrom.length }} 同名并入</span>
               <span v-if="g.kind === 'special'" class="chip bg-[#f3e8ff] text-[#7e22ce] px-1.5">特殊组(中转)</span>

@@ -1,33 +1,29 @@
-<script setup>
+<script setup lang="ts">
+import { errorText } from '../lib/invoice-ui-types.ts'
+import type { CurrentInvoice } from '../lib/invoice-ui-types.ts'
 import { computed } from 'vue';
-import { invoiceActions, invoiceStore } from '../invoiceStore.js';
-import { receiptType } from '../lib/invoice-intake.js';
-import { toast, toastError, toastWarn } from '../lib/toast.js';
-import {supplementType} from '../lib/invoice-supplements.js';
-import { useConfirmation } from '../composables/useConfirmation.js';
-const emit=defineEmits(['open-payment','match-payment']);
-const props = defineProps({ invoice: { type: Object, required: true } });
+import { invoiceActions, invoiceStore } from '../invoiceStore.ts';
+import { toast, toastError, toastWarn } from '../lib/toast.ts';
+import {supplementType} from '../lib/invoice-supplements.ts';
+import { useConfirmation } from '../composables/useConfirmation.ts';
+const emit=defineEmits<{'open-payment':[id:string];'match-payment':[files:File[]];classify:[id:string, kind:'其他票据'|'重核发票'|'行程及费用明细'|'付款凭证附件']}>();
+const props = defineProps<{invoice:CurrentInvoice}>();
 const { confirmation, requestConfirmation, answerConfirmation } = useConfirmation();
 const decision = computed(() => invoiceActions.intakeDecision(props.invoice));
 const finished = computed(() => ['saved','payment-saved','linked','attachment-saved'].includes(decision.value.state));
 async function saveInvoice() {
   try { const result = await invoiceActions.saveRecognizedInvoices([props.invoice]); if (result.failed) toastError(result.errors.join('；')); else if (result.saved) toast('已保存到历史进项台账'); else toastWarn(decision.value.reason); }
-  catch (error) { toastError(error.message); }
+  catch (error) { toastError(errorText(error)); }
 }
 async function markOther() {
   if (!await requestConfirmation('确认其他票据', '确认这不是需要计入本公司进项台账的发票？将加上“其他票据”标签，随后可保存到付款凭证。票面购买方原文会保留。', '标记其他票据')) return;
-  props.invoice.otherReceiptConfirmed = true;
-  props.invoice.otherReceiptTag = '其他票据';
-  props.invoice.include = false;
+  emit('classify', props.invoice.id, '其他票据');
 }
 async function transfer() {
   try { const result = await invoiceActions.transferOtherReceipt(props.invoice); toast(result.existing?'已找到这份原件的付款记录':'付款凭证已保存');emit('open-payment',result.row.id); }
-  catch (error) { toastError(error.message); }
+  catch (error) { toastError(errorText(error)); }
 }
-function recheckInvoice() {
-  props.invoice.otherReceiptConfirmed = false;
-  if (receiptType(props.invoice.fields)) { props.invoice.fields.docType = '增值税发票'; props.invoice.fields.type = ''; }
-}
+
 </script>
 <template>
   <div class="intake-review" aria-label="票据入账检查">
@@ -38,11 +34,11 @@ function recheckInvoice() {
     <button v-if="decision.state==='payment-saved'" class="btn" @click="emit('open-payment',invoice.paymentId)">查看付款记录</button>
     <InvoiceSupplementLink v-if="supplementType(invoice.fields)" :invoice="invoice" :fields="invoice.fields" :file="invoice.blob" />
     <PopoverRoot v-if="!finished">
-      <PopoverTrigger class="intake-more" aria-label="更多票据处理操作">更多 ▾</PopoverTrigger>
+      <PopoverTrigger as-child><button type="button" class="intake-more" aria-label="更多票据处理操作">更多 ▾</button></PopoverTrigger>
       <PopoverPortal><PopoverContent class="intake-menu" side="bottom" align="end" :side-offset="7">
-        <button v-if="['ready','review'].includes(decision.state)" class="btn" @click="invoice.fields.attachmentType='行程及费用明细';invoice.include=false">作为发票附件保存</button>
+        <button v-if="['ready','review'].includes(decision.state)" class="btn" @click="emit('classify',invoice.id,'行程及费用明细')">作为发票附件保存</button>
         <button v-if="['review','ready'].includes(decision.state)" class="btn" :disabled="invoiceStore.savingIntake" @click="markOther">标记为其他票据</button>
-        <template v-if="decision.state==='receipt'"><button class="btn" @click="invoice.fields.attachmentType='付款凭证附件';invoice.include=false">作为附件关联主发票</button><button class="btn" @click="recheckInvoice">这是发票，重新核对</button></template>
+        <template v-if="decision.state==='receipt'"><button class="btn" @click="emit('classify',invoice.id,'付款凭证附件')">作为附件关联主发票</button><button class="btn" @click="emit('classify',invoice.id,'重核发票')">这是发票，重新核对</button></template>
       </PopoverContent></PopoverPortal>
     </PopoverRoot>
   </div>

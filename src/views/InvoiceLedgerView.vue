@@ -1,5 +1,5 @@
-<script setup>
-defineProps({ initialBuyerCheck: { type: String, default: 'all' } });
+<script setup lang="ts">
+withDefaults(defineProps<{initialBuyerCheck?:string}>(),{initialBuyerCheck:'all'});
 </script>
 
 <template>

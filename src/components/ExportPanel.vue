@@ -1,13 +1,13 @@
-<script setup>
+<script setup lang="ts">
 import { ref, computed } from "vue";
 import { store } from "../store";
 import { exportToDirectory, exportByDownload, fsAccessSupported } from "../lib/export";
 import { toast, toastError, toastInfo } from "../lib/toast";
-import { useConfirmation } from "../composables/useConfirmation.js";
+import { useConfirmation } from "../composables/useConfirmation.ts";
 
 const { confirmation, requestConfirmation, answerConfirmation } = useConfirmation();
 const busy = ref(false);
-const logs = ref([]);
+const logs = ref<string[]>([]);
 
 const supported = fsAccessSupported();
 
@@ -18,7 +18,7 @@ const stats = computed(() => {
   return { files: store.files.length, companies: companies.size, noCompany, partitions: usedPartitions.length };
 });
 
-function log(msg) {
+function log(msg: string) {
   logs.value.push(msg);
 }
 
@@ -44,8 +44,8 @@ async function doExport() {
     }
       toast(`已导出 ${res.files} 个文件的整理结果。`, { duration: 6000 });
   } catch (e) {
-    if (e && (e.name === "AbortError" || /abort/i.test(e.message || ""))) toastInfo("已取消选择文件夹。");
-    else toastError("导出出错：" + ((e && e.message) || e));
+    if (e instanceof Error && (e.name === "AbortError" || /abort/i.test(e.message || ""))) toastInfo("已取消选择文件夹。");
+    else toastError("导出出错：" + (e instanceof Error ? e.message : String(e)));
   } finally {
     busy.value = false;
   }

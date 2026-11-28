@@ -1,14 +1,10 @@
-<script setup>
+<script setup lang="ts">
 import { computed } from 'vue';
-import { formatMoney } from '../../lib/format.js';
+import { formatMoney } from '../../lib/format.ts';
 
-const props = defineProps({
-  summary: { type: Object, required: true },
-  filter: { type: String, default: 'all' },
-  monthLabel: { type: String, default: '本月' },
-});
-
-const emit = defineEmits(['update:filter']);
+type Summary = ReturnType<typeof import('../../lib/bookkeeping.ts').computeBookkeepingSummary>;
+const props = withDefaults(defineProps<{summary:Summary,filter?:string,monthLabel?:string}>(),{filter:'all',monthLabel:'本月'});
+const emit = defineEmits<{'update:filter':[filter:string]}>();
 
 const filterTabs = computed(() => [
   { id: 'all', label: '全部', count: null, tone: 'neutral' },
@@ -18,7 +14,7 @@ const filterTabs = computed(() => [
   { id: 'inflow', label: '流入', count: null, tone: 'ok' },
 ]);
 
-function selectFilter(id) {
+function selectFilter(id:string) {
   emit('update:filter', props.filter === id && id !== 'all' ? 'all' : id);
 }
 </script>

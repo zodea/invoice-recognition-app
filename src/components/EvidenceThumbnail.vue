@@ -1,14 +1,14 @@
-<script setup>
+<script setup lang="ts">
 import { onMounted, onBeforeUnmount, ref, watch } from 'vue';
-import { isPdf } from '../lib/file-utils.js';
-const props = defineProps({ file: Object });
-const frame = ref(null);
+import { isPdf } from '../lib/file-utils.ts';
+const props = defineProps<{file?:File|null}>();
+const frame = ref<HTMLElement|null>(null);
 const visible = ref(false);
 const source = ref('');
-let observer;
+let observer:IntersectionObserver|undefined;
 onMounted(() => {
-  observer = new IntersectionObserver(([entry]) => { visible.value = entry.isIntersecting; }, { rootMargin: '160px' });
-  observer.observe(frame.value);
+  observer = new IntersectionObserver(([entry]) => { visible.value = Boolean(entry?.isIntersecting); }, { rootMargin: '160px' });
+  if (frame.value) observer.observe(frame.value);
 });
 onBeforeUnmount(() => observer?.disconnect());
 watch([() => props.file, visible], async ([file, shown], _, onCleanup) => {
@@ -16,15 +16,18 @@ watch([() => props.file, visible], async ([file, shown], _, onCleanup) => {
   onCleanup(() => { stale = true; if (url) URL.revokeObjectURL(url); });
   source.value = '';
   if (!shown || !file || isPdf(file)) return;
-  let bitmap, canvas;
+  let bitmap:ImageBitmap|undefined, canvas:HTMLCanvasElement|undefined;
   try {
     bitmap = await createImageBitmap(file, { resizeWidth: 160, resizeQuality: 'medium' });
     if (stale) return;
     canvas = document.createElement('canvas');
     canvas.height = Math.min(bitmap.height, 320);
     canvas.width = Math.max(1, Math.round(bitmap.width * canvas.height / bitmap.height));
-    canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+    const context = canvas.getContext('2d');
+    if (!context) throw Error('无法创建缩略图画布');
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const surface = canvas;
+    const blob = await new Promise<Blob|null>(resolve => surface.toBlob(resolve, 'image/png'));
     if (!stale) url = URL.createObjectURL(blob || file);
   } catch { if (!stale) url = URL.createObjectURL(file); }
   finally {

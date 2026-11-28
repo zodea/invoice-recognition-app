@@ -1,18 +1,14 @@
-<script setup>
+<script setup lang="ts">
 // 鼠标悬停放大镜（issue #12）：悬停预览图，在跟随光标的浮动面板里放大显示光标处区域，
 // 便于核对手写明细。面板 Teleport 到 body，避免被卡片 overflow 裁切。可由外部 enabled 开关。
 import { ref } from "vue";
 
-const props = defineProps({
-  src: String,
-  imgClass: { type: String, default: "" },
-  zoom: { type: Number, default: 4 }, // 相对缩略图的放大倍数
-  enabled: { type: Boolean, default: true },
-  panel: { type: Number, default: 420 }, // 放大面板边长(px)
+const props = withDefaults(defineProps<{src?: string, imgClass?: string, zoom?: number, enabled?: boolean, panel?: number}>(), {
+  imgClass: '', zoom: 4, enabled: true, panel: 420,
 });
-const emit = defineEmits(["open"]);
+const emit = defineEmits<{open: []}>();
 
-const wrap = ref(null);
+const wrap = ref<HTMLElement | null>(null);
 const show = ref(false);
 const px = ref(0);
 const py = ref(0);
@@ -21,7 +17,7 @@ const bgY = ref(0);
 const bgW = ref(0);
 const bgH = ref(0);
 
-function onMove(e) {
+function onMove(e: MouseEvent) {
   if (!props.enabled || !wrap.value) return;
   const r = wrap.value.getBoundingClientRect();
   if (!r.width || !r.height) return;

@@ -1,4 +1,4 @@
-<script setup>
+<script setup lang="ts">
 import { computed, shallowRef, watch } from 'vue';
 import AppIcon from '../AppIcon.vue';
 import EvidenceDocument from '../EvidenceDocument.vue';
@@ -6,30 +6,28 @@ import EvidenceThumbnail from '../EvidenceThumbnail.vue';
 import FileDropInput from '../FileDropInput.vue';
 import MiddleEllipsis from '../MiddleEllipsis.vue';
 import TransactionNumber from '../TransactionNumber.vue';
-import { usePaymentBatch } from '../../composables/usePaymentBatch.js';
-import { directory } from '../../lib/expense-directory.js';
-import { formatMoney } from '../../lib/format.js';
+import { usePaymentBatch } from '../../composables/usePaymentBatch.ts';
+import { directory } from '../../lib/expense-directory.ts';
+import { formatMoney } from '../../lib/format.ts';
 import {
   buildRowEvidenceOptions,
   checkReimbursementEligibility,
   classifyImportRow,
   collectClaimedEvidenceMap,
   collectSavedEvidenceHashes,
-} from '../../lib/bookkeeping.js';
-import { suggestedEvidenceKind } from '../../lib/payment-attachments.js';
+} from '../../lib/bookkeeping.ts';
+import { suggestedEvidenceKind } from '../../lib/payment-attachments.ts';
 import {
   coveredTruncatedTransactions,
   paymentRange,
   reconcileEvidenceTransactions,
-} from '../../lib/payment-transactions.js';
+} from '../../lib/payment-transactions.ts';
 
-const props = defineProps({
-  existingRows: { type: Array, default: () => [] },
-  period: { type: String, default: '' },
-  saving: { type: Boolean, default: false },
-});
-
-const emit = defineEmits(['commit', 'evidence', 'error']);
+import type { BatchEvidence, EvidenceChoice, PaymentBatchEntry } from '../../composables/usePaymentBatch.ts';
+import type { PaymentCandidate, PaymentRow } from '../../lib/payment-types.ts';
+type Choice = EvidenceChoice & {manual?:Record<number,boolean>};
+const props = withDefaults(defineProps<{existingRows?:PaymentRow[],period?:string,saving?:boolean}>(), {existingRows:()=>[],period:''});
+const emit = defineEmits<{commit:[entries:PaymentBatchEntry[]],evidence:[files:BatchEvidence[]],error:[message:string]}>();
 
 const {
   queue,
@@ -44,7 +42,6 @@ const {
   confirmed,
   reviewed,
   importable,
-  plan,
   selectedFor,
   reset: clearBatch,
   prepare,
@@ -81,6 +78,7 @@ const classifiedRows = computed(() =>
     return {
       item,
       sourceIndex: idx,
+      sourceRecord: records.value[idx],
       choices,
       group,
       balanced: options.balanced,
@@ -100,7 +98,7 @@ const bucketCounts = computed(() => {
 });
 
 watch(
-  () => [bucketCounts.value.pending, bucketCounts.value.ready, loaded.value],
+  () => [bucketCounts.value.pending, bucketCounts.value.ready, loaded.value] as const,
   ([p, r, isLoaded]) => {
     if (!isLoaded) return;
     if (bucket.value === 'pending' && p === 0 && r > 0) {
@@ -128,7 +126,7 @@ watch(
   visibleRows,
   rows => {
     if (rows.length && !rows.some(r => r.item.record.id === activeRowId.value)) {
-      activeRowId.value = rows[0].item.record.id;
+      activeRowId.value = rows[0]!.item.record.id;
       activeFileIndex.value = -1;
       showUnassigned.value = false;
     }
@@ -159,7 +157,7 @@ const currentFileWrap = computed(
 
 const isStageRow = computed(() => currentRowWrap.value?.item.record.recordType === '阶段汇总');
 
-function transactionsOf(candidate) {
+function transactionsOf(candidate?:PaymentCandidate) {
   return candidate?.transactions?.length
     ? candidate.transactions.map(item => item.fields || item)
     : [candidate?.fields || {}];
@@ -198,13 +196,13 @@ const stageCoveredSet = computed(() =>
   )
 );
 
-function selectRow(id) {
+function selectRow(id:string) {
   activeRowId.value = id;
   activeFileIndex.value = -1;
   showUnassigned.value = false;
 }
 
-function updateRowSelections(rowId, isStage, nextList) {
+function updateRowSelections(rowId:string, isStage:boolean, nextList: Choice[]) {
   const corroborating = nextList
     .filter(sel => sel.kind === '付款凭证')
     .flatMap(sel =>
@@ -232,7 +230,7 @@ function updateRowSelections(rowId, isStage, nextList) {
   };
 }
 
-function toggleFileChoice(fileEntry, checked) {
+function toggleFileChoice(fileEntry:{index:number,candidate:PaymentCandidate}, checked:boolean) {
   const wrap = currentRowWrap.value;
   if (!wrap) return;
   const rowId = wrap.item.record.id;
@@ -247,15 +245,15 @@ function toggleFileChoice(fileEntry, checked) {
   updateRowSelections(rowId, isStageRow.value, base);
 }
 
-function changeChoiceKind(choice, nextKind) {
+function changeChoiceKind(choice:Omit<Choice,'omit'> & {omit?:number[]}, nextKind:string) {
   const wrap = currentRowWrap.value;
   if (!wrap) return;
   const base = wrap.choices.filter(c => c.index !== choice.index);
-  base.push({ ...choice, kind: nextKind });
+  base.push({ ...choice, omit: choice.omit ?? [], kind: nextKind });
   updateRowSelections(wrap.item.record.id, isStageRow.value, base);
 }
 
-function toggleStageTx(choice, txIdx, checked) {
+function toggleStageTx(choice:Omit<Choice,'omit'> & {omit?:number[]}, txIdx:number, checked:boolean) {
   const wrap = currentRowWrap.value;
   if (!wrap) return;
   const base = wrap.choices.filter(c => c.index !== choice.index);
@@ -269,19 +267,19 @@ function toggleStageTx(choice, txIdx, checked) {
   updateRowSelections(wrap.item.record.id, true, base);
 }
 
-function toggleIncludeRow(id, checked) {
+function toggleIncludeRow(id:string, checked:boolean) {
   excluded.value = checked
     ? excluded.value.filter(v => v !== id)
     : [...new Set([...excluded.value, id])];
 }
 
-function toggleManualConfirm(id, checked) {
+function toggleManualConfirm(id:string, checked:boolean) {
   confirmed.value = checked
     ? [...new Set([...confirmed.value, id])]
     : confirmed.value.filter(v => v !== id);
 }
 
-function onSourceRecordCashToggle(sourceIdx, checked) {
+function onSourceRecordCashToggle(sourceIdx:number, checked:boolean) {
   const target = records.value[sourceIdx];
   if (!target) return;
   target.cashWithoutEvidence = checked;
@@ -300,10 +298,10 @@ function resetAll() {
 
 function commitSafeBatch() {
   if (props.saving || busy.value || !importable.value.length) return;
-  const owners = new Map();
+  const owners = new Map<string,string>();
   for (const r of props.existingRows) {
     for (const hash of [r.evidenceHash, r.evidenceOriginalHash, ...(r.evidenceSelection || []).map(p => p.hash)].filter(Boolean)) {
-      owners.set(hash, r.id);
+      if (hash) owners.set(hash, r.id);
     }
   }
   const entries = [];
@@ -311,6 +309,7 @@ function commitSafeBatch() {
     const attachments = [];
     for (const { index, kind, omit } of selectedFor(record.id)) {
       const candidate = evidence.value[index];
+      if (!candidate) {emit('error','凭证选择已失效，请重新核对');return}
       if (owners.has(candidate.hash) && owners.get(candidate.hash) !== record.id) {
         emit('error', candidate.file.name + ' 已关联到其他付款，请只保留一处');
         return;
@@ -337,7 +336,7 @@ function commitSafeBatch() {
   if (entries.length) emit('commit', entries);
 }
 
-const amountText = v =>
+const amountText = (v:unknown) =>
   v === '' || v == null || !Number.isFinite(Number(v)) ? '—' : `¥${formatMoney(v)}`;
 
 defineExpose({ prepare, busy, loaded, reset: resetAll });
@@ -456,7 +455,7 @@ defineExpose({ prepare, busy, loaded, reset: resetAll });
                 :checked="row.item.canImport && !excluded.includes(row.item.record.id)"
                 aria-label="勾选入库"
                 @click.stop
-                @change="toggleIncludeRow(row.item.record.id, $event.target.checked)"
+                @change="toggleIncludeRow(row.item.record.id, ($event.target as HTMLInputElement).checked)"
               />
               <span class="row-date ui-money">{{ row.item.record.date || row.item.record.dateRange || '日期待填' }}</span>
               <strong class="row-seller" :title="row.item.record.seller">{{ row.item.record.seller || '收款方待填' }}</strong>
@@ -493,22 +492,22 @@ defineExpose({ prepare, busy, loaded, reset: resetAll });
             </div>
 
             <!-- 行内轻量补全（如补付款人、工地、勾选现金免凭或确认疑似重复） -->
-            <div v-if="!row.item.existing && inlineEditId === row.item.record.id && records[row.sourceIndex]" class="inline-row-editor" @click.stop>
+            <div v-if="!row.item.existing && inlineEditId === row.item.record.id && row.sourceRecord" class="inline-row-editor" @click.stop>
               <div class="grid grid-cols-2 gap-2">
-                <label><span>付款日期</span><input v-model="records[row.sourceIndex].date" type="date" class="studio-input ui-money" /></label>
-                <label><span>实付金额</span><input v-model="records[row.sourceIndex].total" type="number" step="0.01" class="studio-input ui-money" @input="records[row.sourceIndex].manualTotal = true" /></label>
-                <label><span>付款人</span><input v-model="records[row.sourceIndex].payer" placeholder="如：赵东" class="studio-input" /></label>
+                <label><span>付款日期</span><input v-model="row.sourceRecord.date" type="date" class="studio-input ui-money" /></label>
+                <label><span>实付金额</span><input v-model="row.sourceRecord.total" type="number" step="0.01" class="studio-input ui-money" @input="row.sourceRecord.manualTotal = true" /></label>
+                <label><span>付款人</span><input v-model="row.sourceRecord.payer" placeholder="如：赵东" class="studio-input" /></label>
                 <label>
                   <span>使用工地</span>
-                  <input v-model="records[row.sourceIndex].project" list="import-projects-dl" placeholder="选择或输入工地" class="studio-input" />
+                  <input v-model="row.sourceRecord.project" list="import-projects-dl" placeholder="选择或输入工地" class="studio-input" />
                 </label>
-                <label class="col-span-2"><span>收款方</span><input v-model="records[row.sourceIndex].seller" class="studio-input" /></label>
+                <label class="col-span-2"><span>收款方</span><input v-model="row.sourceRecord.seller" class="studio-input" /></label>
               </div>
               <label class="mt-2 flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer">
                 <input
                   type="checkbox"
-                  :checked="records[row.sourceIndex].cashWithoutEvidence || records[row.sourceIndex].recordType === '现金无凭证'"
-                  @change="onSourceRecordCashToggle(row.sourceIndex, $event.target.checked)"
+                  :checked="row.sourceRecord.cashWithoutEvidence || row.sourceRecord.recordType === '现金无凭证'"
+                  @change="onSourceRecordCashToggle(row.sourceIndex, ($event.target as HTMLInputElement).checked)"
                 />
                 <span>现金免凭（自动设为现金方式）</span>
               </label>
@@ -519,7 +518,7 @@ defineExpose({ prepare, busy, loaded, reset: resetAll });
                 <input
                   type="checkbox"
                   :checked="confirmed.includes(row.item.record.id)"
-                  @change="toggleManualConfirm(row.item.record.id, $event.target.checked)"
+                  @change="toggleManualConfirm(row.item.record.id, ($event.target as HTMLInputElement).checked)"
                 />
                 <span>已核对原始行及疑似重复项，确认作为独立款项入库</span>
               </label>
@@ -597,7 +596,7 @@ defineExpose({ prepare, busy, loaded, reset: resetAll });
                 <input
                   type="checkbox"
                   :checked="!!currentFileWrap.choice"
-                  @change="toggleFileChoice(currentFileWrap, $event.target.checked)"
+                  @change="toggleFileChoice(currentFileWrap, ($event.target as HTMLInputElement).checked)"
                 />
                 <span>{{ currentFileWrap.choice ? '已关联这份凭证' : '关联这份凭证' }}</span>
               </label>
@@ -626,7 +625,7 @@ defineExpose({ prepare, busy, loaded, reset: resetAll });
                   class="studio-select w-full"
                   :value="currentFileWrap.choice.kind"
                   :disabled="currentFileWrap.candidate.fields?.kind === 'order'"
-                  @change="changeChoiceKind(currentFileWrap.choice, $event.target.value)"
+                  @change="changeChoiceKind(currentFileWrap.choice, ($event.target as HTMLSelectElement).value)"
                 >
                   <option>付款凭证</option>
                   <option>订单详情</option>
@@ -644,7 +643,7 @@ defineExpose({ prepare, busy, loaded, reset: resetAll });
                   <input
                     type="checkbox"
                     :checked="!(currentFileWrap.choice.omit || []).includes(txIdx)"
-                    @change="toggleStageTx(currentFileWrap.choice, txIdx, $event.target.checked)"
+                    @change="toggleStageTx(currentFileWrap.choice, txIdx, ($event.target as HTMLInputElement).checked)"
                   />
                   <div class="min-w-0 flex-1 text-xs">
                     <div class="ui-money">{{ tx.date || '日期未知' }} · <b>{{ amountText(tx.total) }}</b></div>
