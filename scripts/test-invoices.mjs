@@ -4,10 +4,10 @@ import { extractText } from "./lib/pdf-text.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseInvoice } from "../src/lib/invoice-parse.js";
-import { applyInvoiceFilenameFallback } from "../src/lib/invoice-filename.js";
-import { buildPrintLayout } from "../src/lib/invoice-layout.js";
-import { buildInvoiceWorkbookBytes } from "../src/lib/invoice-excel.js";
+import { parseInvoice } from "../src/lib/invoice-parse.ts";
+import { applyInvoiceFilenameFallback } from "../src/lib/invoice-filename.ts";
+import { buildPrintLayout } from "../src/lib/invoice-layout.ts";
+import { buildInvoiceWorkbookBytes } from "../src/lib/invoice-excel.ts";
 import { PDFDocument } from "pdf-lib";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");

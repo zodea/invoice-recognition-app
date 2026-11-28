@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import {parseInvoice} from '../src/lib/invoice-parse.js';
-import {parsePaymentEvidence} from '../src/lib/payment-evidence.js';
-import {buildReceiptPayment} from '../src/lib/receipt-transfer.js';
-import {intakeDecision} from '../src/lib/invoice-intake.js';
+import {parseInvoice} from '../src/lib/invoice-parse.ts';
+import {parsePaymentEvidence} from '../src/lib/payment-evidence.ts';
+import {buildReceiptPayment} from '../src/lib/receipt-transfer.ts';
+import {intakeDecision} from '../src/lib/invoice-intake.ts';
 import * as XLSX from 'xlsx';
-import {parsePaymentWorkbook,paymentDate} from '../src/lib/payment-records.js';
+import {parsePaymentWorkbook,paymentDate} from '../src/lib/payment-records.ts';
 assert.equal(paymentDate(46224),'2026-07-21','未设置日期格式的Excel序列日期也能读取');
 const completedTransfer=parseInvoice('转账一转给测试乙\n一1500·00\n对方已收钱\n转账时间\n2026年7月29日21:19:25');
 assert.equal(completedTransfer.docType,'付款凭证');assert.equal(completedTransfer.total,1500);assert.equal(completedTransfer.seller,'测试乙');

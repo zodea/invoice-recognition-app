@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import * as XLSX from "xlsx";
-import { markReimbursedBatch, historyStatus, shouldDefaultExcludeByHistory, buildHistoryReportBytes, updateCurrentReimbursements, setInvoiceExpenseTag } from "../src/lib/invoice-ledger.js";
-import { inferExpenseTag } from "../src/lib/invoice-tags.js";
-import { confirmedDuplicateInvoices, isDuplicateInvoice, markInvoiceDuplicates } from "../src/lib/invoice-dedupe.js";
+import { markReimbursedBatch, historyStatus, shouldDefaultExcludeByHistory, buildHistoryReportBytes, updateCurrentReimbursements, setInvoiceExpenseTag } from "../src/lib/invoice-ledger.ts";
+import { inferExpenseTag } from "../src/lib/invoice-tags.ts";
+import { confirmedDuplicateInvoices, isDuplicateInvoice, markInvoiceDuplicates } from "../src/lib/invoice-dedupe.ts";
 
 const a = "26442000004900444576", b = "26442000004900444577";
 const initial = { [a]: { key: a, number: a, project: "工地" }, [b]: { key: b, number: b, reimbursement: "已报销", reimbursementDate: "2026-01-01" } };

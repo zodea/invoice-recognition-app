@@ -3,7 +3,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseVlToDocs } from "../src/lib/vl-parse.js";
+import { parseVlToDocs } from "../src/lib/vl-parse.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const OUT_DIR = path.join(__dirname, "vl-out");

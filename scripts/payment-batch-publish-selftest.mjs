@@ -18,10 +18,10 @@ const mock = 'data:text/javascript,' + encodeURIComponent(
 );
 const hooks = registerHooks({
   resolve(specifier, context, next) {
-    return specifier === '../lib/payment-evidence-import.js' ? { url: mock, shortCircuit: true } : next(specifier, context);
+    return specifier === '../lib/payment-evidence-import.ts' ? { url: mock, shortCircuit: true } : next(specifier, context);
   },
 });
-const { usePaymentBatch } = await import('../src/composables/usePaymentBatch.js');
+const { usePaymentBatch } = await import('../src/composables/usePaymentBatch.ts');
 hooks.deregister();
 
 const publications = [];

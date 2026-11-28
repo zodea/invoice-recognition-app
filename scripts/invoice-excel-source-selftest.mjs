@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import * as XLSX from 'xlsx/xlsx.mjs';
-import { buildCheckedInvoiceWorkbook, readInvoiceSourceWorkbook } from '../src/lib/invoiceExcelImport.js';
+import { buildCheckedInvoiceWorkbook, readInvoiceSourceWorkbook } from '../src/lib/invoiceExcelImport.ts';
 
 const display = 'yyyy-mm-dd hh:mm:ss.000';
 const iso = '2026-11-02T13:24:56.789Z';

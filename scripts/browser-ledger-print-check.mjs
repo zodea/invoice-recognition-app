@@ -15,7 +15,7 @@ try {
   await page.getByLabel('全选当前页', { exact: true }).waitFor();
   await page.waitForFunction(() => window.__inv?.invoiceStore);
   await page.evaluate(async bytes => {
-    const { saveLedgerAttachment } = await import('/src/lib/ledger-attachments.js');
+    const { saveLedgerAttachment } = await import('/src/lib/ledger-attachments.ts');
     const store = window.__inv.invoiceStore;
     store.perPage = 2;
     const entries = Array.from({ length: 20 }, (_, index) => {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { createDiskStorage, validateStoredValues, installAppStorage, appStorage } from '../src/lib/app-storage.js';
-import { encodeAttachment, decodeFile } from '../src/lib/ledger-attachments.js';
+import { createDiskStorage, validateStoredValues, installAppStorage, appStorage } from '../src/lib/app-storage.ts';
+import { encodeAttachment, decodeFile } from '../src/lib/ledger-attachments.ts';
 
 let writes = [], release;
 const states = [];

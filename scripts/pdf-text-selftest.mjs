@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { PDFDocument, PDFName, PDFString } from 'pdf-lib';
 import { extractText } from './lib/pdf-text.mjs';
-import { parseInvoice } from '../src/lib/invoice-parse.js';
+import { parseInvoice } from '../src/lib/invoice-parse.ts';
 
 // 在内存中构造依赖中文 CMap 的 PDF，防止旧版压缩标志导致中文字层变成乱码。
 const doc = await PDFDocument.create();

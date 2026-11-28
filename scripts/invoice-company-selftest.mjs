@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { parseInvoice } from "../src/lib/invoice-parse.js";
-import { applyParsedInvoiceFields } from "../src/lib/invoice-fields.js";
-import { bigCategory } from "../src/lib/invoice-reimburse.js";
-import { inferExpenseTag } from "../src/lib/invoice-tags.js";
-import { classifyReimburseKind } from "../src/lib/invoice-reimburse.js";
-import { parseInvoiceFilename } from "../src/lib/invoice-filename.js";
+import { parseInvoice } from "../src/lib/invoice-parse.ts";
+import { applyParsedInvoiceFields } from "../src/lib/invoice-fields.ts";
+import { bigCategory } from "../src/lib/reimbursement-export/classification.ts";
+import { inferExpenseTag } from "../src/lib/invoice-tags.ts";
+import { classifyReimburseKind } from "../src/lib/reimbursement-export/classification.ts";
+import { parseInvoiceFilename } from "../src/lib/invoice-filename.ts";
 
 // 电子发票将双方的“名称”标签排在一行，公司名称排在下一行。
 const sample = [

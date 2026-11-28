@@ -2,7 +2,7 @@
 import fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
-import { IMPORT_FIELDS } from '../src/lib/supplier-schema.js';
+import { IMPORT_FIELDS } from '../src/lib/supplier-schema.ts';
 const runtime=process.argv[2];
 if(!runtime)throw new Error('请传入文档运行时的 node 目录');
 const requireRuntime=createRequire(runtime+'/supplier-template.cjs');

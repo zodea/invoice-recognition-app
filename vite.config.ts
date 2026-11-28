@@ -1,0 +1,97 @@
+import { defineConfig } from "vite";
+import type { HtmlTagDescriptor } from "vite";
+import AutoImport from "unplugin-auto-import/vite";
+import Components from "unplugin-vue-components/vite";
+import RekaResolver from "reka-ui/resolver";
+import vue from "@vitejs/plugin-vue";
+import UnoCSS from "unocss/vite";
+import { cleanBuildOutput } from "./scripts/lib/clean-build-output.mjs";
+import { ocrSourcePlugin } from "./scripts/lib/ocr-source-reuse.mjs";
+
+// 本地运行用。OCR 用 WebGL，导出用 File System Access API，
+// 需在 Chrome / Edge 里以 http://localhost 打开（不是 file://）。
+export default defineConfig({
+  base: "./",
+  plugins: [
+    cleanBuildOutput(),
+    {
+      name: "preload-home-workspace",
+      apply: "build",
+      transformIndexHtml(_, { bundle, chunk }) {
+        if (!bundle || !chunk) return;
+        // Download the workspace during startup. Its store modules still execute
+        // only after the desktop data migration in main.js has completed.
+        const home = Object.values(bundle).find(output => output.type === "chunk" &&
+          output.moduleIds.some(id => id.endsWith("/src/App.vue")));
+        if (home?.type !== "chunk" || home === chunk) return;
+        const seen = new Set([chunk.fileName, ...chunk.imports]);
+        const scripts: HtmlTagDescriptor[] = [];
+        function preload(file: string) {
+          const dependency = bundle?.[file];
+          if (seen.has(file) || dependency?.type !== "chunk") return;
+          seen.add(file);
+          scripts.push({ tag: "link", attrs: { rel: "modulepreload", crossorigin: "", href: "./" + file } });
+          dependency.imports.forEach(preload);
+        }
+        preload(home.fileName);
+        return [
+          ...scripts,
+          ...Array.from(home.viteMetadata?.importedCss ?? [], file => ({
+            tag: "link", injectTo: "head" as const, attrs: { rel: "stylesheet", crossorigin: "", href: "./" + file },
+          })),
+        ];
+      },
+    },
+    { ...ocrSourcePlugin(), enforce: "pre" },
+    UnoCSS(),
+    vue(),
+    AutoImport({
+      imports: ["vue"],
+      dirs: ["src/composables"],
+      dts: "src/auto-imports.d.ts",
+      exclude: [/[\\/]node_modules[\\/]/, /[\\/]\.git[\\/]/, /[\\/]dist[\\/]/],
+    }),
+    Components({
+      globs: ["src/components/**/*.vue", "!src/components/reimbursement/**"],
+      resolvers: [RekaResolver()],
+      dts: "src/components.d.ts",
+      exclude: [/[\\/]node_modules[\\/]/, /[\\/]\.git[\\/]/, /[\\/]dist[\\/]/],
+    }),
+  ],
+  server: {
+    port: 5173,
+    open: true,
+    proxy: {
+      // PaddleOCR 官方异步 API 不带 CORS 头，浏览器开发期经本代理同源转发；
+      // 打包后的桌面端走 Rust 侧请求（lib.rs http_request），不经此代理。
+      "/vl-api": {
+        target: "https://paddleocr.aistudio-app.com",
+        changeOrigin: true,
+        rewrite: (p) => p.replace(/^\/vl-api/, ""),
+      },
+    },
+  },
+  build: {
+    // 显式要求构建前清空输出目录，防止旧 chunk 持续累积进 Tauri 打包产物。
+    emptyOutDir: true,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: "vue-runtime", test: /[/\\]node_modules[/\\](?:vue|@vue)[/\\]/ },
+            { name: "vendor-pdfjs", test: /[/\\]node_modules[/\\]pdfjs-dist[/\\]/ },
+            { name: "vendor-pdf-lib", test: /[/\\]node_modules[/\\](?:pdf-lib|@pdf-lib)[/\\]/ },
+            { name: "vendor-exceljs", test: /[/\\]node_modules[/\\]exceljs[/\\]/ },
+            { name: "vendor-xlsx", test: /[/\\]node_modules[/\\]xlsx[/\\]/ },
+            { name: "vendor-ocr", test: /[/\\]node_modules[/\\]@paddlejs/ },
+          ],
+        },
+      },
+    },
+  },
+  optimizeDeps: {
+    // 这些库体积大或含 worker，交给 Vite 预构建
+    include: ["pdfjs-dist", "pdf-lib", "xlsx", "@paddlejs-models/ocr"],
+    rolldownOptions: { plugins: [ocrSourcePlugin()] },
+  },
+});

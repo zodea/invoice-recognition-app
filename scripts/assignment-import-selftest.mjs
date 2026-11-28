@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {reviewAssignmentImport,applyAssignmentReview,persistAssignmentImport,buildAssignmentTemplate,parseAssignmentWorkbook} from '../src/lib/expense-assignment-import.js';
+import {reviewAssignmentImport,applyAssignmentReview,persistAssignmentImport,buildAssignmentTemplate,parseAssignmentWorkbook} from '../src/lib/expense-assignment-import.ts';
 const invoice={key:'26990000000000000001',number:'26990000000000000001',date:'2026-11-01',total:106,buyer:'测试公司',seller:'测试厂家',project:'旧工地',reimbursement:'已报销',verified:true,printed:true};
 const source={invoices:[{id:'invoice|2',number:invoice.number,date:invoice.date,total:106,buyer:'测试公司',seller:'测试厂家',allocation:'指定工地',project:'新工地',owner:'测试人',note:'用户确认'}],payments:[],allocations:[]};
 const dir={projects:['旧工地','新工地'],buyers:['测试公司'],allocations:['公司开支']};const ledger={[invoice.key]:invoice};
@@ -17,7 +17,7 @@ let savedLedger=ledger;assert.throws(()=>persistAssignmentImport(result,{previou
 console.log('归属导入预览、身份金额核对、精确工地、状态保护、重复候选、过期预览和写入回滚验证通过');
 
 const template=buildAssignmentTemplate(dir);assert.deepEqual(parseAssignmentWorkbook(template),{invoices:[],payments:[],allocations:[]},'空白模板不能生成业务数据');
-const {parsePaymentWorkbook}=await import('../src/lib/payment-records.js');assert.throws(()=>parsePaymentWorkbook(template),/批量导入归属/,'付款入口拒绝把归属模板当付款清单');
+const {parsePaymentWorkbook}=await import('../src/lib/payment-records.ts');assert.throws(()=>parsePaymentWorkbook(template),/批量导入归属/,'付款入口拒绝把归属模板当付款清单');
 const multi={...source,invoices:[{...source.invoices[0],allocation:'多工地分配',project:''}],allocations:[{kind:'发票',matchId:invoice.number,project:'新工地',total:40}]};
 const mr=reviewAssignmentImport(multi,ledger,[],dir);assert.equal(mr[0].canApply,true);assert.equal(mr[0].patch.projectAllocations[0].total,40,'允许未分配余额，不编造分摊');assert.throws(()=>applyAssignmentReview(mr,['invoice|2'],ledger,[],{...dir,projects:['旧工地']}),/工地档案/);
 assert.equal(reviewAssignmentImport({...multi,allocations:[...multi.allocations,...multi.allocations]},ledger,[],dir)[0].canApply,false,'不能悄悄覆盖重复分配工地');

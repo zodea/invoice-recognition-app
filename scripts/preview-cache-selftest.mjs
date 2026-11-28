@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { acquirePreview, discardFilePreviews, previewKey } from '../src/lib/preview-cache.js';
+import { acquirePreview, discardFilePreviews, previewKey } from '../src/lib/preview-cache.ts';
 
 const file = new Blob(['preview test']);
 const raw = URL.createObjectURL(file);

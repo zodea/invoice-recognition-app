@@ -1,20 +1,22 @@
 // 无浏览器自检：验证纯 JS 的命名 / 解析 / Excel 生成逻辑。
 // 运行：node scripts/selftest.mjs
 import assert from "node:assert";
-import fs from "node:fs";
 import * as XLSX from "xlsx";
-import { dateRangeLabel, archiveBaseName, safeSheetName } from "../src/lib/naming.js";
-import { parseDoc, findDate, findOrderNo, findCompany, parseItemLines } from "../src/lib/parse.js";
-import { parseVlToDocs, pickSupplier } from "../src/lib/vl-parse.js";
-import { buildWorkbookBytes } from "../src/lib/excel.js";
-import { parseInvoice, classifyDocType, isProbablyInvoiceText } from "../src/lib/invoice-parse.js";
-import { buildInvoiceWorkbookBytes } from "../src/lib/invoice-excel.js";
-import { exportWorkbookName, invoiceExportFileName, exportParentFolderName, invoiceFolderParts } from "../src/lib/invoice-export-package.js";
-import { buildPrintLayout } from "../src/lib/invoice-layout.js";
-import { applyInvoiceFilenameFallback, parseInvoiceFilename } from "../src/lib/invoice-filename.js";
-import { isDuplicateInvoice, markInvoiceDuplicates } from "../src/lib/invoice-dedupe.js";
-import { bigCategory, classifyReimburseKind, buildReimburseWorkbookBytes } from "../src/lib/invoice-reimburse.js";
-import { buildCurrentInputInvoiceReportBytes, buildHistoryReportBytes, historyStatus, importInputInvoiceRows, importInputInvoiceWorkbookBytes, ledgerStats, markPrintedInvoices, parseInputInvoiceRows, shouldDefaultExcludeByHistory } from "../src/lib/invoice-ledger.js";
+import { dateRangeLabel, archiveBaseName, safeSheetName } from "../src/lib/naming.ts";
+import { parseDoc, findDate, findOrderNo, findCompany, parseItemLines } from "../src/lib/parse.ts";
+import { parseVlToDocs, pickSupplier } from "../src/lib/vl-parse.ts";
+import { buildWorkbookBytes } from "../src/lib/excel.ts";
+import { parseInvoice, classifyDocType, isProbablyInvoiceText } from "../src/lib/invoice-parse.ts";
+import { buildInvoiceWorkbookBytes } from "../src/lib/invoice-excel.ts";
+import { exportWorkbookName, invoiceExportFileName, exportParentFolderName, invoiceFolderParts } from "../src/lib/invoice-export-package.ts";
+import { buildPrintLayout } from "../src/lib/invoice-layout.ts";
+import { applyInvoiceFilenameFallback, parseInvoiceFilename } from "../src/lib/invoice-filename.ts";
+import { isDuplicateInvoice, markInvoiceDuplicates } from "../src/lib/invoice-dedupe.ts";
+import { bigCategory, classifyReimburseKind } from "../src/lib/reimbursement-export/classification.ts";
+import { batchItem, planBooks } from "../src/lib/reimbursement-export/plan.ts";
+import { preset } from "../src/lib/reimbursement-export/template.ts";
+import { workbookBytes } from "../src/lib/reimbursement-export/workbook.ts";
+import { buildCurrentInputInvoiceReportBytes, buildHistoryReportBytes, historyStatus, importInputInvoiceRows, importInputInvoiceWorkbookBytes, ledgerStats, markPrintedInvoices, parseInputInvoiceRows, shouldDefaultExcludeByHistory } from "../src/lib/invoice-ledger.ts";
 import { PDFDocument } from "pdf-lib";
 
 let pass = 0;
@@ -183,7 +185,7 @@ ok("横向印刷单-名/单价/金额", r10.docs[0].items[0].name === "201不锈
 ok("横向印刷单-无误报待复核", !r10.docs[0].note);
 
 console.log("== 单价对比（issue #7）==");
-const pc = await import("../src/lib/price-compare.js");
+const pc = await import("../src/lib/price-compare.ts");
 // 归一化：厘→mm、×/x→*、全半角、去空格、大小写；规格写法差异归一致
 ok("归一化 厘→mm", pc.normalizeMaterial("9厘夹板") === "9mm夹板");
 ok("归一化 ×→*", pc.normalizeMaterial("8×6 美固钉") === "8*6美固钉");
@@ -261,9 +263,7 @@ const files = [
   },
 ];
 const bytes = buildWorkbookBytes(files);
-const out = "scripts/_selftest.xlsx";
-fs.writeFileSync(out, Buffer.from(bytes));
-const wb = XLSX.read(fs.readFileSync(out));
+const wb = XLSX.read(bytes);
 ok("含富丰工作表", wb.SheetNames.includes("广州富丰建材贸易有限公司"));
 ok("含待复核清单", wb.SheetNames.includes("待复核清单"));
 const ws = wb.Sheets["广州富丰建材贸易有限公司"];
@@ -271,7 +271,6 @@ const rows = XLSX.utils.sheet_to_json(ws, { header: 1 });
 ok("表头正确", rows[0][0] === "日期" && rows[0][2] === "材料名称" && rows[0][5] === "总价");
 ok("数据行-扎丝", rows.some((r) => r[2] === "电线辅筋扎丝" && r[5] === 30));
 ok("无章件进了待复核", XLSX.utils.sheet_to_json(wb.Sheets["待复核清单"], { header: 1 }).some((r) => String(r[3]).includes("无公司章")));
-fs.unlinkSync(out);
 
 console.log("== invoice parse ==");
 const invText = [
@@ -345,7 +344,7 @@ ok("空格版 发票号码", glyph.number === "26332000000000000001");
 ok("空格版 税率 13%（非 3%）", glyph.rate === "13%");
 
 console.log("== 分供方库（issue #6）==");
-const { normalizeCompanyName, coreCompanyName, matchSupplier, collectFromInvoices, sellerTaxNoFromRawText, importSuppliersWorkbookBytes, exportSuppliersWorkbookBytes } = await import("../src/lib/supplier-db.js");
+const { normalizeCompanyName, coreCompanyName, matchSupplier, collectFromInvoices, sellerTaxNoFromRawText, importSuppliersWorkbookBytes, exportSuppliersWorkbookBytes } = await import("../src/lib/supplier-db.ts");
 ok("归一化：去空格", normalizeCompanyName("兆鑫建 材") === "兆鑫建材");
 ok("归一化：去尾部(1)", normalizeCompanyName("佛山市测试乙建筑材料有限公司(1)") === "佛山市测试乙建筑材料有限公司");
 ok("核心名：去后缀", coreCompanyName("广州市测试甲建材有限公司").includes("测试甲"));
@@ -368,8 +367,8 @@ const imp = importSuppliersWorkbookBytes(reList, supXlsx);
 ok("Excel 导出→导入回读", imp.added === 1 && reList[0].name === "江门市测试戊电器有限公司" && reList[0].taxNo === "91111111BBBBBBBBBB");
 
 console.log("== VL 云识别解析（vl-parse）==");
-const vp = await import("../src/lib/vl-parse.js");
-const ov = await import("../src/lib/ocr-vl.js");
+const vp = await import("../src/lib/vl-parse.ts");
+const ov = await import("../src/lib/ocr-vl.ts");
 ok("VL job 响应解 data", ov.unwrapVlEnvelope({ code: 0, msg: "Success", data: { jobId: "job-1" } }).jobId === "job-1");
 ok("VL 状态响应解 extractProgress", ov.unwrapVlEnvelope({ data: { state: "running", extractProgress: { totalPages: 2, extractedPages: 1 } } }).extractProgress.totalPages === 2);
 const vlResultJson = ov.parseVlResultText(JSON.stringify({ result: { layoutParsingResults: [{ markdown: { text: "单页结果" } }] } }));
@@ -412,7 +411,7 @@ const vlLoose = vp.parseVlToDocs([["广州市测试甲建材有限公司送货�
 ok("VL 无表格→散行材料", vlLoose.docs[0].items.length === 2 && vlLoose.docs[0].itemsSource === "line");
 
 console.log("== 整理树（issue #5）==");
-const dt = await import("../src/lib/delivery-tree.js");
+const dt = await import("../src/lib/delivery-tree.ts");
 ok("文件名日期 2026.5.23", dt.dateFromFilename("2026.5.23测试甲.pdf") === "2026-05-23");
 ok("文件名日期 横杠", dt.dateFromFilename("2026-04-29佛山测试乙.png") === "2026-04-29");
 ok("无年份不猜", dt.dateFromFilename("5.10大沥浩臻.pdf") === "");
@@ -620,14 +619,19 @@ const rinv = [
   { fields: { buyer: "测试瑞航建设有限公司", seller: "B餐厅", category: "餐饮服务", service: "餐饮服务", taxKind: "普通发票", docType: "增值税发票", total: 50, date: "2026-05-02" } },
   { fields: { buyer: "广州市百信装饰工程有限公司", seller: "C公司", category: "日用品", service: "日用品", taxKind: "专用发票", docType: "增值税发票", total: 200, amount: 177, tax: 23, rate: "13%", date: "2026-05-03" } },
 ];
-const rbytes = buildReimburseWorkbookBytes(rinv);
-fs.writeFileSync("scripts/_reimb.xlsx", Buffer.from(rbytes));
-const rwb = XLSX.read(fs.readFileSync("scripts/_reimb.xlsx"));
-ok("报销含瑞航交接单", rwb.SheetNames.some((n) => n.includes("交接单-瑞航")));
-ok("报销含百信专票", rwb.SheetNames.some((n) => n.includes("专票-百信")));
-const hoSheet = XLSX.utils.sheet_to_json(rwb.Sheets[rwb.SheetNames.find((n) => n.includes("交接单-瑞航"))], { header: 1 });
-ok("瑞航交接单合计=150", hoSheet.some((r) => r[0] === "合计" && Number(r[2]) === 150));
-fs.unlinkSync("scripts/_reimb.xlsx");
+const financeTemplate = preset("finance");
+const financeBooks = planBooks(financeTemplate, rinv.map(inv => batchItem("invoice", inv, [])), "报销");
+const financeBook = async company => {
+  const book = financeBooks.find(b => b.name.includes(company));
+  ok(company+"公司独立工作簿", Boolean(book));
+  return XLSX.read(await workbookBytes(financeTemplate, book));
+};
+const rwb = await financeBook("瑞航");
+const bwb = await financeBook("百信");
+ok("报销含瑞航交接单", rwb.SheetNames.includes("交接单"));
+ok("报销含百信专票", bwb.SheetNames.some(n => n.includes("专票")));
+const hoSheet = XLSX.utils.sheet_to_json(rwb.Sheets["交接单"], { header: 1 });
+ok("瑞航交接单合计=150", hoSheet.some(r => r[0] === "合计" && Number(r[2]) === 150));
 
 // 字体混淆（ToUnicode 映射成空格/控制字符）：名称应判空，不能抓出乱码。
 const obf = parseInvoice("电子发票（普通发票） 发票号码：\n名称：     名称：   \n开票日期：");
@@ -667,17 +671,13 @@ ok("全量查询工作簿优先发票基础信息", importInputInvoiceWorkbookBy
 const printedLedger = markPrintedInvoices({}, [{ name: "p.pdf", include: true, fields: { number: "25312000000000000001", date: "2026-05-01", seller: "A公司", buyer: "B公司", total: 100 } }], { name: "测试打印", date: "2026-06-06" }).ledger;
 ok("打印后写入台账", historyStatus(printedLedger, { fields: { number: "25312000000000000001" } }).printed);
 const hbytes = buildHistoryReportBytes(printedLedger);
-fs.writeFileSync("scripts/_history.xlsx", Buffer.from(hbytes));
-const hwb = XLSX.read(fs.readFileSync("scripts/_history.xlsx"));
+const hwb = XLSX.read(hbytes);
 const hrows = XLSX.utils.sheet_to_json(hwb.Sheets["历史发票台账"], { header: 1 });
 ok("历史台账导出含已打印列", hrows[0].includes("是否已打印") && hrows.some((r) => r.includes("已打印")));
-fs.unlinkSync("scripts/_history.xlsx");
 const cbytes = buildCurrentInputInvoiceReportBytes([{ name: "p.pdf", include: true, systemNote: "", fields: { number: "25312000000000000001", date: "2026-05-01", seller: "A公司", buyer: "B公司", total: 100 } }], printedLedger);
-fs.writeFileSync("scripts/_current_input.xlsx", Buffer.from(cbytes));
-const cwb = XLSX.read(fs.readFileSync("scripts/_current_input.xlsx"));
+const cwb = XLSX.read(cbytes);
 const crows = XLSX.utils.sheet_to_json(cwb.Sheets["当前进项发票状态"], { header: 1 });
 ok("当前进项状态导出含历史已打印", crows[0].includes("历史已打印") && crows.some((r) => r.includes("已打印")));
-fs.unlinkSync("scripts/_current_input.xlsx");
 
 console.log("== invoice excel ==");
 const invoices = [
@@ -685,15 +685,13 @@ const invoices = [
   { name: "b.pdf", note: "", include: true, fields: { number: "124", dateText: "2026-03-10", seller: "广州富丰建材贸易有限公司", buyer: "买方B", amount: 100, tax: 6, total: 106, type: "电子发票" } },
 ];
 const ibytes = buildInvoiceWorkbookBytes(invoices);
-fs.writeFileSync("scripts/_inv.xlsx", Buffer.from(ibytes));
-const iwb = XLSX.read(fs.readFileSync("scripts/_inv.xlsx"));
+const iwb = XLSX.read(ibytes);
 ok("含开票明细表", iwb.SheetNames.includes("开票明细"));
 ok("含汇总账单表", iwb.SheetNames.includes("汇总账单"));
 const detailSheet = XLSX.utils.sheet_to_json(iwb.Sheets["开票明细"], { header: 1 });
 ok("发票 Excel 拆出票面备注/系统备注", detailSheet[0].includes("票面备注") && detailSheet[0].includes("系统备注") && detailSheet.some((r) => r.includes("票面A") && r.includes("已补录")));
 const sumSheet = XLSX.utils.sheet_to_json(iwb.Sheets["汇总账单"], { header: 1 });
 ok("汇总合计=406", sumSheet.some((r) => r[0] === "合计" && Number(r[4]) === 406));
-fs.unlinkSync("scripts/_inv.xlsx");
 
 console.log("== invoice export package ==");
 ok("整理导出文件名", invoiceExportFileName(invoices[0]) === "广州富丰建材贸易有限公司：2026-03-09=300.00元.pdf");

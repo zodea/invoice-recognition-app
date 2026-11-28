@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { invoiceTypeTags } from '../src/lib/invoice-type-tags.js';
+import { invoiceTypeTags } from '../src/lib/invoice-type-tags.ts';
 const labels = entry => invoiceTypeTags(entry).map(t=>t.label);
 assert.deepEqual(labels({type:'数电发票（普通发票）',typeLabel:'普通发票'}),['数电','普票']);
 assert.deepEqual(labels({type:'数电发票（通行费发票）',typeLabel:'普通发票'}),['数电','通行费','普票']);
@@ -8,7 +8,7 @@ assert.deepEqual(labels({type:'未分类的新票种'}),['未分类的新票种'
 assert.deepEqual(labels({}),[]);
 console.log('发票类型标签简化及去重验证通过');
 
-const { deductionDisplay, invoiceStatusTags } = await import('../src/lib/invoice-status-display.js');
+const { deductionDisplay, invoiceStatusTags } = await import('../src/lib/invoice-status-display.ts');
 assert.deepEqual(deductionDisplay({selectionTime:'2026-05-18 11:40:39',officialSelection:'未勾选'}),{label:'2026-05-18 11:40:39',hasTime:true,title:'已抵扣'});
 assert.equal(deductionDisplay({verified:true}).label,'已抵扣');
 assert.equal(deductionDisplay({selectionTime:'—',officialSelection:'未勾选'}).label,'未勾选');

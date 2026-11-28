@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { invoiceFolderParts, writeInvoiceExportPackage } from '../src/lib/invoice-export-package.js';
-import { invoiceProblems } from '../src/lib/invoice-review.js';
+import { invoiceFolderParts, writeInvoiceExportPackage } from '../src/lib/invoice-export-package.ts';
+import { invoiceProblems } from '../src/lib/invoice-review.ts';
 for (const [docType, folder] of [['行程单','行程单'],['医疗票据','医疗票据']]) {
   for (const buyer of ['', '测试购买方']) {
     for (const dims of [[], ['buyer'], ['buyer','type'], ['type','buyer'], ['seller','date','buyer']]) {

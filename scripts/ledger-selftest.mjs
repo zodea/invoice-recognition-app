@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import * as XLSX from "xlsx";
-import { buildHistoryReportBytes, deductionStatus, historyStatus, importInputInvoiceRows, importInputInvoiceWorkbookBytes, missingReimbursementFields, redInvoiceStatus } from "../src/lib/invoice-ledger.js";
-import { planLedgerMatches, syncLedgerMatches } from "../src/lib/ledger-matching.js";
+import { buildHistoryReportBytes, deductionStatus, historyStatus, importInputInvoiceRows, importInputInvoiceWorkbookBytes, missingReimbursementFields, redInvoiceStatus } from "../src/lib/invoice-ledger.ts";
+import { planLedgerMatches, syncLedgerMatches } from "../src/lib/ledger-matching.ts";
 
 const header = ["数电发票号码", "开票日期", "勾选状态", "金额", "税额", "有效抵扣税额", "票种", "票种标签", "勾选时间", "发票状态", "是否正数发票"];
 const rows = [header, ["26442000000000000001", "2026-03-19", "已勾选", "100", "13", "10", "专票", "增值税专用发票", "2026-05-18 11:40:39", "正常", "是"]];

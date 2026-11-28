@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { File, Blob } from 'node:buffer';
-import { recognizePaymentEvidenceFile } from '../src/lib/payment-evidence-import.js';
+import { recognizePaymentEvidenceFile } from '../src/lib/payment-evidence-import.ts';
 const img = new File(['x'], 'IMG_0001.png', {type:'image/png'});
 const imageResult = await recognizePaymentEvidenceFile(img,{recognizePages:async()=>['支付成功','收款人:虚构商户','2026-03-02','付款金额:90.00']});
 assert.equal(imageResult.file,img); assert.equal(imageResult.fields.total,90); assert.equal(imageResult.fields.seller,'虚构商户');

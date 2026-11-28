@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import * as XLSX from 'xlsx/xlsx.mjs';
-import {parsePaymentWorkbook, paymentDate} from '../src/lib/payment-records.js';
-import {reviewPaymentImport} from '../src/lib/payment-reconciliation.js';
+import {parsePaymentWorkbook, paymentDate} from '../src/lib/payment-records.ts';
+import {reviewPaymentImport} from '../src/lib/payment-reconciliation.ts';
 function book(rows,merges=[],date1904=false){const wb=XLSX.utils.book_new(); const ws=XLSX.utils.aoa_to_sheet(rows);ws['!merges']=merges;XLSX.utils.book_append_sheet(wb,ws,'虚构');wb.Workbook={WBProps:{date1904}};return XLSX.write(wb,{bookType:'xlsx',type:'array'});}
 const headers=['日期','收款名称','材料或费用名称','金额','实付金额'];
 const merge=[XLSX.utils.decode_range('A2:A3'),XLSX.utils.decode_range('B2:B3')];

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { activePaymentAttachments, paymentAttachmentItems } from '../src/lib/payment-attachments.js';
+import { activePaymentAttachments, paymentAttachmentItems } from '../src/lib/payment-attachments.ts';
 const original={name:'支付.png'},order={name:'订单.png'};
 const list=paymentAttachmentItems({evidenceHash:'old'}, {blob:original,name:'原始截图',supplements:[{blob:order,name:'订单图',kind:'订单详情',hash:'order'}]});
 assert.equal(list.length,2);assert.equal(list[0].blob,original);assert.equal(list[0].hash,'old');assert.equal(list[1].blob,order);assert.equal(list[1].kind,'订单详情');

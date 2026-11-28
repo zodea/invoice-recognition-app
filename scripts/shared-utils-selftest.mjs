@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { bytesToBase64, downloadBytes, fileHash, isPdf } from '../src/lib/file-utils.js';
-import { formatMoney } from '../src/lib/format.js';
-import { groupPdfTextLines } from '../src/lib/pdf-lines.js';
-import { pdfRenderScale } from '../src/lib/pdf-preview.js';
-import { isTauri } from '../src/lib/platform.js';
-import { saveBytesToChosenDir } from '../src/lib/invoice-export-package.js';
-import { paymentStore, pendingPaymentCount, needsPaymentEvidence } from '../src/lib/payment-store.js';
+import { bytesToBase64, downloadBytes, fileHash, isPdf } from '../src/lib/file-utils.ts';
+import { formatMoney } from '../src/lib/format.ts';
+import { groupPdfTextLines } from '../src/lib/pdf-lines.ts';
+import { pdfRenderScale } from '../src/lib/pdf-preview.ts';
+import { isTauri } from '../src/lib/platform.ts';
+import { saveBytesToChosenDir } from '../src/lib/invoice-export-package.ts';
+import { paymentStore, pendingPaymentCount, needsPaymentEvidence } from '../src/lib/payment-store.ts';
 
 const bytes = Uint8Array.from([99, 0, 128, 255, 42]);
 assert.equal(bytesToBase64(bytes.subarray(1, 4)), 'AID/');

@@ -10,10 +10,10 @@ try {
 await page.goto(process.env.BROWSER_TEST_URL || 'http://127.0.0.1:5173');
 await page.waitForFunction(()=>window.__inv?.invoiceStore);
 await page.evaluate(async bytes=>{
- const {invoiceStore:s}=await Promise.resolve(window.__inv);const {saveLedger}=await import('/src/lib/invoice-ledger.js');const {saveLedgerAttachment}=await import('/src/lib/ledger-attachments.js');
+ const {invoiceStore:s}=await Promise.resolve(window.__inv);const {saveLedger}=await import('/src/lib/invoice-ledger.ts');const {saveLedgerAttachment}=await import('/src/lib/ledger-attachments.ts');
  const a={key:'26990000000000000001',number:'26990000000000000001',date:'2026-11-01',buyer:'测试购买方公司',seller:'测试出行公司',type:'普通发票',docType:'增值税发票',amount:100,tax:6,total:106,reimbursement:'未核对'};const b={...a,key:'26990000000000000002',number:'26990000000000000002',amount:200,tax:12,total:212};s.ledger={[a.key]:a,[b.key]:b};saveLedger(s.ledger);
  const file=new File([new Uint8Array(bytes)],'fixture.pdf',{type:'application/pdf'});await saveLedgerAttachment(a.key,file);
- const {renderPdfPages}=await import('/src/lib/pdftext.js');
+ const {renderPdfPages}=await import('/src/lib/pdftext.ts');
  s.invoices.push({id:'draft',name:'draft.pdf',blob:file,fields:{...a,number:'26990000000000000003',seller:'',amount:50,tax:3,total:53},status:'done',renderedPages:await renderPdfPages(file,{maxPages:1}),pages:[],include:false,history:{},rotation:0,pageCount:1});s.selectedId='draft';
 },bytes);
 await page.waitForTimeout(300);
@@ -52,7 +52,7 @@ await workspacePrint.getByText(/缺少销售方/).waitFor();
 await workspacePrint.getByRole('button',{name:'跳回修正'}).click();
 await workspacePrint.waitFor({state:'hidden'});
 if (await printSelection.isChecked()) await printSelection.uncheck();
-await page.evaluate(async ()=>{const {savePayments}=await import('/src/lib/payment-store.js');savePayments([{id:'drawer-fixture',date:'2026-11-02',seller:'凭证抽屉测试',total:105,evidenceConfirmed:false,reimbursement:'未核对'}]);});
+await page.evaluate(async ()=>{const {savePayments}=await import('/src/lib/payment-store.ts');savePayments([{id:'drawer-fixture',date:'2026-11-02',seller:'凭证抽屉测试',total:105,evidenceConfirmed:false,reimbursement:'未核对'}]);});
 await page.getByRole('button',{name:/付款清单与截图/}).click();
 const paymentDrawer=page.getByRole('dialog',{name:'付款清单与凭证截图'});
 await paymentDrawer.getByRole('heading',{name:'付款记录',exact:true}).waitFor();
@@ -63,7 +63,7 @@ await paymentDrawer.waitFor({state:'hidden'});
 await page.getByRole('button',{name:/付款清单与截图/}).click();
 await paymentDrawer.getByRole('heading',{name:'付款核对',exact:true}).waitFor();
 await paymentDrawer.getByRole('button',{name:'关闭付款工作台'}).click();
-await page.evaluate(async ()=>{const {savePayments}=await import('/src/lib/payment-store.js');savePayments([]);});
+await page.evaluate(async ()=>{const {savePayments}=await import('/src/lib/payment-store.ts');savePayments([]);});
 if (process.env.BROWSER_TEST_WORKSPACE_SCREENSHOT) await page.screenshot({path:process.env.BROWSER_TEST_WORKSPACE_SCREENSHOT});
 await page.locator('.invoice-detail').getByLabel('价税合计').hover();
 await page.getByRole('tooltip',{name:''}).getByText('伍拾叁元整').waitFor();
@@ -247,7 +247,7 @@ assert.equal(await projects.getByRole('button',{name:'选择项目 测试工地�
 await projects.getByRole('button',{name:'关闭',exact:true}).click();
 const linked = await page.evaluate(async () => {
   const {invoiceStore:s, invoiceActions:a} = window.__inv;
-  const {paymentStore,savePayments} = await import('/src/lib/payment-store.js');
+  const {paymentStore,savePayments} = await import('/src/lib/payment-store.ts');
   const nextNumber='26992222222222222222';
   const fields={docType:'增值税发票',type:'普通发票',buyer:'测试购买方公司',seller:'出行测试公司',date:'2026-11-18',total:50,amount:50,tax:0,number:nextNumber};
   const draft=(id,fields,text) => ({id,name:id+'.pdf',blob:new File([id],id+'.pdf'),fields,rawText:text,status:'done',pages:[],renderedPages:[],include:false});

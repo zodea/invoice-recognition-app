@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import {parseInvoice} from '../src/lib/invoice-parse.js';
-import {intakeDecision} from '../src/lib/invoice-intake.js';
+import {parseInvoice} from '../src/lib/invoice-parse.ts';
+import {intakeDecision} from '../src/lib/invoice-intake.ts';
 assert.equal(parseInvoice('顺丰快递邮寄明细\n对应发票号码:26990000000000000001\n寄件日期2026年11月1日\n合计 106.00').docType,'快递邮寄明细','快递明细识别为附件，不能当作新增费用');
 assert.equal(intakeDecision({status:'done',fields:{docType:'行程单'}},[]).state,'supplement','行程单使用直接保存附件入口');
-const {supplementInvoiceCandidates,saveInvoiceSupplement,reconcileInvoiceSupplements,linkInvoiceSupplement}=await import('../src/lib/invoice-supplements.js');
+const {supplementInvoiceCandidates,saveInvoiceSupplement,reconcileInvoiceSupplements,linkInvoiceSupplement}=await import('../src/lib/invoice-supplements.ts');
 const entry={key:'26990000000000000001',number:'26990000000000000001',date:'2026-11-01',total:106,buyer:'测试购买方',seller:'测试出行公司',reimbursement:'已报销'};
 const doc={name:'2026-11-01-测试出行公司-106.00元-行程单.pdf',fields:{docType:'行程单',date:'2026-11-01',total:106},file:new Blob(['虚构附件'])};
 assert.equal(supplementInvoiceCandidates(doc,{a:entry})[0].strong,true,'日期金额及文件名明确商户唯一对应即可自动挂附件');

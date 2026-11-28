@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import * as XLSX from 'xlsx/xlsx.mjs';
-import { parsePaymentWorkbook } from '../src/lib/payment-records.js';
-import { reviewPaymentImport, paymentEvidenceCandidates } from '../src/lib/payment-reconciliation.js';
-import { paymentRange, reconcileEvidenceTransactions } from '../src/lib/payment-transactions.js';
-import { needsPaymentEvidence, countPaymentExpense } from '../src/lib/payment-store.js';
+import { parsePaymentWorkbook } from '../src/lib/payment-records.ts';
+import { reviewPaymentImport, paymentEvidenceCandidates } from '../src/lib/payment-reconciliation.ts';
+import { paymentRange, reconcileEvidenceTransactions } from '../src/lib/payment-transactions.ts';
+import { needsPaymentEvidence, countPaymentExpense } from '../src/lib/payment-store.ts';
 
 function workbook(format, epoch=false) {
   const book=XLSX.utils.book_new(), sheet=XLSX.utils.aoa_to_sheet([]);

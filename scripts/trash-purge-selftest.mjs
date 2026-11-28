@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { ledgerTrashKey, readLedgerTrashForChange } from '../src/lib/ledger-trash.js';
-import { planTrashPurge, persistTrashPurge, readTrashCleanupQueue, cleanupPurgedAttachments } from '../src/lib/ledger-trash-purge.js';
+import { ledgerTrashKey, readLedgerTrashForChange } from '../src/lib/ledger-trash.ts';
+import { planTrashPurge, persistTrashPurge, readTrashCleanupQueue, cleanupPurgedAttachments } from '../src/lib/ledger-trash-purge.ts';
 
 const records = [
   { id: 'a1', key: 'a', entry: { total: 100 } },

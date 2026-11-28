@@ -1,9 +1,10 @@
+import { installAppStorage } from '../src/lib/app-storage.ts';
 import assert from 'node:assert/strict';
 import * as XLSX from 'xlsx';
-import { moneyCents, withProjectAllocation, projectAllocationState, projectExpenseRows, projectNames } from '../src/lib/invoice-allocation.js';
-import { expenseSummary } from '../src/lib/expense-summary.js';
-import { buildHistoryReportBytes, importInputInvoiceRows, missingReimbursementFields, ledgerStats, saveLedger, loadLedger } from '../src/lib/invoice-ledger.js';
-import { importExpenseWorkbook } from '../src/lib/expense-import.js';
+import { moneyCents, withProjectAllocation, projectAllocationState, projectExpenseRows, projectNames } from '../src/lib/invoice-allocation.ts';
+import { expenseSummary } from '../src/lib/expense-summary.ts';
+import { buildHistoryReportBytes, importInputInvoiceRows, missingReimbursementFields, ledgerStats, saveLedger, loadLedger } from '../src/lib/invoice-ledger.ts';
+import { importExpenseWorkbook } from '../src/lib/expense-import.ts';
 
 const entry = { key: '26310000000000000688', number: '26310000000000000688', date: '2026-11-08', seller: '示例建材', buyer: '示例建筑', total: 12000, tax: 1000, validTax: 900, project: '滨江', allocation: '指定工地', reimbursement: '已报销', reimbursementDate: '2026-11-09', purpose: '材料', reimburser: '甲' };
 const multi = withProjectAllocation(entry, { mode: 'multi', rows: [{project:'滨江',total:'6000.00',remark:'主体材料'}, {project:'城南',total:'4000'}, {project:'科创园',total:2000}] });
@@ -57,7 +58,7 @@ assert.equal(expenseSummary([entry])[0].total,12000);
 assert.equal(expenseSummary([{...entry,allocation:'加油'}])[0].project,'加油');
 
 const storage=new Map();
-globalThis.localStorage={getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value)};
+installAppStorage({getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value)});
 saveLedger({[multi.key]:multi});
 assert.deepEqual(loadLedger()[multi.key],multi);
 const bytes=buildHistoryReportBytes({[multi.key]:multi});

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {paymentEvidenceExportPlan,writePaymentEvidenceCopies} from '../src/lib/payment-evidence-export.js';
+import {paymentEvidenceExportPlan,writePaymentEvidenceCopies} from '../src/lib/payment-evidence-export.ts';
 const a=new Blob(['pay'],{type:'image/png'}),b=new Blob(['order'],{type:'application/pdf'});
 const record={id:'fictional',date:'2026-03-02',seller:'测试商户',total:105};
 const single=paymentEvidenceExportPlan(record,[{name:'raw.png',kind:'付款凭证',blob:a}]);

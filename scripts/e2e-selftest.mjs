@@ -4,10 +4,10 @@ import { extractText } from "./lib/pdf-text.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseInvoice, classifyDocType, isProbablyInvoiceText } from "../src/lib/invoice-parse.js";
-import { applyInvoiceFilenameFallback } from "../src/lib/invoice-filename.js";
-import { markInvoiceDuplicates } from "../src/lib/invoice-dedupe.js";
-import { invoiceExportFileName, exportParentFolderName, invoiceFolderParts } from "../src/lib/invoice-export-package.js";
+import { parseInvoice, classifyDocType, isProbablyInvoiceText } from "../src/lib/invoice-parse.ts";
+import { applyInvoiceFilenameFallback } from "../src/lib/invoice-filename.ts";
+import { markInvoiceDuplicates } from "../src/lib/invoice-dedupe.ts";
+import { invoiceExportFileName, exportParentFolderName, invoiceFolderParts } from "../src/lib/invoice-export-package.ts";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 

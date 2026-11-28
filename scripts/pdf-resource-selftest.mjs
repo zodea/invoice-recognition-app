@@ -5,7 +5,7 @@ import { registerHooks } from 'node:module';
 const mockModule = 'data:text/javascript,' + encodeURIComponent(`
   export const GlobalWorkerOptions = {};
   export function getDocument() {
-    return globalThis.__pdfTestOpen?.() || { promise: Promise.resolve(globalThis.__pdfTestDocument) };
+    return globalThis.__pdfTestOpen?.() || { promise: Promise.resolve(globalThis.__pdfTestDocument), destroy: () => globalThis.__pdfTestDocument.destroy() };
   }
 `);
 let engineRequested = false;
@@ -16,7 +16,7 @@ const hooks = registerHooks({
     return { url: mockModule, shortCircuit: true };
   },
 });
-const { extractPdfText, renderPdfPages } = await import('../src/lib/pdftext.js');
+const { extractPdfText, renderPdfPages } = await import('../src/lib/pdftext.ts');
 assert.equal(engineRequested, false, '加载预览模块时应保持 PDF.js 未加载');
 
 let destroyed = 0, cleaned = 0, canceled = 0;
@@ -88,7 +88,7 @@ try {
     peak = Math.max(peak, ++active);
     const destroy = async () => { await new Promise(resolve => originalTimeout(resolve, 1)); active--; };
     if (opened === 1) return { promise: Promise.reject(Error('invalid PDF')), destroy };
-    return { promise: Promise.resolve({ numPages: 0, destroy }) };
+    return { promise: Promise.resolve({ numPages: 0 }), destroy };
   };
   const mixed = Array.from({ length: 200 }, (_, i) => i % 2 ? renderPdfPages(file) : extractPdfText(file));
   const controller = new AbortController();

@@ -4,14 +4,31 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/png" href="/src/assets/receipt-icon.png" />
+    <style>
+      body{margin:0}
+      .startup-shell{display:grid;grid-template-columns:208px minmax(0,1fr);height:100dvh;background:#f8fafc;font:14px system-ui,sans-serif;color:#526072}
+      .startup-sidebar{padding:18px 14px;background:white;border-right:1px solid #dee4eb}
+      .startup-box,.startup-list{background:#e7ebef;border-radius:5px}
+      .startup-brand{height:34px;width:76%;margin-bottom:34px}
+      .startup-nav{height:255px;background:repeating-linear-gradient(to bottom,#e7ebef 0 22px,transparent 22px 42px)}
+      .startup-main{padding:18px;display:flex;flex-direction:column;gap:18px}
+      .startup-tools{width:64%;height:48px}
+      .startup-list{height:clamp(180px,48vh,480px);background:repeating-linear-gradient(to bottom,#eaedf1 0 38px,transparent 38px 50px)}
+      .startup-message{margin-top:auto}
+      @media(max-width:700px){.startup-shell{grid-template-columns:60px minmax(0,1fr)}}
+    @media (prefers-reduced-motion:no-preference){.startup-box,.startup-list{animation:startup-pulse 1.5s ease-in-out infinite alternate}@keyframes startup-pulse{to{opacity:.58}}}
+    </style>
     <title>送货单扫描识别整理</title>
   </head>
   <body>
-    <div id="app"><p class="startup-message" role="status">正在打开本地数据…</p></div>
+    <div id="app"><div class="startup-shell">
+      <aside class="startup-sidebar" aria-hidden="true"><div class="startup-box startup-brand"></div><div class="startup-nav"></div></aside>
+      <main class="startup-main"><div class="startup-box startup-tools" aria-hidden="true"></div><div class="startup-list" aria-hidden="true"></div><p class="startup-message" role="status">正在打开本地数据…</p></main>
+    </div></div>
     <!-- PaddleOCR(OpenCV/Emscripten) 期望存在全局 Module，提前补上避免 ReferenceError -->
     <script>
       window.Module = window.Module || {};
     </script>
-    <script type="module" src="/src/main.js"></script>
+    <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

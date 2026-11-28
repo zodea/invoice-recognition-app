@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { PDFDocument, PDFName, StandardFonts } from 'pdf-lib';
-import { buildPrintLayout } from '../src/lib/invoice-layout.js';
+import { buildPrintLayout } from '../src/lib/invoice-layout.ts';
 import { extractText } from './lib/pdf-text.mjs';
 
 const original = await PDFDocument.create();

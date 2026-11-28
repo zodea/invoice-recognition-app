@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { paymentEvidenceCandidates, reviewPaymentImport } from '../src/lib/payment-reconciliation.js';
+import { paymentEvidenceCandidates, reviewPaymentImport } from '../src/lib/payment-reconciliation.ts';
 const record = { id: 'batch.xlsx|sheet|3', date: '2026-06-01', seller: '测试商户', total: 74, payer: '赵东', project: '工地', purpose: '材料' };
 const files = [{ name: 'a.png', fields: {date:'2026-06-01', seller:'测试商户', total:74} }, { name: 'b.pdf', fields: {date:'2026-06-01', seller:'另一商户', total:74} }, { name: 'c.png', fields: {date:'2026-06-02', seller:'测试商户', total:74} }];
 assert.equal(paymentEvidenceCandidates(record, [{name:'2026-06-01-测试商户-74.00元.png'}]).length, 0);

@@ -1,7 +1,8 @@
+import { installAppStorage } from '../src/lib/app-storage.ts';
 import assert from 'node:assert/strict';
-import { moveLedgerToTrash, restoreLedgerFromTrash, persistLedgerTransition, loadLedgerTrash, readLedgerTrashForChange } from '../src/lib/ledger-trash.js';
+import { moveLedgerToTrash, restoreLedgerFromTrash, persistLedgerTransition, loadLedgerTrash, readLedgerTrashForChange } from '../src/lib/ledger-trash.ts';
 import { createRenderer } from 'vue';
-import { useConfirmation } from '../src/composables/useConfirmation.js';
+import { useConfirmation } from '../src/composables/useConfirmation.ts';
 
 assert.throws(()=>readLedgerTrashForChange({getItem:()=>'{invalid'}));
 assert.throws(()=>readLedgerTrashForChange({getItem:()=>'{"unexpected":true}'}));
@@ -62,8 +63,8 @@ assert.deepEqual(active,ledger);
 assert.equal(cleanupFailure.trash.length,1);
 assert.ok(cleanupFailure.warning);
 
-globalThis.localStorage=storage;
-const {directory,saveDirectory,deleteArchive,restoreArchive,suggestAllocation,purgeDeletedArchives}=await import('../src/lib/expense-directory.js');
+installAppStorage(storage);
+const {directory,saveDirectory,deleteArchive,restoreArchive,suggestAllocation,purgeDeletedArchives}=await import('../src/lib/expense-directory.ts');
 saveDirectory({...directory,buyers:['公司甲'],projects:['工地甲'],rules:[{seller:'厂家甲',buyer:'公司甲',project:'工地甲'}]});
 deleteArchive('buyers','公司甲');
 assert.deepEqual(directory.buyers,[]);

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { reactive } from 'vue';
-import { createBuyerChecker, matchesBuyerCheck } from '../src/lib/invoice-buyer-check.js';
-import { expenseOptions } from '../src/lib/expense-options.js';
-import { useBuyerCheck } from '../src/composables/useBuyerCheck.js';
-import { directory } from '../src/lib/expense-directory.js';
+import { createBuyerChecker, matchesBuyerCheck } from '../src/lib/invoice-buyer-check.ts';
+import { expenseOptions } from '../src/lib/expense-options.ts';
+import { useBuyerCheck } from '../src/composables/useBuyerCheck.ts';
+import { directory } from '../src/lib/expense-directory.ts';
 
 const buyer = '广东测试（广州）工程有限公司';
 const check = createBuyerChecker([buyer]);

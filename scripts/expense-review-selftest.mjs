@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import * as XLSX from 'xlsx';
-import {importExpenseWorkbook} from '../src/lib/expense-import.js';
-import {invoiceProblems} from '../src/lib/invoice-review.js';
-import {parsePaymentWorkbook,paymentDate,paymentDuplicate,allocationKind} from '../src/lib/payment-records.js';
-import {paymentEvidenceCandidates} from '../src/lib/payment-reconciliation.js';
-import {recordInvoices,missingReimbursementFields} from '../src/lib/invoice-ledger.js';
+import {importExpenseWorkbook} from '../src/lib/expense-import.ts';
+import {invoiceProblems} from '../src/lib/invoice-review.ts';
+import {parsePaymentWorkbook,paymentDate,paymentDuplicate,allocationKind} from '../src/lib/payment-records.ts';
+import {paymentEvidenceCandidates} from '../src/lib/payment-reconciliation.ts';
+import {recordInvoices,missingReimbursementFields} from '../src/lib/invoice-ledger.ts';
 function workbook(rows,merges=[]){const w=XLSX.utils.book_new(),s=XLSX.utils.aoa_to_sheet(rows);s['!merges']=merges;XLSX.utils.book_append_sheet(w,s,'测试');return XLSX.write(w,{type:'array'});}
 const n='26442000000000000001',bytes=workbook([['发票号码','金额','发票日期'],[n,100,'2026/6/1']]);
 assert.equal(importExpenseWorkbook({},bytes).added,0);

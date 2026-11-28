@@ -71,7 +71,7 @@ async function checkBrowser() {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   try {
-    await page.route('**/src/lib/payment-evidence-import.js*', route => route.fulfill({
+    await page.route('**/src/lib/payment-evidence-import.ts*', route => route.fulfill({
       contentType: 'text/javascript',
       body: `export async function recognizePaymentEvidenceFile(file, { onProgress }) {
         const index = ++window.drawerRecognized;
@@ -174,8 +174,8 @@ async function checkBrowser() {
     await queue.getByText('235 / 235',{exact:true}).waitFor();
     // Add a saved record and a real persisted attachment to check the gallery and the editable record path.
     await page.evaluate(async () => {
-      const { savePayments } = await import('/src/lib/payment-store.js');
-      const { linkPaymentFile } = await import('/src/lib/payment-attachments.js');
+      const { savePayments } = await import('/src/lib/payment-store.ts');
+      const { linkPaymentFile } = await import('/src/lib/payment-attachments.ts');
       const row = { id: 'payment-drawer-synthetic', date:'2025-08-08', seller:'测试商户', total:174, reimbursement:'未核对' };
       const canvas = document.createElement('canvas');
       const blob = await new Promise(resolve => canvas.toBlob(resolve));
@@ -202,7 +202,7 @@ async function checkBrowser() {
     await queue.waitFor();
     await dialog.getByRole('button',{name:/返回付款记录/}).click();
     await dialog.getByRole('button',{name:'保存核对结果'}).click();
-    const readStored = () => page.evaluate(async () => (await import('/src/lib/payment-store.js')).paymentStore.rows);
+    const readStored = () => page.evaluate(async () => (await import('/src/lib/payment-store.ts')).paymentStore.rows);
     assert.equal((await readStored())[0].total,174);
     assert.equal((await readStored()).length,1);
     await dialog.getByRole('button',{name:'清空本次预览'}).click();

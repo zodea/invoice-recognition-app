@@ -1,5 +1,3 @@
-import { readFile } from 'node:fs/promises';
-
 const ocrEntry = /[\\/]@paddlejs-models[\\/]ocr[\\/]lib[\\/]index\.js$/;
 
 // The locked PaddleOCR 1.2.4 package ships only a bundled recognizer. It
@@ -22,24 +20,11 @@ export function reuseOcrSourceImage(source) {
   return source;
 }
 
-export function ocrProductionPlugin() {
+export function ocrSourcePlugin() {
   return {
     name: 'paddle-ocr-reuse-source',
-    enforce: 'pre',
     transform(code, id) {
       if (ocrEntry.test(id)) return { code: reuseOcrSourceImage(code), map: null };
-    },
-  };
-}
-
-export function ocrPrebundlePlugin() {
-  return {
-    name: 'paddle-ocr-reuse-source',
-    setup(build) {
-      build.onLoad({ filter: ocrEntry }, async ({ path }) => ({
-        contents: reuseOcrSourceImage(await readFile(path, 'utf8')),
-        loader: 'js',
-      }));
     },
   };
 }

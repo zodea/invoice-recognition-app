@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { intakeDecision, intakeFingerprint, canEnterLedger, planRecognizedInvoice } from '../src/lib/invoice-intake.js';
-import { buildReceiptPayment, transferReceipt } from '../src/lib/receipt-transfer.js';
+import { intakeDecision, intakeFingerprint, canEnterLedger, planRecognizedInvoice } from '../src/lib/invoice-intake.ts';
+import { buildReceiptPayment, transferReceipt } from '../src/lib/receipt-transfer.ts';
 
 const buyers = ['测试公司'];
 const valid = { name:'fixture.pdf', status:'done', fields:{number:'26440000000000000001',buyer:'测试公司',seller:'测试厂家',date:'2026-11-11',type:'普通发票',docType:'增值税发票',amount:100,tax:6,total:106} };

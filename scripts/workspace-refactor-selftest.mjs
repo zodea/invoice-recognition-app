@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import * as XLSX from 'xlsx/xlsx.mjs';
-import { toChineseUpper } from '../src/lib/chinese-money.js';
-import { intakeFile, isSystemFile } from '../src/lib/fileIntake.js';
-import { parseInvoice } from '../src/lib/invoice-parse.js';
-import { applyInvoiceFilenameFallback, parseInvoiceFilename } from '../src/lib/invoice-filename.js';
-import { recoverMedicalReceiptNumber, shouldRetryMedicalNumber } from '../src/lib/invoice-medical-ocr.js';
-import { buildCheckedInvoiceWorkbook, invoiceWorkbooksWithoutExportCopies, readInvoiceSourceWorkbook } from '../src/lib/invoiceExcelImport.js';
-import { matchInvoiceFiles, sameInvoiceNumber } from '../src/lib/invoiceFileMatcher.js';
-import { coveredTruncatedTransactions } from '../src/lib/payment-transactions.js';
-import { paymentEvidenceCandidates } from '../src/lib/payment-reconciliation.js';
+import { toChineseUpper } from '../src/lib/chinese-money.ts';
+import { intakeFile, isSystemFile } from '../src/lib/fileIntake.ts';
+import { parseInvoice } from '../src/lib/invoice-parse.ts';
+import { applyInvoiceFilenameFallback, parseInvoiceFilename } from '../src/lib/invoice-filename.ts';
+import { recoverMedicalReceiptNumber, shouldRetryMedicalNumber } from '../src/lib/invoice-medical-ocr.ts';
+import { buildCheckedInvoiceWorkbook, invoiceWorkbooksWithoutExportCopies, readInvoiceSourceWorkbook } from '../src/lib/invoiceExcelImport.ts';
+import { matchInvoiceFiles, sameInvoiceNumber } from '../src/lib/invoiceFileMatcher.ts';
+import { coveredTruncatedTransactions } from '../src/lib/payment-transactions.ts';
+import { paymentEvidenceCandidates } from '../src/lib/payment-reconciliation.ts';
 
 assert.equal(toChineseUpper('0'), '零元整');
 assert.equal(toChineseUpper('-10,001.08'), '负壹万零壹元零捌分');

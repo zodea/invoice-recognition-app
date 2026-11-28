@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { centerPreviewAt, previewCenter, visiblePreviewRegion } from '../src/lib/preview-navigation.js';
+import { centerPreviewAt, previewCenter, visiblePreviewRegion } from '../src/lib/preview-navigation.ts';
 
 const viewport = { left: 100, top: 100, width: 400, height: 300 };
 assert.deepEqual(visiblePreviewRegion(viewport, { left: 150, top: 120, width: 200, height: 200 }), { x: 0, y: 0, width: 1, height: 1 }, '居中留白时框住整张票面');

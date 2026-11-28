@@ -1,10 +1,11 @@
+import { installAppStorage } from '../src/lib/app-storage.ts';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import * as XLSX from 'xlsx';
 import { CFB } from 'xlsx/xlsx.mjs';
-import { emptySupplier, importSuppliersWorkbookBytes, exportSuppliersWorkbookBytes, matchSupplierExact, saveSuppliers, supplierStore } from '../src/lib/supplier-db.js';
-import { SUPPLIER_TYPES, IMPORT_FIELDS, supplierFields, supplierAttachmentGroups } from '../src/lib/supplier-schema.js';
-import { withSupplierTemplateOptions } from '../src/lib/supplier-template.js';
+import { emptySupplier, importSuppliersWorkbookBytes, exportSuppliersWorkbookBytes, matchSupplierExact, saveSuppliers, supplierStore } from '../src/lib/supplier-db.ts';
+import { SUPPLIER_TYPES, IMPORT_FIELDS, supplierFields, supplierAttachmentGroups } from '../src/lib/supplier-schema.ts';
+import { withSupplierTemplateOptions } from '../src/lib/supplier-template.ts';
 function bytes(rows){const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(rows),'分供方');return XLSX.write(wb,{type:'array',bookType:'xlsx'});}
 const list=[];
 const names=SUPPLIER_TYPES.map((_,i)=>'测试分供方'+i);
@@ -24,8 +25,8 @@ const same=[{...emptySupplier(),name:'甲公司',aliases:['相同简称']},{...e
 assert.equal(supplierFields('甲供材分供方').length,4);assert.equal(supplierFields('零星供应商').find(f=>f.key==='legalPerson').required,false);
 assert.deepEqual(supplierAttachmentGroups('房东').map(g=>g.label),['身份证复印件','产权证明']);
 saveSuppliers(old);assert.equal(supplierStore.list.length,1);
-globalThis.localStorage={getItem(){return null;},setItem(){throw new Error('模拟磁盘已满');}};
-assert.throws(()=>saveSuppliers([]),/保存失败/);assert.equal(supplierStore.list.length,1);delete globalThis.localStorage;
+installAppStorage({getItem(){return null;},setItem(){throw new Error('模拟磁盘已满');}});
+assert.throws(()=>saveSuppliers([]),/保存失败/);assert.equal(supplierStore.list.length,1);installAppStorage();
 const template=fs.readFileSync(new URL('../src/assets/supplier-import.xlsx',import.meta.url));
 const populated=withSupplierTemplateOptions(template,{projects:['工地甲','工地&乙'],suppliers:[{name:'上级甲'},{name:'上级<乙>'}]});
 const wb=XLSX.read(populated,{type:'array'});assert.equal(wb.Sheets['选项字典'].F2.v,'工地甲');assert.equal(wb.Sheets['选项字典'].F3.v,'工地&乙');assert.equal(wb.Sheets['选项字典'].G3.v,'上级<乙>');

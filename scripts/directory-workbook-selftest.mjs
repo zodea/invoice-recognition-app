@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import * as XLSX from 'xlsx/xlsx.mjs';
-import { archiveKinds, exportDirectoryWorkbook, readDirectoryWorkbook, mergeDirectoryWorkbook } from '../src/lib/directory-workbook.js';
-import { expenseSummary } from '../src/lib/expense-summary.js';
-import { searchSupplementInvoices, supplementInvoiceCandidates } from '../src/lib/invoice-supplements.js';
+import { archiveKinds, exportDirectoryWorkbook, readDirectoryWorkbook, mergeDirectoryWorkbook } from '../src/lib/directory-workbook.ts';
+import { expenseSummary } from '../src/lib/expense-summary.ts';
+import { searchSupplementInvoices, supplementInvoiceCandidates } from '../src/lib/invoice-supplements.ts';
 
 const blank = () => ({ ...Object.fromEntries(Object.keys(archiveKinds).map(k => [k, []])), rules: [], deletedArchives: [] });
 const original = blank();

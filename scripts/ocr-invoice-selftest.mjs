@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
-import { downscaleImageForOcr } from '../src/lib/ocr.js';
-import { paymentScreenshotDraft } from '../src/lib/invoice-filename.js';
+import { downscaleImageForOcr } from '../src/lib/ocr.ts';
+import { paymentScreenshotDraft } from '../src/lib/invoice-filename.ts';
 
 const drawn = [];
 globalThis.document = { createElement: () => ({ getContext: () => ({ drawImage: (...args) => drawn.push(args) }) }) };
@@ -35,16 +35,16 @@ globalThis.fixture = {
 };
 const mocks = {
   './lib/ocr': 'export const {recognizePages,recognizePageRegion}=globalThis.fixture; export const yieldToBackground=()=>Promise.resolve();',
-  './lib/pdftext.js': 'export const {extractPdfText,renderPdfPages}=globalThis.fixture;',
-  './lib/image-utils.js': 'export const imgNaturalSize=()=>({}); export const rotateImageUrl=u=>u;',
-  './lib/ocr-cache.js': 'export const {getOcrCache,putOcrCache}=globalThis.fixture;',
+  './lib/pdftext.ts': 'export const {extractPdfText,renderPdfPages}=globalThis.fixture;',
+  './lib/image-utils.ts': 'export const imgNaturalSize=()=>({}); export const rotateImageUrl=u=>u;',
+  './lib/ocr-cache.ts': 'export const {getOcrCache,putOcrCache}=globalThis.fixture;',
 };
 const hooks = registerHooks({ resolve(spec, context, next) {
   if (Object.hasOwn(mocks,spec)) return { url: 'data:text/javascript,' + encodeURIComponent(mocks[spec]), shortCircuit: true };
-  if (spec.startsWith('.') && !/\.\w+$/.test(spec)) return next(spec + '.js',context);
+  if (context.parentURL?.startsWith(new URL('../src/', import.meta.url).href) && spec.startsWith('.') && !/\.\w+$/.test(spec)) return next(spec + '.ts',context);
   return next(spec,context);
 }});
-const { invoiceActions: actions, invoiceStore: store } = await import('../src/invoiceStore.js');
+const { invoiceActions: actions, invoiceStore: store } = await import('../src/invoiceStore.ts');
 
 async function add(name, bytes) {
   await actions.addFiles([new File([bytes], name, { type: 'application/pdf' })]);

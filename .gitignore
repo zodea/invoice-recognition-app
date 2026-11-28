@@ -7,6 +7,9 @@ node_modules/
 dist/
 public/pdf.worker.min.mjs
 public/cmaps/
+public/standard_fonts/
+public/wasm/
+public/iccs/
 
 # Tauri/Rust build output
 src-tauri/target/
@@ -61,4 +64,6 @@ public/octest/
 /调试数据/
 *.sdbak
 
-/src/components.d.ts
+/coverage/
+/test-results/
+/playwright-report/

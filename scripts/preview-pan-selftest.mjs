@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createPreviewPan } from "../src/lib/preview-pan.js";
+import { createPreviewPan } from "../src/lib/preview-pan.ts";
 
 const captures = [];
 const viewport = {

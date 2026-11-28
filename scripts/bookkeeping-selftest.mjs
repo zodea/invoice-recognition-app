@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { validateStoredValues } from '../src/lib/app-storage.js';
-import { countJournalExpense, transferJournalRecordsToPayments } from '../src/lib/daily-journal-store.js';
-import { expenseSummary } from '../src/lib/expense-summary.js';
+import { validateStoredValues } from '../src/lib/app-storage.ts';
+import { countJournalExpense, transferJournalRecordsToPayments } from '../src/lib/daily-journal-store.ts';
+import { expenseSummary } from '../src/lib/expense-summary.ts';
 import {
   buildDailyBookkeepingRecord,
   buildRowEvidenceOptions,
@@ -30,7 +30,7 @@ import {
   recentProjectsList,
   recordStatusCapsule,
   unlinkPaymentFromInvoice,
-} from '../src/lib/bookkeeping.js';
+} from '../src/lib/bookkeeping.ts';
 
 // 1. 本地便携存储校验支持 bookkeepingPrefs.v1 与 dailyJournal.v1
 assert.deepEqual(

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { parsePaymentEvidence } from '../src/lib/payment-evidence.js';
-import { reconcileEvidenceTransactions } from '../src/lib/payment-transactions.js';
-import { paymentEvidenceCandidates } from '../src/lib/payment-reconciliation.js';
+import { parsePaymentEvidence } from '../src/lib/payment-evidence.ts';
+import { reconcileEvidenceTransactions } from '../src/lib/payment-transactions.ts';
+import { paymentEvidenceCandidates } from '../src/lib/payment-reconciliation.ts';
 const a = parsePaymentEvidence('支付成功\n付款金额:100.00\n支付时间\n2026-03-02\n收款人:燃气公司\n交易单号:ABC123456');
 assert.equal(a.total, 100);assert.equal(a.transactionId, 'ABC123456');assert.equal(a.paymentStatus,'success');
 const b = {...a, transactionId:'XYZ123456',total:165};

@@ -5,8 +5,8 @@ import { extractText } from "./lib/pdf-text.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseInvoice } from "../src/lib/invoice-parse.js";
-import { parseInvoiceFilename } from "../src/lib/invoice-filename.js";
+import { parseInvoice } from "../src/lib/invoice-parse.ts";
+import { parseInvoiceFilename } from "../src/lib/invoice-filename.ts";
 import * as XLSX from "xlsx";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");

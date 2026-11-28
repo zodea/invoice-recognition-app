@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { parseInvoice, classifyDocType } from '../src/lib/invoice-parse.js';
+import { parseInvoice, classifyDocType } from '../src/lib/invoice-parse.ts';
 
 const freightInvoice = '电子发票（增值税专用发票） 发票号码：26990000000000000001\n货物运输服务\n开票日期：2026年06月01日\n名称：测试购买公司 名称：测试运输有限公司\n合计 ¥100.00 ¥9.00\n价税合计（大写）壹佰零玖元（小写）¥109.00';
 assert.equal(classifyDocType(freightInvoice), '增值税发票', '运输业务的正式发票不能被货物运输关键字降为收款凭证');

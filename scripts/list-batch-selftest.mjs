@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import * as XLSX from 'xlsx/xlsx.mjs';
-import {parseAssignmentWorkbook,reviewAssignmentImport} from '../src/lib/expense-assignment-import.js';
-import {readPaymentBatch} from '../src/lib/payment-records.js';
-import {planPaymentAttachments} from '../src/lib/payment-batch-matching.js';
-import {resolveEvidenceReference} from '../src/lib/payment-sheet-files.js';
+import {parseAssignmentWorkbook,reviewAssignmentImport} from '../src/lib/expense-assignment-import.ts';
+import {readPaymentBatch} from '../src/lib/payment-records.ts';
+import {planPaymentAttachments} from '../src/lib/payment-batch-matching.ts';
+import {resolveEvidenceReference} from '../src/lib/payment-sheet-files.ts';
 const book=(rows,setup)=>{const wb=XLSX.utils.book_new(),ws=XLSX.utils.aoa_to_sheet(rows);setup?.(ws);XLSX.utils.book_append_sheet(wb,ws,'公司甲');return XLSX.write(wb,{type:'array',bookType:'xlsx'});};
 const num='20260000000000000001',date='2026-07-03',seller='示例商户';
 const invoice=book([['费用明细'],['发票日期','发票号码','公司名称','金额','使用工地'],[date,num,seller,35,'东区'],[date,'00123456',seller,80,'']],ws=>{ws['!merges']=[XLSX.utils.decode_range('E3:E4')];});

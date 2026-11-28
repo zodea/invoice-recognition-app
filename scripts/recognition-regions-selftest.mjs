@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { keyFieldRegions, ocrTextRegions, pdfTextRegions, rotateRegion } from '../src/lib/recognition-regions.js';
+import { keyFieldRegions, ocrTextRegions, pdfTextRegions, rotateRegion } from '../src/lib/recognition-regions.ts';
 
 const regions = ocrTextRegions({
   text: ['发票号码：12345678', '日期：2026年3月9日', '价税合计 ¥1,234.50', '税额 12.30', '无坐标文字'],

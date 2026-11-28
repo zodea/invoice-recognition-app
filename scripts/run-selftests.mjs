@@ -10,7 +10,7 @@ const scripts = readdirSync(directory)
 
 for (const script of scripts) {
   console.log(`\n▶ ${script}`);
-  const result = spawnSync(process.execPath, [fileURLToPath(new URL(script, directory))], {
+  const result = spawnSync(process.execPath, ['--import', new URL('selftest-storage.mjs', directory).href, fileURLToPath(new URL(script, directory))], {
     cwd: fileURLToPath(new URL('../', directory)),
     stdio: 'inherit',
     windowsHide: true,

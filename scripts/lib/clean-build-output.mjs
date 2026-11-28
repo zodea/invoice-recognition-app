@@ -4,6 +4,7 @@ import path from 'node:path';
 
 // Vite 5 uses recursive rmSync, which can leave files behind on Windows
 // under a non-ASCII path. Wait for async removal before Vite copies public/.
+/** @returns {import('vite').Plugin} */
 export function cleanBuildOutput() {
   let config;
   return {
