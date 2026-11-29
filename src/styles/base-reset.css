@@ -1,5 +1,8 @@
 :root { accent-color: #1867c0; }
-:where(button, input, select, textarea, a, [tabindex]):focus-visible { outline: 2px solid #1867c0; outline-offset: 2px; }
+:where([popover]) { margin: 0; inset: auto; }
+[popover]:not(:popover-open), dialog:not([open]), [hidden] { display: none !important; }
+:where(button, input, select, textarea, a, summary, [role="button"], [role="tab"], [role="menuitem"], [role="option"], [role="checkbox"], [role="switch"], [role="radio"], [role="combobox"], [role="separator"], [role="treeitem"]):focus-visible { outline: 2px solid #1867c0; outline-offset: 2px; }
+:is([role="tabpanel"], [role="region"], dialog, [popover]), :is([role="tabpanel"], [role="region"], dialog, [popover]):is(:focus, :focus-visible) { outline: 0 !important; }
 input[type=number] { appearance: textfield; }
 input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer-spin-button { appearance: none; margin: 0; }
 summary { list-style: none; }

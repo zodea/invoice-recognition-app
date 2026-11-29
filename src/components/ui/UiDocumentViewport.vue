@@ -65,7 +65,7 @@ onBeforeUnmount(() => { positionGeneration++; pan.cancel() })
       </div>
     </slot>
     <div class="grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)]">
-      <div ref="viewport" class="ui-focus min-h-0 min-w-0 overflow-auto [grid-area:1/1]" :class="[canvasClass, { 'can-pan cursor-grab touch-none': ready, 'dragging !cursor-grabbing select-none': dragging }]"
+      <div ref="viewport" class="min-h-0 min-w-0 overflow-auto outline-none [grid-area:1/1]" :class="[canvasClass, { 'can-pan cursor-grab touch-none': ready, 'dragging !cursor-grabbing select-none': dragging }]"
         tabindex="0" :aria-label="label" @dragstart.prevent @wheel="wheel" @pointerdown="ready && pan.down($event)"
         @pointermove="pan.move" @pointerup="pan.up" @pointercancel="pan.up" @lostpointercapture="pan.up">
         <div v-if="ready" ref="page" :class="pageClass" :style="{ width: zoom + '%' }" class="mx-auto shrink-0">

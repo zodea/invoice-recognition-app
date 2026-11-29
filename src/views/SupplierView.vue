@@ -161,11 +161,11 @@ async function onImportPick([file]:File[]) {
         <template #cell-type="{ row }">{{ row.type || SUPPLIER_TYPES[0] }}<br /><small class="text-ink-soft">{{ row.status || '待补全' }} · {{ (row.attachments || []).length }} 个附件</small></template>
         <template #cell-contact="{ row }">{{ [row.contact, row.phone].filter(Boolean).join(" / ") }}</template>
         <template #cell-actions="{ row }">
-            <div class="flex gap-1.5 flex-wrap">
-              <button class="btn px-2 py-1 text-xs" @click="openDetail(row)">详情</button>
-              <button class="btn px-2 py-1 text-xs text-brand border-brand" title="在爱企查搜索该公司（免登录）" @click="jumpSearch(row)">爱企查</button>
-              <button class="btn px-2 py-1 text-xs" @click="startEdit(row)">编辑</button>
-              <button class="btn-danger px-2 py-1 text-xs" @click="remove(row)">删除</button>
+            <div class="flex items-center gap-2">
+              <button class="supplier-action" @click="openDetail(row)">详情</button>
+              <button class="supplier-action" title="在爱企查搜索该公司（免登录）" @click="jumpSearch(row)">爱企查</button>
+              <button class="supplier-action" @click="startEdit(row)">编辑</button>
+              <button class="supplier-action danger" @click="remove(row)">删除</button>
             </div>
           </template>
       </UiDataTable>
@@ -177,5 +177,8 @@ async function onImportPick([file]:File[]) {
 
 <style scoped>
 .supplier-type-filter{width:150px!important;min-width:150px}
-.supplier-choice-overlay{position:fixed;inset:0;background:#15263c66;z-index:60}.supplier-choice,.supplier-import-result{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:61;width:min(560px,90vw);max-height:80vh;overflow:auto;background:white;border-radius:10px;padding:26px;outline:none}.supplier-choice h2,.supplier-import-result h2{font-size:21px;margin:0 0 15px}.supplier-choice p,.supplier-import-result p{color:#7c8998;font-size:13px}.supplier-choice label{display:flex;align-items:center;gap:12px;padding:12px 4px}.supplier-choice input{width:18px;height:18px;accent-color:#1769cb}.supplier-choice footer{display:flex;justify-content:flex-end;gap:12px;border-top:1px solid #e5eaf0;margin-top:20px;padding-top:16px}.supplier-import-result li{margin:10px 0;color:#a34e11;line-height:1.7}
+.supplier-action{border:0;background:transparent;padding:2px 3px;color:#1867c0;font-size:12px;cursor:pointer;white-space:nowrap}
+.supplier-action:hover{text-decoration:underline}
+.supplier-action.danger{color:#b91c1c}
+.supplier-choice-overlay{position:fixed;inset:0;background:#15263c66;z-index:60}.supplier-choice,.supplier-import-result{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:61;width:min(560px,90vw);max-height:80vh;overflow:auto;background:white;border:1px solid #e2e8f0;box-shadow:0 20px 60px rgba(15,23,42,.22);border-radius:10px;padding:24px;outline:none}.supplier-choice h2,.supplier-import-result h2{font-size:21px;margin:0 0 15px}.supplier-choice p,.supplier-import-result p{color:#7c8998;font-size:13px}.supplier-choice label{display:flex;align-items:center;gap:12px;padding:12px 4px}.supplier-choice input{width:18px;height:18px;accent-color:#1769cb}.supplier-choice footer{display:flex;justify-content:flex-end;gap:12px;border-top:1px solid #e5eaf0;margin-top:20px;padding-top:16px}.supplier-import-result li{margin:10px 0;color:#a34e11;line-height:1.7}
 </style>

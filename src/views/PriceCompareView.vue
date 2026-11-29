@@ -130,14 +130,14 @@ async function exportExcel() {
             <div v-if="row.names.length > 1" class="text-ink-soft text-[11px]" :title="row.names.join(' / ')">含 {{ row.names.length }} 种写法</div>
           </template>
         <template v-for="supplier in compare.suppliers" :key="supplier" #[supplierSlot(supplier)]="{ row, column }">
-            <span v-if="row.bySupplier[column.label]" :class="row.lowest === column.label ? 'text-success font-700' : ''" :title="row.lowest === column.label ? '最低价' : ''">
+            <span v-if="row.bySupplier[column.label]" :class="row.lowest === column.label ? 'text-ok font-700' : ''" :title="row.lowest === column.label ? '最低价' : ''">
               {{ fmtCell(row.bySupplier[column.label]) }}<span v-if="row.lowest === column.label"> ✓</span>
             </span>
             <span v-else class="text-ink-soft">—</span>
           </template>
-        <template #cell-lowest="{ row }"><span class="text-success font-600">{{ row.lowest || "—" }}</span></template>
+        <template #cell-lowest="{ row }"><span class="text-ok font-600">{{ row.lowest || "—" }}</span></template>
         <template #cell-actions="{ row }">
-            <button v-if="row.names.length > 1" class="btn px-2 py-1 text-xs" title="解除该组的手动并组" @click="splitRow(row)">拆分</button>
+            <button v-if="row.names.length > 1" class="ui-btn-sm" title="解除该组的手动并组" @click="splitRow(row)">拆分</button>
           </template>
       </UiDataTable>
     </div>

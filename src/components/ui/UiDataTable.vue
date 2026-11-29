@@ -78,7 +78,7 @@ function move(event: PointerEvent) {
 </script>
 
 <template>
-  <div ref="viewport" class="ui-focus relative overflow-auto" tabindex="0" role="region" :aria-label="label"
+  <div ref="viewport" class="relative overflow-auto outline-none" tabindex="0" role="region" :aria-label="label"
     :style="{ height: height ? height + 'px' : '100%' }">
     <table class="data-table" :aria-label="label" :style="{ width: tableWidth + 'px' }">
       <colgroup><col v-if="selectable" :style="{ width: selectionWidth + 'px' }" />
@@ -116,11 +116,11 @@ function move(event: PointerEvent) {
 </template>
 
 <style scoped>
-.data-table { table-layout:fixed; border-collapse:separate; border-spacing:0; font-size:13px }
-td,th { border-bottom:1px solid #e2e8f0; border-right:1px solid #e2e8f0; padding:6px 8px; white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
-th { z-index:2; background:#f8fafc }
+.data-table { table-layout:fixed; border-collapse:separate; border-spacing:0; font-size:13px; color:#1e293b }
+td,th { border-bottom:1px solid #eef0f3; border-right:1px solid #f1f5f9; padding:7px 10px; height:38px; vertical-align:middle; white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
+th { z-index:2; height:36px; background:#f9fafb; color:#4b5563; font-size:12px; font-weight:600; border-bottom:1px solid #e2e8f0 }
 td { background:white }
-tr:hover td { background:#eff6ff }
+tr:hover td { background:#f0f6ff }
 td.pinned { z-index:1 }
 th.pinned { z-index:3 }
 .resize { position:absolute; inset:0 0 0 auto; width:8px; cursor:col-resize; touch-action:none }

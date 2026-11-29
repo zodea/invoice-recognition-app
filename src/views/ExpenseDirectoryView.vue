@@ -136,17 +136,17 @@ const stats=computed<ArchiveStats>(() => {
             </div>
             <div class="directory-table-wrap" tabindex="0" aria-label="费用汇总表，可滚动">
               <table class="directory-table">
-                <thead><tr><th v-for="[key, label] in columns" :key="key" scope="col">{{ label }}</th><th scope="col" class="text-right">笔数</th><th scope="col" class="text-right">采购 / 费用金额</th><th scope="col" class="text-right">已报销金额</th><th scope="col">明细</th></tr></thead>
+                <thead><tr><th v-for="[key, label] in columns" :key="key" scope="col">{{ label }}</th><th scope="col" class="numeric">笔数</th><th scope="col" class="numeric">采购 / 费用金额</th><th scope="col" class="numeric">已报销金额</th><th scope="col" class="action-col">明细</th></tr></thead>
                 <tbody>
-                  <tr v-for="record in summary" :key="groupKey(record)" class="cursor-pointer hover:bg-brand-soft" @click="detailGroup = record">
+                  <tr v-for="record in summary" :key="groupKey(record)" class="cursor-pointer" @click="detailGroup = record">
                     <td v-for="[key] in columns" :key="key">
-                      <span class="inline-flex items-center gap-1.5">
-                        <MiddleEllipsis :text="record[key]" class="max-w-56" />
+                      <span class="inline-flex max-w-full items-center gap-1.5">
+                        <MiddleEllipsis :text="record[key]" :class="key === 'project' ? 'max-w-72' : 'max-w-56'" />
                         <UiTag v-if="outsideArchive(key, record[key])" tone="amber">档案外</UiTag>
                       </span>
                     </td>
-                    <td class="ui-money text-right">{{ record.count }}</td><td class="ui-money text-right">¥ {{ formatMoney(record.total) }}</td><td class="ui-money text-right">¥ {{ formatMoney(record.reimbursed) }}</td>
-                    <td><button type="button" class="ui-btn-ghost h-7 px-1 text-brand" @click.stop="detailGroup = record">查看明细</button></td>
+                    <td class="ui-money numeric">{{ record.count }}</td><td class="ui-money numeric font-medium">¥ {{ formatMoney(record.total) }}</td><td class="ui-money numeric text-ink-secondary">¥ {{ formatMoney(record.reimbursed) }}</td>
+                    <td class="action-col"><button type="button" class="detail-link ui-focus" @click.stop="detailGroup = record">查看明细</button></td>
                   </tr>
                   <tr v-if="!summary.length"><td :colspan="columns.length + 4" class="py-10 text-center text-ink-soft">暂无符合条件的费用记录</td></tr>
                 </tbody>
@@ -170,4 +170,13 @@ const stats=computed<ArchiveStats>(() => {
 </template>
 
 <style scoped>
+.directory-table-wrap { overflow: auto; max-height: calc(100dvh - 215px); min-height: 260px; outline: none; }
+.directory-table { width: 100%; min-width: 820px; border-collapse: separate; border-spacing: 0; text-align: left; white-space: nowrap; font-size: 13px; }
+.directory-table th, .directory-table td { padding: 8px 14px; height: 38px; border-bottom: 1px solid #eef0f3; vertical-align: middle; }
+.directory-table th { position: sticky; top: 0; z-index: 1; background: #f9fafb; color: #4b5563; font-size: 12px; font-weight: 600; border-bottom: 1px solid #e2e8f0; }
+.directory-table tbody tr:hover td { background: #f0f6ff; }
+.directory-table .numeric { text-align: right; font-variant-numeric: tabular-nums; }
+.directory-table .action-col { width: 88px; text-align: center; }
+.detail-link { border: 0; background: transparent; padding: 3px 6px; color: #1867c0; font-size: 13px; cursor: pointer; }
+.detail-link:hover { text-decoration: underline; }
 </style>

@@ -20,7 +20,7 @@ it('修改票面后重新核对，保存已校正草稿并保持原台账条目�
     components:{InvoiceMoneyField,UiTooltip},
     stubs:{UiDisclosure:true,SupplierMatch:true,SearchSelect:true,ExpenseAllocationSelect:true},
   }})
-  const save = wrapper.get('button.btn-primary')
+  const save = wrapper.get('button.ui-btn-primary')
   const confirm = wrapper.get('input[type="checkbox"]')
   expect(save.attributes('disabled')).toBeDefined()
   await confirm.setValue(true)

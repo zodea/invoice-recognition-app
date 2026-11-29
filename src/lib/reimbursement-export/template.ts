@@ -26,7 +26,7 @@ function page(font: string, size: number, titleSize: number, baseHeight: number)
 export function preset(id: 'batch' | 'finance'): ReimbursementTemplate {
   return { schemaVersion:1,id,name:id === 'batch' ? '批次核对归档规范（默认）' : '财务签字交接报销单',
     page:{ invoice:page('等线',14,16,46), payment:page('宋体',11,13,34) },
-    colors:{border:'#707070',header:'#FFFFFF',extra:'#F2F2F2',problem:'#FFF2CC',link:'#0563C1'},borderStyle:'thin',underline:true,
+    colors:{header:'#FFFFFF',extra:'#F2F2F2',border:'#707070',problem:'#FFF2CC',link:'#0563C1'},borderStyle:'thin',underline:true,
     columns:{
       invoice:columns(['date','paymentDate','seller','purpose','number','total','project','payer','type','note',...extras]),
       lifeng:columns(['date','seller','purpose','number','total','project','payer','type','paid',...extras]),

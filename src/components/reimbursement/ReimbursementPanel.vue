@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { Dialog, Tabs } from '@vuetify/v0'
 import { computed, onMounted, ref, shallowRef } from 'vue'
+import ConfirmAction from '../ConfirmAction.vue'
+import { useConfirmation } from '../../composables/useConfirmation.ts'
 import { isTauri } from '../../lib/platform.ts'
 import { downloadArchive } from '../../lib/reimbursement-export/download-archive'
 import { downloadBytes } from '../../lib/file-utils.ts'
@@ -44,17 +46,21 @@ onMounted(()=>run(async()=>{
   items.value=await prepareBatch(props.kind,props.records)
   ready.value=true
 }))
-function canDiscard() { return !dirty.value || window.confirm('放弃尚未保存的模板修改？') }
-function close() { if(!busy.value && canDiscard()) emit('close') }
+const { confirmation, requestConfirmation, answerConfirmation } = useConfirmation()
+async function canDiscard() {
+  return !dirty.value || await requestConfirmation('放弃未保存修改', '放弃尚未保存的模板修改？', '放弃修改')
+}
+async function close() { if(!busy.value && await canDiscard()) emit('close') }
 function cancel(event:Event) {
   event.preventDefault()
   event.stopImmediatePropagation()
-  close()
+  void close()
 }
 async function persist(templates:ReimbursementTemplate[], active:string) {
   if(!repo.value) throw Error('模板目录尚未加载')
-  const next={schemaVersion:1 as const,active,templates}
-  const selectedTemplate=parseTemplate(templates.find(t=>t.id===active))
+  const normalized=templates.map(parseTemplate)
+  const next={schemaVersion:1 as const,active,templates:normalized}
+  const selectedTemplate=parseTemplate(normalized.find(t=>t.id===active))
   await repo.value.save(next)
   catalog.value=next; draft.value=selectedTemplate; sheetIndex.value=0
 }
@@ -76,23 +82,27 @@ function change(event:Event) {
   if(!(event.target instanceof HTMLSelectElement) || !catalog.value) return
   const element=event.target, next=element.value
   element.value=catalog.value.active
-  if(canDiscard()) void run(async()=>{if(catalog.value) await persist(catalog.value.templates,next)})
+  const apply = () => void run(async()=>{if(catalog.value) await persist(catalog.value.templates,next)})
+  if(!dirty.value) apply()
+  else void canDiscard().then(ok => { if (ok) apply() })
 }
-function reset() {
-  if(!draft.value || !['batch','finance'].includes(draft.value.id) || !window.confirm('恢复此预设的默认参数并保存？')) return
+async function reset() {
+  if(!draft.value || !['batch','finance'].includes(draft.value.id)) return
+  if(!await requestConfirmation('重置预设模板', '恢复此预设的默认参数并保存？', '恢复默认')) return
   const t=preset(draft.value.id==='finance'?'finance':'batch')
-  void run(async()=>{if(catalog.value) await persist(catalog.value.templates.map(it=>it.id===t.id?t:it),t.id)})
+  await run(async()=>{if(catalog.value) await persist(catalog.value.templates.map(it=>it.id===t.id?t:it),t.id)})
 }
-function remove() {
+async function remove() {
   const id=draft.value?.id
-  if(!id || ['batch','finance'].includes(id) || !window.confirm('删除此自定义模板？')) return
-  void run(async()=>{if(catalog.value) await persist(catalog.value.templates.filter(t=>t.id!==id),'batch')})
+  if(!id || ['batch','finance'].includes(id)) return
+  if(!await requestConfirmation('删除模板', '删除此自定义模板？', '确认删除')) return
+  await run(async()=>{if(catalog.value) await persist(catalog.value.templates.filter(t=>t.id!==id),'batch')})
 }
-function importFile(event:Event) {
+async function importFile(event:Event) {
   const input=event.target
   if(!(input instanceof HTMLInputElement)) return
   const file=input.files?.[0]; input.value=''
-  if(!file || !canDiscard()) return
+  if(!file || !await canDiscard()) return
   void run(async()=>{
     if(!catalog.value) return
     if(file.size>512*1024) throw Error('模板文件超过 512 KiB')
@@ -140,8 +150,8 @@ function exportFiles() { return run(async()=>{
       <p v-if="message" role="status" class="mx-4 my-2 break-words">{{message}}</p>
       <div v-if="draft && catalog" class="grid gap-4 overflow-y-auto p-4">
         <div class="flex flex-wrap items-end gap-2">
-          <label>报销模板<select class="ui-input" :value="catalog.active" :disabled="busy" @change="change"><option v-for="t in catalog.templates" :key="t.id" :value="t.id">{{t.name}}</option></select></label>
-          <label>模板名称<input v-model="draft.name" class="ui-input"></label>
+          <label class="ui-label">报销模板<select class="ui-input w-52" :value="catalog.active" :disabled="busy" @change="change"><option v-for="t in catalog.templates" :key="t.id" :value="t.id">{{t.name}}</option></select></label>
+          <label class="ui-label">模板名称<input v-model="draft.name" class="ui-input w-52"></label>
           <button class="ui-btn-primary" :disabled="busy" @click="save()">保存更新</button>
           <button class="ui-btn" :disabled="busy" @click="save(true)">另存为新模板</button>
           <button class="ui-btn" :disabled="busy" @click="downloadTemplate">导出模板 JSON</button>
@@ -150,57 +160,57 @@ function exportFiles() { return run(async()=>{
           <button v-else class="ui-btn" :disabled="busy" @click="remove">删除模板</button>
         </div>
         <Tabs.Root v-model="tab">
-          <Tabs.List label="排版设置" class="flex flex-wrap gap-2 border-b border-line">
-            <Tabs.Item v-for="t in ['字体行高','颜色边框','列宽与顺序','拆表与命名']" :key="t" :value="t" class="ui-btn" :class="tab===t?'text-brand font-bold':''">{{t}}</Tabs.Item>
+          <Tabs.List label="排版设置" class="flex flex-wrap gap-1 border-b border-line">
+            <Tabs.Item v-for="t in ['字体行高','颜色边框','列宽与顺序','拆表与命名']" :key="t" :value="t" class="ui-focus border-b-2 border-transparent px-3 py-2 text-sm aria-selected:border-brand aria-selected:font-semibold aria-selected:text-brand">{{t}}</Tabs.Item>
           </Tabs.List>
           <Tabs.Panel value="字体行高">
             <div v-if="page" class="controls">
-              <label>表格<select v-model="pageKind"><option value="invoice">发票</option><option value="payment">付款</option></select></label>
-              <label>正文字体<input v-model="page.font"></label><label>标题字体<input v-model="page.titleFont"></label>
-              <label v-for="(label,key) in metrics" :key="key">{{label}}<input v-model.number="page[key]" type="number"></label>
-              <label><input v-model="page.titleBold" type="checkbox"> 标题加粗</label><label><input v-model="page.wrap" type="checkbox"> 自动换行</label>
+              <label class="ui-label">表格<select v-model="pageKind" class="ui-input"><option value="invoice">发票</option><option value="payment">付款</option></select></label>
+              <label class="ui-label">正文字体<input v-model="page.font" class="ui-input"></label><label class="ui-label">标题字体<input v-model="page.titleFont" class="ui-input"></label>
+              <label v-for="(label,key) in metrics" :key="key" class="ui-label">{{label}}<input v-model.number="page[key]" class="ui-input" type="number"></label>
+              <label class="flex items-center gap-2 self-end pb-1.5 text-xs text-ink"><input v-model="page.titleBold" type="checkbox"> 标题加粗</label><label class="flex items-center gap-2 self-end pb-1.5 text-xs text-ink"><input v-model="page.wrap" type="checkbox"> 自动换行</label>
             </div>
           </Tabs.Panel>
           <Tabs.Panel value="颜色边框"><div class="controls">
-            <label v-for="(label,key) in colors" :key="key">{{label}}<input v-model="draft.colors[key]" type="color"></label>
-            <label>边框线型<select v-model="draft.borderStyle"><option value="thin">细实线</option><option value="medium">中实线</option><option value="dashed">虚线</option><option value="dotted">点线</option></select></label>
-            <label><input v-model="draft.underline" type="checkbox"> 附件链接下划线</label>
+            <label v-for="(label,key) in colors" :key="key" class="ui-label">{{label}}<input v-model="draft.colors[key]" class="h-8 w-full cursor-pointer rounded border border-line-strong bg-panel p-0.5" type="color"></label>
+            <label class="ui-label">边框线型<select v-model="draft.borderStyle" class="ui-input"><option value="thin">细实线</option><option value="medium">中实线</option><option value="dashed">虚线</option><option value="dotted">点线</option></select></label>
+            <label class="flex items-center gap-2 self-end pb-1.5 text-xs text-ink"><input v-model="draft.underline" type="checkbox"> 附件链接下划线</label>
           </div></Tabs.Panel>
-          <Tabs.Panel value="列宽与顺序" class="overflow-auto">
-            <label>编辑工作表<select v-model="layout" class="ui-input"><option v-for="l in layouts" :key="l" :value="l">{{layoutLabels[l]}}</option></select></label>
+          <Tabs.Panel value="列宽与顺序" class="overflow-auto pt-3">
+            <label class="ui-label w-52">编辑工作表<select v-model="layout" class="ui-input"><option v-for="l in layouts" :key="l" :value="l">{{layoutLabels[l]}}</option></select></label>
             <table class="columns"><thead><tr><th>显示</th><th>字段映射</th><th>列标题</th><th>列宽 wch</th><th>对齐</th><th>单元格格式</th><th>列顺序</th></tr></thead>
             <tbody><tr v-for="(col,i) in draft.columns[layout]" :key="i">
               <td><input v-model="col.visible" type="checkbox" :aria-label="'显示'+col.label"></td>
-              <td><select v-model="col.field" :aria-label="'字段 '+(i+1)"><option v-for="field in fields" :key="field" :value="field" :disabled="draft.columns[layout].some(c=>c!==col && c.field===field)">{{field}}</option></select></td>
-              <td><input v-model="col.label" :aria-label="'列标题 '+(i+1)"></td><td><input v-model.number="col.wch" :aria-label="col.label+'列宽'" type="number" min="3" max="255" step="0.1"></td>
-              <td><select v-model="col.align" :aria-label="col.label+'对齐'"><option value="left">左</option><option value="center">中</option><option value="right">右</option></select></td>
-              <td><select v-model="col.format" :aria-label="col.label+'格式'"><option v-for="f in ['@','#,##0.00','yyyy-mm-dd','General']" :key="f">{{f}}</option></select></td>
-              <td><button class="ui-btn-sm" :disabled="!i" @click="reorder(i,-1)">上移</button><button class="ui-btn-sm" :disabled="i===draft.columns[layout].length-1" @click="reorder(i,1)">下移</button></td>
+              <td><select v-model="col.field" class="ui-input" :aria-label="'字段 '+(i+1)"><option v-for="field in fields" :key="field" :value="field" :disabled="draft.columns[layout].some(c=>c!==col && c.field===field)">{{field}}</option></select></td>
+              <td><input v-model="col.label" class="ui-input" :aria-label="'列标题 '+(i+1)"></td><td><input v-model.number="col.wch" class="ui-input w-24" :aria-label="col.label+'列宽'" type="number" min="3" max="255" step="0.1"></td>
+              <td><select v-model="col.align" class="ui-input w-20" :aria-label="col.label+'对齐'"><option value="left">左</option><option value="center">中</option><option value="right">右</option></select></td>
+              <td><select v-model="col.format" class="ui-input w-32" :aria-label="col.label+'格式'"><option v-for="f in ['@','#,##0.00','yyyy-mm-dd','General']" :key="f">{{f}}</option></select></td>
+              <td><div class="flex gap-1"><button class="ui-btn-sm" :disabled="!i" @click="reorder(i,-1)">上移</button><button class="ui-btn-sm" :disabled="i===draft.columns[layout].length-1" @click="reorder(i,1)">下移</button></div></td>
             </tr></tbody></table>
           </Tabs.Panel>
           <Tabs.Panel value="拆表与命名"><div class="controls">
-            <label>工作表分组<select v-model="draft.archive.mode"><option value="buyer">按购买方和医疗分组</option><option value="handover">按公司生成财务交接单和分类明细</option></select></label>
-            <label><input v-model="draft.archive.split" type="checkbox"> 拆分可直接上传与需要调整</label>
-            <label>发票附件目录<input v-model="draft.archive.invoiceDirs"></label><label>付款附件目录<input v-model="draft.archive.paymentDirs"></label>
-            <label>附件文件名<input v-model="draft.archive.filename"></label>
-          </div><p class="text-xs">可用字段为 {日期}、{购买方}、{销售方}、{收款方}、{金额}、{票号}、{原月份}、{原日期目录}。用 / 分隔目录。</p></Tabs.Panel>
+            <label class="ui-label">工作表分组<select v-model="draft.archive.mode" class="ui-input"><option value="buyer">按购买方和医疗分组</option><option value="handover">按公司生成财务交接单和分类明细</option></select></label>
+            <label class="flex items-center gap-2 self-end pb-1.5 text-xs text-ink"><input v-model="draft.archive.split" type="checkbox"> 拆分可直接上传与需要调整</label>
+            <label class="ui-label">发票附件目录<input v-model="draft.archive.invoiceDirs" class="ui-input"></label><label class="ui-label">付款附件目录<input v-model="draft.archive.paymentDirs" class="ui-input"></label>
+            <label class="ui-label">附件文件名<input v-model="draft.archive.filename" class="ui-input"></label>
+          </div><p class="text-xs text-ink-secondary">可用字段为 {日期}、{购买方}、{销售方}、{收款方}、{金额}、{票号}、{原月份}、{原日期目录}。用 / 分隔目录。</p></Tabs.Panel>
         </Tabs.Root>
         <div class="flex flex-wrap items-end gap-3">
-          <label>工作簿名称<input v-model="baseName" class="ui-input"></label>
-          <label v-if="options.length">预览工作表<select v-model.number="sheetIndex" class="ui-input"><option v-for="(opt,i) in options" :key="opt.book+'/'+opt.sheet.name" :value="i">{{opt.book}} / {{opt.sheet.name}}</option></select></label>
+          <label class="ui-label">工作簿名称<input v-model="baseName" class="ui-input w-52"></label>
+          <label v-if="options.length" class="ui-label">预览工作表<select v-model.number="sheetIndex" class="ui-input w-64"><option v-for="(opt,i) in options" :key="opt.book+'/'+opt.sheet.name" :value="i">{{opt.book}} / {{opt.sheet.name}}</option></select></label>
           <button class="ui-btn-primary" :disabled="busy || !ready || !items.length || !baseName.trim()" @click="exportFiles">导出报销包</button>
         </div>
         <TemplatePreview v-if="selected" :sheet="selected.sheet" :template="draft" @resize="resize"/>
       </div>
     </Dialog.Content>
   </Dialog.Root>
+  <ConfirmAction :request="confirmation" @answer="answerConfirmation" />
 </template>
 <style scoped>
-.editor {width:min(1180px,96vw);max-height:94dvh;overflow:auto;padding:0}
-.controls {display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:.65rem;padding-block:1rem}
-.controls label,.editor header+label {font-size:.875rem}
-.controls :is(input:not([type=checkbox]),select),.columns :is(input:not([type=checkbox]),select) {display:block;border:1px solid var(--line,#bbc3cd);border-radius:.3rem;padding:.25rem;max-width:100%}
-.columns {width:100%;font-size:.875rem;text-align:left;margin-top:.75rem}
-.columns td {padding:.2rem}
-.columns input[type=number] {width:5rem}
+.editor {width:min(1180px,96vw);max-height:94dvh;overflow:auto;padding:0;box-shadow:0 20px 60px rgba(15,23,42,.22)}
+.controls {display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:.75rem;padding-block:.85rem}
+.columns {width:100%;min-width:760px;border-collapse:separate;border-spacing:0;font-size:12px;text-align:left;margin-top:.75rem;border:1px solid #e2e8f0;border-radius:6px;overflow:hidden}
+.columns th {background:#f9fafb;color:#4b5563;font-weight:600;padding:8px 10px;border-bottom:1px solid #e2e8f0;white-space:nowrap}
+.columns td {padding:6px 10px;border-bottom:1px solid #eef0f3;vertical-align:middle}
+.columns tbody tr:last-child td {border-bottom:0}
 </style>

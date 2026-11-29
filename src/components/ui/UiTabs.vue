@@ -20,7 +20,7 @@ function activate(value: unknown) {
         <slot name="tab" :item="item">{{ item.label }}</slot>
       </Tabs.Item>
     </Tabs.List>
-    <Tabs.Panel v-for="item in items" :key="item.value" :value="item.value" class="ui-focus">
+    <Tabs.Panel v-for="item in items" :key="item.value" :value="item.value" class="outline-none">
       <slot :item="item" />
     </Tabs.Panel>
   </Tabs.Root>

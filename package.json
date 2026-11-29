@@ -1,7 +1,7 @@
 {
   "name": "songhuodan-ocr-app",
   "private": true,
-  "version": "0.3.25",
+  "version": "0.4.0",
   "type": "module",
   "description": "送货单扫描件识别整理 - 本地 Vue 应用（PaddleOCR.js 识别、分区、同类合并、导出 Excel+PDF）",
   "scripts": {
@@ -12,6 +12,7 @@
     "tauri:build": "tauri build",
     "posttauri:build": "node scripts/collect-installers.mjs",
     "release:collect": "node scripts/collect-installers.mjs",
+    "release:sync": "node scripts/sync-github-release.mjs",
     "test": "node scripts/run-selftests.mjs",
     "postinstall": "node scripts/copy-pdf-worker.mjs",
     "typecheck": "vue-tsc --noEmit -p tsconfig.json",

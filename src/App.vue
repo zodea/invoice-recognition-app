@@ -172,7 +172,7 @@ function activate(value:unknown) {
     </header>
 
     <main class="app-main" :class="{ 'flush-main': view === 'bookkeeping' || view === 'payments' }">
-      <Tabs.Panel v-for="tab in allTabs" :key="tab.id" :value="tab.id" class="tab-panel outline-none">
+      <Tabs.Panel v-for="tab in allTabs" :key="tab.id" :value="tab.id" class="tab-panel">
         <BookkeepingView
           v-if="tab.id === 'bookkeeping'"
           :active="view === 'bookkeeping'"
@@ -302,6 +302,7 @@ function activate(value:unknown) {
   background: #f8fafc; display: flex; flex-direction: column; overflow-y: auto; box-sizing: border-box;
 }
 .app-main.flush-main { padding: 0; background: #ffffff; overflow: hidden; }
+.tab-panel { outline: 0; }
 .tab-panel:not([hidden]) { flex: 1 0 0; min-height: 0; display: flex; flex-direction: column; }
 .tab-panel[hidden] { display: none; }
 @media (max-width: 760px) {

@@ -21,13 +21,20 @@ export function searchSupplementInvoices(ledger: Ledger, query: string) {
      String(value ?? '').normalize('NFKC').replace(/\s/g,'').toLowerCase().includes(term)))
    .map(([key,entry])=>({...entry,key}));
 }
+const TRAVEL_KEYWORDS = /客运|出租|网约|行程|打车|滴滴|曹操|优行|如约|如祺|享道|首汽|高德|出行|运输|交通|高速|路桥|通行|车费|机票|航空|铁路|火车|动车|高铁|车票|差旅/i;
+export function canPairWithItinerary(entry: InvoiceFact = {}) {
+ if (entry.docType === '医疗票据') return false;
+ const hay = [entry.category, entry.service, entry.purpose, entry.seller, entry.type, entry.docType, entry.remark, ...(entry.details || []).map(d => d.service)].filter(Boolean).join(' ');
+ return TRAVEL_KEYWORDS.test(hay);
+}
 export function supplementInvoiceCandidates(doc: SupplementInput,ledger: Ledger) {
  const fields=doc.fields||{},fallback=parseInvoiceFilename(doc.name ?? ""),seller=normalize(fields.seller||fallback.seller),date=fields.date||fallback.date;
  const amount=fields.total!==''&&fields.total!=null?fields.total:fallback.total;
+ const isItinerary = supplementType(fields)==='行程单';
  // Require an explicit invoice-number label. A bare trip or order number is not evidence of a match.
  const raw=String(doc.rawText||'').normalize('NFKC');
  const labeled=raw.match(/发\s*票\s*号\s*码\s*[:：]?\s*(\d(?:[ \t]*\d){7,24})(?![ \t]*\d)/);
- const tripBrand = supplementType(fields)==='行程单' && (raw+' '+doc.name).match(/滴滴|曹操|如祺|享道|首汽约车/)?.[0];
+ const tripBrand = isItinerary && (raw+' '+doc.name).match(/滴滴|曹操|如祺|享道|首汽约车/)?.[0];
  const related=normalize(fields.relatedInvoiceNumber||fields.invoiceNumber||labeled?.[1]);
  return Object.entries(ledger).filter(([,e])=>!standaloneDocumentType(e)&&!supplementType(e)).flatMap(([key,entry])=>{
   const sameNumber=!!related&&related===String(entry.number||key);
@@ -35,6 +42,7 @@ export function supplementInvoiceCandidates(doc: SupplementInput,ledger: Ledger)
   const known=amount!==''&&amount!=null&&entry.total!==''&&entry.total!=null&&Number.isFinite(Number(amount))&&Number.isFinite(Number(entry.total));
   const sameTotal=known&&Math.round(Number(amount)*100)===Math.round(Number(entry.total)*100);
   const sameSeller=!!seller&&seller===normalize(entry.seller);
+  if(isItinerary && !sameNumber && !sameSeller && !canPairWithItinerary(entry))return [];
   const sameBuyer=!!fields.buyer&&normalize(fields.buyer)===normalize(entry.buyer);
   const buyerConflict=!!fields.buyer&&!!entry.buyer&&!sameBuyer;
   const samePlatform = !!tripBrand && !seller && normalize(entry.seller).includes(tripBrand);

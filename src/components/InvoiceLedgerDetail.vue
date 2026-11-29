@@ -33,9 +33,24 @@ const trips = computed(() => (attachmentBundle.value?.supplements || []).filter(
 const others = computed(() => (attachmentBundle.value?.supplements || []).filter(item => !isTrip(item)));
 const attachmentTabs = computed(() => [
   {value:'original',label:'主发票原件'},
-  {value:'supplements',label:'行程单附件 (' + trips.value.length + ')'},
+  ...(trips.value.length ? [{value:'supplements',label:'行程单附件 (' + trips.value.length + ')'}] : []),
   ...(others.value.length ? [{value:'others',label:'其他附件 (' + others.value.length + ')'}] : []),
 ]);
+watch(attachmentTabs, tabs => {
+  if (!tabs.some(item => item.value === attachmentTab.value)) attachmentTab.value = 'original';
+});
+function unlinkSelectedSupplement() {
+  const hash = selectedAttachment.value;
+  if (!hash) return;
+  try {
+    invoiceActions.unlinkSupplement(hash);
+    selectedAttachment.value = '';
+    void loadAttachment();
+    emit('attachment-change');
+  } catch (err) {
+    message.value = `取消关联失败：${errorText(err)}`;
+  }
+}
 const rotation = ref(0);
 watch(attachmentTab, value => {
   const files = value === 'original' ? [] : value === 'supplements' ? trips.value : others.value;
@@ -155,18 +170,23 @@ function update(key:keyof InvoiceFact, event:Event) {
     </header>
     <div class="comparison-body">
       <section :aria-busy="loading" class="preview-pane" aria-label="发票原件预览">
-        <div class="border-b border-line bg-panel px-3 py-2">
+        <div v-if="attachmentTabs.length > 1" class="border-b border-line bg-panel px-3 py-2">
           <UiTabs v-model="attachmentTab" label="选择原件类型" :items="attachmentTabs">
             <template #default="{item}"><template v-if="item.value === 'supplements'">
-              <select v-if="trips.length" v-model="selectedAttachment" class="ui-input mt-2 max-w-full" aria-label="选择行程单附件">
-                <option v-for="file in trips" :key="file.hash" :value="file.hash" :title="file.name">{{ optionName(file.name) }}</option>
-              </select>
-              <p v-else class="mt-2 text-xs text-ink-soft">暂无行程单附件。</p>
+              <div v-if="trips.length" class="mt-2 flex items-center gap-2">
+                <select v-model="selectedAttachment" class="ui-input min-w-0 flex-1" aria-label="选择行程单附件">
+                  <option v-for="file in trips" :key="file.hash" :value="file.hash" :title="file.name">{{ optionName(file.name) }}</option>
+                </select>
+                <button v-if="selectedAttachment" type="button" class="ui-btn-sm text-danger shrink-0" @click="unlinkSelectedSupplement">取消关联</button>
+              </div>
             </template>
             <template v-else-if="item.value === 'others'">
-              <select v-model="selectedAttachment" class="ui-input mt-2 max-w-full" aria-label="选择其他附件">
-                <option v-for="file in others" :key="file.hash" :value="file.hash" :title="file.name">{{ file.type }} · {{ optionName(file.name) }}</option>
-              </select>
+              <div class="mt-2 flex items-center gap-2">
+                <select v-model="selectedAttachment" class="ui-input min-w-0 flex-1" aria-label="选择其他附件">
+                  <option v-for="file in others" :key="file.hash" :value="file.hash" :title="file.name">{{ file.type }} · {{ optionName(file.name) }}</option>
+                </select>
+                <button v-if="selectedAttachment" type="button" class="ui-btn-sm text-danger shrink-0" @click="unlinkSelectedSupplement">取消关联</button>
+              </div>
             </template></template>
           </UiTabs>
         </div>

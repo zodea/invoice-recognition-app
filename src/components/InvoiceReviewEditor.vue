@@ -52,7 +52,7 @@ function save(){try{const r=invoiceActions.saveReviewedInvoice(props.entry.key,d
       <div v-if="recent.length" class="flex flex-wrap items-center gap-1.5"><span>近期常用</span><button v-for="project in recent" :key="project" class="ui-btn-sm" @click="adoptProject(project)">{{ project }}</button></div>
     </template>
     <UiDisclosure class="ui-section border-l-3" :class="filled ? 'border-l-brand' : 'border-dashed'">
-      <template #label>经手、付款与备注 <span :class="filled ? 'ui-badge-brand' : 'ui-badge'">{{ filled ? `已填 ${filled} 项` : '未填写' }}</span></template>
+      <template #label>经手、付款与备注 <span :class="filled ? 'ui-badge-brand' : 'ui-badge-neutral'">{{ filled ? `已填 ${filled} 项` : '未填写' }}</span></template>
       <div class="grid grid-cols-2 gap-2">
         <label v-for="[key, label] in fields" :key="key" class="ui-label">{{ label }}<SearchSelect v-if="fieldOptions(key)" :multiline="key === 'purpose'" v-model="draft[key]" :options="fieldOptions(key) ?? []" :label="label" :allow-custom="key === 'purpose'" @update:model-value="checked = false" /><textarea v-else-if="['service','remark','assignmentNote'].includes(key)" v-model="draft[key]" rows="1" class="ui-input growing-field" :title="draft[key]" /><input v-else v-model="draft[key]" class="ui-input" :type="key === 'paymentDate' ? 'date' : 'text'" /></label>
       </div>
@@ -60,7 +60,7 @@ function save(){try{const r=invoiceActions.saveReviewedInvoice(props.entry.key,d
     <ul v-if="problems.length" role="alert"><li v-for="problem in problems" :key="problem">{{ problem }}</li></ul>
     <label class="inline-check review-confirm"><input v-model="checked" type="checkbox" @input.stop /> 我已对照原件确认买卖方、日期和金额</label>
     <p v-if="message" role="alert">{{ message }}</p>
-    <div class="flex gap-2"><button class="btn-primary" :disabled="problems.length > 0 || !checked" @click="save">保存复核结果</button><button class="btn" @click="emit('close')">取消编辑</button></div>
+    <div class="flex gap-2"><button class="ui-btn-primary" :disabled="problems.length > 0 || !checked" @click="save">保存复核结果</button><button class="ui-btn" @click="emit('close')">取消编辑</button></div>
   </section>
 </template>
 <style scoped>.review-editor{padding:12px;background:#fff;border:1px solid #cbd5e1}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}label{display:block;font-size:13px}input{width:100%}input[type=checkbox]{width:auto}ul{color:#b91c1c}p{font-size:12px}</style>

@@ -106,7 +106,8 @@ function save() {
 </template>
 
 <style scoped>
-.summary-detail-table { border-collapse:separate; border-spacing:0; }
-.summary-detail-table th,.summary-detail-table td { border-bottom:1px solid #eef0f3; padding:6px 10px; height:36px; }
-.summary-detail-table th { position:sticky; top:0; z-index:1; background:#f9fafb; color:#4b5563; font-weight:600; }
+.summary-detail-table { border-collapse: separate; border-spacing: 0; font-size: 13px; }
+.summary-detail-table th, .summary-detail-table td { border-bottom: 1px solid #eef0f3; padding: 8px 12px; height: 38px; vertical-align: middle; }
+.summary-detail-table th { position: sticky; top: 0; z-index: 1; background: #f9fafb; color: #4b5563; font-size: 12px; font-weight: 600; border-bottom: 1px solid #e2e8f0; }
+.summary-detail-table tbody tr:hover td { background: #f0f6ff; }
 </style>

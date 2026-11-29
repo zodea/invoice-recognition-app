@@ -2,10 +2,10 @@ import { createApp } from "vue";
 import { initializeLocalData } from './lib/local-data.ts';
 import { isTauri, invokeTauri } from './lib/platform.ts';
 import "@unocss/reset/tailwind.css";
-import "virtual:uno.css";
+import "./styles/base-reset.css";
 import "./styles.css";
 import "./styles/finance.css";
-import "./styles/base-reset.css";
+import "virtual:uno.css";
 // Load store singletons only after migration/the disk snapshot is ready.
 async function start() {
   const root = document.querySelector('#app');
