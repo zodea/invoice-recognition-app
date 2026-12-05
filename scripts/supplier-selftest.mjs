@@ -15,6 +15,21 @@ assert.equal(importSuppliersWorkbookBytes(list,data).added,0);
 list[0].purchases=[{id:'p1',total:30}];list[0].attachments=[{id:'a1',key:'attachment1'}];
 importSuppliersWorkbookBytes(list,bytes([['分供方名称(必填)','备注','银行账号'],[names[0],'补充备注','999']]));
 assert.equal(list[0].note,'补充备注');assert.equal(list[0].bankAccount,'00123456789012345678');assert.equal(list[0].purchases[0].total,30);assert.equal(list[0].attachments[0].key,'attachment1');
+const profile=bytes([
+ ['分供方名称','纳税人识别号','统一社会信用代码／纳税人识别号','纳税识别号','通讯地址','法定代表人','开户银行'],
+ [names[0],'','911100000000000001','','合同通讯地址','测试代表','测试开户银行'],
+ [names[1],'','','911100000000000002','','',''],
+]);
+assert.deepEqual(importSuppliersWorkbookBytes(list,profile),{imported:2,added:0,updated:2,errors:[]});
+assert.equal(list[0].taxNo,'911100000000000001');
+assert.equal(list[0].legalPerson,'测试代表');
+assert.equal(list[0].address,'合同通讯地址');
+assert.equal(list[0].bank,'测试开户银行');
+assert.equal(list[1].taxNo,'911100000000000002');
+assert.equal(importSuppliersWorkbookBytes(list,profile).updated,0);
+const imprecise=importSuppliersWorkbookBytes(list,bytes([['分供方名称','统一社会信用代码'],[names[2],911100000000000000]]));
+assert.equal(imprecise.updated,0);
+assert.match(imprecise.errors[0].message,/数字精度/);
 const bad=importSuppliersWorkbookBytes(list,bytes([['分供方类型','分供方名称','分供方类别'],['房东',names[0],'房屋租赁'],['未知类型','错误档案','其他'],['零星供应商','正确档案','五金工具']]));assert.equal(bad.errors.length,2);assert.equal(bad.added,1);
 const old=[];importSuppliersWorkbookBytes(old,bytes([['供应商简称','电话','主要联系人电话','分供方名称(必填)','开票名称','唯一识别码'],['短名','020-1234','13800000000','真正全称','开票全称','EXT-1'],['示例文本','','','示例文本','','']]));
 assert.equal(old.length,1);assert.equal(old[0].name,'真正全称');assert.equal(old[0].contactPhone,'13800000000');assert.equal(old[0].phone,'020-1234');

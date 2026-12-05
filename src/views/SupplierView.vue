@@ -35,7 +35,6 @@ const draft = ref(emptySupplier());
 
 function persist(next:Supplier) {
   saveSuppliers(db.list.map(row => row.id === next.id ? next : row));
-  detailSupplier.value = next;
 }
 
 const { applied: appliedQuery } = useDebouncedFilter(query);
@@ -66,10 +65,15 @@ async function jumpSearch(s:Supplier) {
 
 // 公司详情（合作工地/材料单价/采购支付记录）
 const detailOpen = ref(false);
-const detailSupplier = ref<Supplier|null>(null);
+const detailSupplierId = ref('');
+const detailSupplier = computed(() => db.list.find(row => row.id === detailSupplierId.value) ?? null);
 function openDetail(s:Supplier) {
-  detailSupplier.value = s;
+  detailSupplierId.value = s.id;
   detailOpen.value = true;
+}
+function editFromDetail(s:Supplier) {
+  detailOpen.value = false;
+  startEdit(s);
 }
 
 function collectNow() {
@@ -159,7 +163,7 @@ async function onImportPick([file]:File[]) {
           </template>
         <template #cell-aliases="{ row }">{{ [row.shortName,...(row.aliases || [])].filter(Boolean).join("、") }}</template>
         <template #cell-type="{ row }">{{ row.type || SUPPLIER_TYPES[0] }}<br /><small class="text-ink-soft">{{ row.status || '待补全' }} · {{ (row.attachments || []).length }} 个附件</small></template>
-        <template #cell-contact="{ row }">{{ [row.contact, row.phone].filter(Boolean).join(" / ") }}</template>
+        <template #cell-contact="{ row }">{{ [row.contact, row.contactPhone || row.phone].filter(Boolean).join(" / ") }}</template>
         <template #cell-actions="{ row }">
             <div class="flex items-center gap-2">
               <button class="supplier-action" @click="openDetail(row)">详情</button>
@@ -171,7 +175,7 @@ async function onImportPick([file]:File[]) {
       </UiDataTable>
     </div>
 
-    <SupplierDetail v-model:open="detailOpen" :supplier="detailSupplier" @changed="persist" />
+    <SupplierDetail v-model:open="detailOpen" :supplier="detailSupplier" @changed="persist" @edit="editFromDetail" />
   </div>
 </template>
 
