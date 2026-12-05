@@ -109,6 +109,18 @@ test('导入文字 PDF，复核并匹配分供方，保存原件，导出后重�
   await expect(row).toContainText(seller)
   await expect(row).toContainText('106')
   await expect(row).toContainText('已关联')
+  await row.getByRole('button', { name: '编辑', exact: true }).click()
+  const review = page.getByRole('region', { name: '编辑与复核发票' })
+  for (const viewport of [{width:1440,height:900},{width:620,height:900}]) {
+    await page.setViewportSize(viewport)
+    const form = await review.boundingBox()
+    const buyer = await review.getByRole('combobox', { name: '购买方' }).boundingBox()
+    const heading = await review.getByRole('heading', { name: '编辑与复核' }).boundingBox()
+    expect(buyer!.width).toBeGreaterThan(form!.width * .75)
+    expect(buyer!.y).toBeGreaterThan(heading!.y + heading!.height)
+  }
+  await page.getByRole('dialog', { name: '发票详情' }).getByRole('button', {name:'关闭详情',exact:true}).click()
+  await page.setViewportSize({width:1440,height:900})
   const remove = row.getByRole('button', { name: '删除', exact: true })
   await remove.click()
   const confirm = page.getByRole('alertdialog', { name: '删除 1 张发票' })

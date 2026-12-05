@@ -35,13 +35,17 @@ const filled = computed(() => fields.filter(([key]) => String(draft.value[key] |
 function save(){try{const r=invoiceActions.saveReviewedInvoice(props.entry.key,draft.value);if(r.ok)emit('close');else message.value=r.message ?? "";}catch(e){message.value=errorText(e);}}
 </script>
 <template>
-  <section aria-label="编辑与复核发票" class="review-editor grid gap-3" @input="checked = false">
-    <h3>编辑与复核 · {{ entry.number }}</h3>
-    <div class="grid grid-cols-2 gap-2">
+  <section aria-label="编辑与复核发票" class="review-editor" @input="checked = false">
+    <h3 class="review-heading">编辑与复核</h3>
+    <div class="review-pair">
       <label class="ui-label">发票日期<input v-model="draft.date" class="ui-input" type="date" /></label>
       <label class="ui-label">票种<select v-model="draft.type" class="ui-input" @change="checked = false"><option value="">待确定</option><option v-for="kind in kinds" :key="kind">{{ kind }}</option></select></label>
+    </div>
+    <div class="review-parties">
       <label class="ui-label">购买方<SearchSelect multiline v-model="draft.buyer" :options="directory.buyers" label="购买方" allow-custom @update:model-value="checked = false" /></label>
       <label class="ui-label">销售方 / 厂家<textarea v-model="draft.seller" rows="1" class="ui-input growing-field" :title="draft.seller" /><SupplierMatch v-model="draft.seller" @update:model-value="checked = false" /></label>
+    </div>
+    <div class="review-amounts">
       <InvoiceMoneyField v-model="draft.amount" label="金额（不含税）" />
       <InvoiceMoneyField v-model="draft.tax" label="税额" />
       <InvoiceMoneyField v-model="draft.total" label="价税合计" />
@@ -53,7 +57,7 @@ function save(){try{const r=invoiceActions.saveReviewedInvoice(props.entry.key,d
     </template>
     <UiDisclosure class="ui-section border-l-3" :class="filled ? 'border-l-brand' : 'border-dashed'">
       <template #label>经手、付款与备注 <span :class="filled ? 'ui-badge-brand' : 'ui-badge-neutral'">{{ filled ? `已填 ${filled} 项` : '未填写' }}</span></template>
-      <div class="grid grid-cols-2 gap-2">
+      <div class="review-pair">
         <label v-for="[key, label] in fields" :key="key" class="ui-label">{{ label }}<SearchSelect v-if="fieldOptions(key)" :multiline="key === 'purpose'" v-model="draft[key]" :options="fieldOptions(key) ?? []" :label="label" :allow-custom="key === 'purpose'" @update:model-value="checked = false" /><textarea v-else-if="['service','remark','assignmentNote'].includes(key)" v-model="draft[key]" rows="1" class="ui-input growing-field" :title="draft[key]" /><input v-else v-model="draft[key]" class="ui-input" :type="key === 'paymentDate' ? 'date' : 'text'" /></label>
       </div>
     </UiDisclosure>
@@ -63,4 +67,21 @@ function save(){try{const r=invoiceActions.saveReviewedInvoice(props.entry.key,d
     <div class="flex gap-2"><button class="ui-btn-primary" :disabled="problems.length > 0 || !checked" @click="save">保存复核结果</button><button class="ui-btn" @click="emit('close')">取消编辑</button></div>
   </section>
 </template>
-<style scoped>.review-editor{padding:12px;background:#fff;border:1px solid #cbd5e1}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}label{display:block;font-size:13px}input{width:100%}input[type=checkbox]{width:auto}ul{color:#b91c1c}p{font-size:12px}</style>
+<style scoped>
+.review-editor { container-type:inline-size; display:grid; min-width:0; gap:12px; padding:12px; margin-top:8px; background:#fff; border:1px solid #cbd5e1; }
+.review-editor .review-heading { margin:0; font-weight:600; }
+.review-pair, .review-parties, .review-amounts { display:grid; align-items:start; gap:10px; }
+.review-editor label { min-width:0; }
+.review-editor input:not([type=checkbox]), .review-editor select { min-width:0; width:100%; }
+.review-editor ul { color:#b91c1c; }
+.review-editor p { font-size:12px; }
+@container (min-width:300px) {
+  .review-pair { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+@container (min-width:360px) {
+  .review-amounts { grid-template-columns:repeat(3,minmax(0,1fr)); }
+}
+@container (min-width:560px) {
+  .review-parties { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+</style>

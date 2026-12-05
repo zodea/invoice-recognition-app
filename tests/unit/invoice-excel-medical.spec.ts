@@ -5,6 +5,7 @@ import { importInputInvoiceWorkbookBytes } from '../../src/lib/invoice-ledger.ts
 import { recoverMedicalReceiptNumber, shouldRetryMedicalNumber } from '../../src/lib/invoice-medical-ocr.ts'
 import { recentInvoiceProjects } from '../../src/lib/invoice-workspace-fields.ts'
 import { workspaceInvoiceStatus } from '../../src/lib/invoice-workspace-status.ts'
+import { parseInvoice } from '../../src/lib/invoice-parse.ts'
 import type { InvoiceDocument } from '../../src/lib/invoice-domain.ts'
 
 const invoice:InvoiceDocument = { id:'01',name:'发票.pdf',status:'done',fields:{number:'00000000000000000123',date:'2024-06-01',seller:'供货方',buyer:'采购方',amount:'100.01',tax:'6.00',total:'106.01'} }
@@ -58,4 +59,11 @@ it('最近工地仅选档案内90日记录，重复票冲突优先显示', () =>
   expect(workspaceInvoiceStatus(invoice,decision,2)).toMatchObject({tone:'brand',label:'含附件（2）'})
   expect(workspaceInvoiceStatus(invoice,{state:'review',label:'同号信息冲突',reason:'金额不一致'})).toMatchObject({tone:'danger',reason:'金额不一致'})
   expect(workspaceInvoiceStatus({...invoice,history:{entry:{reimbursement:'已报销'}}},decision)).toMatchObject({tone:'ok',label:'已报销'})
+})
+it('数电票合计栏金额先于标签时，只采用与价税合计相符的一对金额', () => {
+  const raw = '电子发票（增值税专用发票）\n¥ 36106.21 ¥ 4693.79\n合 计\n价税合计（大写）肆万零捌佰圆整（小写）¥ 40800.00'
+  expect(parseInvoice(raw)).toMatchObject({amount:36106.21,tax:4693.79,total:40800})
+  expect(parseInvoice(raw.replace('4693.79','4693.69'))).toMatchObject({amount:'',tax:'',total:40800})
+  expect(parseInvoice(raw.replace('36106.21','-36106.21').replace('4693.79','-4693.79').replace('40800.00','-40800.00')))
+    .toMatchObject({amount:-36106.21,tax:-4693.79,total:-40800})
 })

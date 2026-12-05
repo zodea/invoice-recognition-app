@@ -458,7 +458,17 @@ async function readRecognition(inv: CurrentInvoice, { force, remaining, deferNam
   importCache.delete(inv);
   if (!force && !remaining) {
     const cached = await (lookup || getOcrCache<InvoiceFact>(inv.sha256));
-    if (cached) return cached;
+    if (cached) {
+      const { amount, tax } = cached.parsedFields;
+      if (isPdf(inv) && (amount === '' || amount == null) && (tax === '' || tax == null)) {
+        const { parseInvoice } = await import('./lib/invoice-parse.ts');
+        const reparsed = parseInvoice(cached.rawText);
+        if (reparsed.amount !== '' && reparsed.tax !== '') {
+          return { ...cached, parsedFields: { ...cached.parsedFields, amount: reparsed.amount, tax: reparsed.tax } };
+        }
+      }
+      return cached;
+    }
     if (deferNamed && inv.filenameDraft) { deferScreenshot(inv); return null; }
   }
   await preparing.get(inv);
@@ -573,7 +583,7 @@ export const invoiceActions = {
     }
   },
 
-  removeInvoice(id: string) {
+  removeInvoice(id: string, nextId?: string) {
     const i = invoiceStore.invoices.findIndex((x) => x.id === id);
     const removed = invoiceStore.invoices[i];
     if (removed) {
@@ -581,7 +591,7 @@ export const invoiceActions = {
       revokeInvoiceUrls(removed); // 回收预览图对象 URL，防内存泄漏
       invoiceStore.invoices.splice(i, 1);
     }
-    if (invoiceStore.selectedId === id) invoiceStore.selectedId = invoiceStore.invoices[0]?.id || "";
+    if (invoiceStore.selectedId === id) invoiceStore.selectedId = nextId ?? (invoiceStore.invoices[i] || invoiceStore.invoices[i - 1])?.id ?? '';
   },
 
   clearAll() {

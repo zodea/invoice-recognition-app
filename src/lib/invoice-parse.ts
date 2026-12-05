@@ -260,9 +260,9 @@ export function parseInvoice(rawText: string) {
     if (grouped) f.total = toNumber(grouped[1]!.replace(/\.(?=\d{3}(?:\.|$))/g, ""));
   }
   const total =
-    text.match(/价税合计[\s\S]{0,40}?[（(]?小写[）)]?\s*[¥￥]?\s*([0-9,]+\.[0-9]{2})(?![\d.])/) ||
-    text.match(/[（(]小写[）)]\s*[¥￥]?\s*([0-9,]+\.[0-9]{2})(?![\d.])/) ||
-    text.match(/价税合计[\s\S]{0,20}?[¥￥]\s*([0-9,]+\.[0-9]{2})(?![\d.])/);
+    text.match(/价税合计[\s\S]{0,40}?[（(]?小写[）)]?\s*[¥￥]?\s*(-?[0-9,]+\.[0-9]{2})(?![\d.])/) ||
+    text.match(/[（(]小写[）)]\s*[¥￥]?\s*(-?[0-9,]+\.[0-9]{2})(?![\d.])/) ||
+    text.match(/价税合计[\s\S]{0,20}?[¥￥]\s*(-?[0-9,]+\.[0-9]{2})(?![\d.])/);
   if (total && f.total === "") f.total = toNumber(total[1]);
   if (f.total === "") {
     const m = text.match(/小写[)）]?\s*[:：]?\s*[¥￥]?\s*([0-9,]+\.[0-9]{2})(?![\d.])/);
@@ -290,6 +290,18 @@ export function parseInvoice(rawText: string) {
     if (plainSum) {
       f.amount = toNumber(despace(plainSum[1]));
       f.tax = toNumber(despace(plainSum[2]));
+    }
+  }
+  // 部分数电票的金额列比「合计」标签高一点，PDF 文字分行会先读到这两个数。
+  if (f.amount === "" && f.tax === "" && f.total !== "") {
+    const preceding = text.match(/^[ \t]*[¥￥][ \t]*(-?[0-9,]+\.[0-9]{2})[ \t]+[¥￥][ \t]*(-?[0-9,]+\.[0-9]{2})[ \t]*\n[ \t]*合[ \t]*计[ \t]*\n[ \t]*价税合计/m);
+    if (preceding) {
+      const amount = toNumber(preceding[1]);
+      const tax = toNumber(preceding[2]);
+      if (amount !== "" && tax !== "" && Math.round(amount * 100) + Math.round(tax * 100) === Math.round(Number(f.total) * 100)) {
+        f.amount = amount;
+        f.tax = tax;
+      }
     }
   }
   // 单独的税额

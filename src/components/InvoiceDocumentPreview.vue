@@ -4,7 +4,7 @@ import { computed, ref, watch } from "vue";
 import { invoiceActions, invoiceStore } from "../invoiceStore.ts";
 
 const props = defineProps<{invoice?:CurrentInvoice|null;status?:WorkspaceStatus;empty?:boolean}>();
-const emit = defineEmits<{'adopt-paper-total':[reason:string]}>();
+const emit = defineEmits<{'adopt-paper-total':[reason:string];remove:[id:string]}>();
 const statusTone = computed(() => props.status?.tone === 'danger' ? 'border-danger-line bg-danger-soft text-danger' : 'border-warn-line bg-warn-soft text-warn');
 const page = ref(0);
 const zoomPercent = ref(100);
@@ -29,7 +29,7 @@ watch(() => pages.value.length, count => { if (page.value >= count) page.value =
     <div v-if="status?.reason" class="flex items-center justify-between gap-2 border-b px-3 py-2 text-xs" :class="statusTone" role="status">
       <span><strong>{{ status.label }}：</strong>{{ status.reason }}</span>
       <button v-if="invoice?.status === 'error'" type="button" class="ui-btn-sm" :disabled="invoiceStore.busy" @click="invoiceActions.recognizeOne(invoice, { force: true })">重新识别</button>
-      <button v-else-if="invoice?.duplicateReason" type="button" class="ui-btn-sm" @click="invoiceActions.removeInvoice(invoice.id)">移除当前票据</button>
+      <button v-else-if="invoice?.duplicateReason" type="button" class="ui-btn-sm" @click="emit('remove', invoice.id)">移除当前票据</button>
       <button v-else-if="status.netDifference" type="button" class="ui-btn-sm" @click="emit('adopt-paper-total', status.reason)">采用票面价税合计</button>
     </div>
     <div v-if="invoice" class="document-actions" role="group" aria-label="预览与识别操作">

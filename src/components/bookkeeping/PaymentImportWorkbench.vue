@@ -2,7 +2,7 @@
 import { UiTabsParts } from '../ui/tabs'
 import PaymentLedgerEmpty from './PaymentLedgerEmpty.vue'
 import type { VNode } from 'vue'
-import { computed, shallowRef, watch } from 'vue';
+import { computed, shallowRef, useTemplateRef, watch } from 'vue';
 import EvidenceDocument from '../EvidenceDocument.vue';
 import EvidenceThumbnail from '../EvidenceThumbnail.vue';
 import FileDropInput from '../FileDropInput.vue';
@@ -17,6 +17,7 @@ import {
   classifyImportRow,
   collectClaimedEvidenceMap,
   collectSavedEvidenceHashes,
+  isImportSelectionBalanced,
 } from '../../lib/bookkeeping.ts';
 import { suggestedEvidenceKind } from '../../lib/payment-attachments.ts';
 import {
@@ -38,8 +39,12 @@ const {
   evidence,
   recognitionIssues,
   busy,
+  stage,
   loaded,
   progress,
+  pauseRequested,
+  pause,
+  resume,
   selections,
   excluded,
   confirmed,
@@ -66,35 +71,42 @@ const showUnassigned = shallowRef(false);
 const inlineEditId = shallowRef('');
 const batchStatus = shallowRef('未报销');
 const issuesOpen = shallowRef(false);
+const rowPage = shallowRef(0);
+const rowsPerPage = 30;
+const rowsScroll = useTemplateRef<HTMLElement[]>('rowsScroll');
 
 const doneQueueCount = computed(
-  () => queue.value.filter(t => t.state !== '等待读取' && t.state !== '识别中').length
+  () => queue.value.filter(t => !['等待读取', '等待识别', '识别中'].includes(t.state)).length
 );
 
 const savedHashes = computed(() => collectSavedEvidenceHashes(props.existingRows));
 const claimedByIndex = computed(() => collectClaimedEvidenceMap(reviewed.value, selectedFor));
+const indexByFile = computed(() => new Map(evidence.value.map((item, index) => [item.file, index])));
 
 const classifiedRows = computed(() =>
   reviewed.value.map((item, idx) => {
     const choices = selectedFor(item.record.id);
     const group = classifyImportRow(item, choices, evidence.value);
-    const options = buildRowEvidenceOptions({
-      record: item.record,
-      candidates: item.candidates,
-      choices,
-      allFiles: evidence.value,
-      claimedByIndex: claimedByIndex.value,
-      savedHashes: savedHashes.value,
-      showUnassigned: false,
-    });
+    const balanced = group === 'ready' || isImportSelectionBalanced(item.record, choices, evidence.value);
+    const availableMatches = new Set(choices.map(choice => choice.index));
+    if (!balanced) {
+      for (const {file: matched} of item.candidates) {
+        const index = indexByFile.value.get(matched.file);
+        if (index === undefined) continue;
+        const owner = claimedByIndex.value.get(index);
+        if ((owner === undefined || owner === item.record.id) && !savedHashes.value.has(evidence.value[index]!.hash)) {
+          availableMatches.add(index);
+        }
+      }
+    }
     return {
       item,
       sourceIndex: idx,
       sourceRecord: records.value[idx],
       choices,
       group,
-      balanced: options.balanced,
-      availableCandidateCount: options.matchedList.length,
+      balanced,
+      availableCandidateCount: availableMatches.size,
     };
   })
 );
@@ -126,16 +138,21 @@ const visibleRows = computed(() =>
     return r.group === 'existing' || r.group === 'skipped';
   })
 );
+const rowPageCount = computed(() => Math.max(1, Math.ceil(visibleRows.value.length / rowsPerPage)));
+const pagedRows = computed(() => visibleRows.value.slice(rowPage.value * rowsPerPage, (rowPage.value + 1) * rowsPerPage));
+watch(bucket, () => { rowPage.value = 0; });
+watch(rowPageCount, count => { rowPage.value = Math.min(rowPage.value, count - 1); });
+watch(rowPage, () => rowsScroll.value?.forEach(list => list.scrollTo({top:0})));
 
 const currentRowWrap = computed(
   () =>
-    visibleRows.value.find(r => r.item.record.id === activeRowId.value) ||
-    visibleRows.value[0] ||
+    pagedRows.value.find(r => r.item.record.id === activeRowId.value) ||
+    pagedRows.value[0] ||
     null
 );
 
 watch(
-  visibleRows,
+  pagedRows,
   rows => {
     if (rows.length && !rows.some(r => r.item.record.id === activeRowId.value)) {
       activeRowId.value = rows[0]!.item.record.id;
@@ -166,6 +183,13 @@ const currentFileWrap = computed(
     currentOptions.value.visibleList[0] ||
     null
 );
+const currentFilenameDraft = computed(() => {
+  const candidate = currentFileWrap.value?.candidate as BatchEvidence | undefined;
+  if (!candidate?.filenameDraft) return null;
+  const {date,seller,total} = candidate.fields;
+  return date && seller && total !== '' && total != null && Number(total) === Number(candidate.filenameDraft.total) && seller === candidate.filenameDraft.seller && date === candidate.filenameDraft.date
+    ? null : candidate.filenameDraft;
+});
 
 const isStageRow = computed(() => currentRowWrap.value?.item.record.recordType === '阶段汇总');
 
@@ -305,6 +329,7 @@ function resetAll() {
   activeFileIndex.value = -1;
   showUnassigned.value = false;
   inlineEditId.value = '';
+  rowPage.value = 0;
   bucket.value = 'pending';
 }
 
@@ -370,9 +395,13 @@ defineExpose({ prepare, busy, loaded, reset: resetAll });
       <slot name="tools" />
 
       <div v-if="queue.length" class="ocr-progress-chip">
-        <span class="ui-money">凭证识别 {{ doneQueueCount }} / {{ queue.length }}</span>
+        <span class="ui-money">{{ stage === 'reading' ? '读取凭证' : '本地识别' }} {{ doneQueueCount }} / {{ queue.length }}</span>
         <span v-if="busy && progress.text" class="progress-filename" :title="progress.text">{{ progress.text }}</span>
       </div>
+      <button v-if="stage === 'recognizing'" type="button" class="studio-btn" :disabled="pauseRequested" @click="pause">
+        {{ pauseRequested ? '当前文件完成后暂停' : '暂停识别' }}
+      </button>
+      <button v-else-if="stage === 'paused'" type="button" class="studio-btn" :disabled="saving" @click="resume">继续识别</button>
 
       <button
         v-if="recognitionIssues.length"
@@ -426,9 +455,9 @@ defineExpose({ prepare, busy, loaded, reset: resetAll });
             </UiTabsParts.Item>
           </UiTabsParts.List>
           <UiTabsParts.Panel v-for="item in buckets" :key="item.value" :value="item.value" class="bucket-panel">
-          <div v-if="item.value === bucket" class="rows-scroll">
+          <div v-if="item.value === bucket" ref="rowsScroll" class="rows-scroll">
           <article
-            v-for="row in visibleRows"
+            v-for="row in pagedRows"
             :key="row.item.record.id + '|' + row.sourceIndex"
             class="import-row-card"
             :class="{ 'is-active': currentRowWrap?.item.record.id === row.item.record.id }"
@@ -515,6 +544,11 @@ defineExpose({ prepare, busy, loaded, reset: resetAll });
             {{ bucket === 'pending' ? '当前没有待处理的异常或待配图款项，可切换到「已配平就绪」点击右上角确认入库！' : '该分类下暂无记录' }}
           </div>
         </div>
+        <nav v-if="item.value === bucket && rowPageCount > 1" class="row-pagination" aria-label="导入款项分页">
+          <button type="button" class="studio-btn" :disabled="rowPage === 0" @click="rowPage--">上一页</button>
+          <span class="ui-money">{{ rowPage + 1 }} / {{ rowPageCount }}</span>
+          <button type="button" class="studio-btn" :disabled="rowPage + 1 >= rowPageCount" @click="rowPage++">下一页</button>
+        </nav>
           </UiTabsParts.Panel>
         </UiTabsParts.Root>
         <datalist id="import-projects-dl">
@@ -606,6 +640,11 @@ defineExpose({ prepare, busy, loaded, reset: resetAll });
                   </dd>
                 </div>
               </dl>
+              <div v-if="currentFilenameDraft" class="filename-reference">
+                <strong>文件名参考</strong>
+                <span>{{ currentFilenameDraft.seller }}</span>
+                <span class="ui-money">{{ currentFilenameDraft.date }} · {{ amountText(currentFilenameDraft.total) }}</span>
+              </div>
 
               <label v-if="currentFileWrap.choice" class="flex flex-col gap-1 text-xs text-slate-600">
                 <span>附件性质</span>
@@ -748,6 +787,11 @@ defineExpose({ prepare, busy, loaded, reset: resetAll });
   flex: 1; min-height: 0; overflow-y: auto; padding: 8px 10px;
   display: flex; flex-direction: column; gap: 6px; scrollbar-gutter: stable;
 }
+.row-pagination {
+  display:flex; align-items:center; justify-content:center; gap:12px;
+  flex:none; padding:6px; border-top:1px solid #e2e8f0; font-size:12px;
+}
+.filename-reference { display:grid; gap:3px; padding:8px; font-size:12px; color:#475569; overflow-wrap:anywhere; }
 .import-row-card {
   padding: 10px 12px; border-radius: 8px; border: 1px solid #e2e8f0;
   background: #ffffff; cursor: pointer; display: flex; flex-direction: column; gap: 5px;

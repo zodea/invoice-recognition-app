@@ -1,6 +1,6 @@
 import {computed,ref,shallowReactive,shallowRef} from 'vue';
 import {recognizePaymentEvidenceFile} from '../lib/payment-evidence-import.ts';
-import {paymentScreenshotDraft} from '../lib/invoice-filename.ts';
+import {paymentFilenameDraft} from '../lib/invoice-filename.ts';
 import {yieldToBackground} from '../lib/ocr.ts';
 import {fileHash} from '../lib/file-utils.ts';
 import {reviewPaymentImport,createPaymentEvidenceMatcher} from '../lib/payment-reconciliation.ts';
@@ -10,10 +10,11 @@ import type { EvidenceFields, PaymentCandidate, PaymentRow } from '../lib/paymen
 
 export interface BatchEvidence extends PaymentCandidate {
   fields: EvidenceFields, paths: string[], hash: string, warnings: string[], duplicateHint?: string
+  filenameDraft?: NonNullable<ReturnType<typeof paymentFilenameDraft>>
 }
 interface SourceFile { file: File, path: string }
-interface Task extends SourceFile { state: string, detail: string, filenameDraft?: boolean, fields?: EvidenceFields }
-interface Job extends SourceFile { task: Task, draft: ReturnType<typeof paymentScreenshotDraft>, index?: number, hash?: string }
+interface Task extends SourceFile { state: string, detail: string }
+interface Job { task: Task, index: number }
 export interface EvidenceChoice { index: number, kind: string, omit: number[], reason?: string, manual?: Record<number,boolean> }
 export interface PaymentBatchEntry {
   existing: boolean, record: PaymentRow, attachments: {candidate: BatchEvidence, kind: string, omit: number[]}[]
@@ -24,7 +25,11 @@ interface BatchEmit {
   (event: 'commit', value: PaymentBatchEntry[]): void
 }
 export function usePaymentBatch(props: { existingRows: PaymentRow[], period: string, saving: boolean },emit: BatchEmit){
- const records=ref<PaymentRow[]>([]),evidence=shallowRef<BatchEvidence[]>([]),queue=ref<Task[]>([]),recognitionIssues=shallowRef<string[]>([]),busy=ref(false),loaded=ref(false);
+ const records=ref<PaymentRow[]>([]),evidence=shallowRef<BatchEvidence[]>([]),queue=ref<Task[]>([]),recognitionIssues=shallowRef<string[]>([]),loaded=ref(false);
+ const stage=shallowRef<'idle'|'reading'|'recognizing'|'paused'>('idle');
+ const pauseRequested=shallowRef(false);
+ const busy=computed(()=>stage.value==='reading'||stage.value==='recognizing');
+ const waiting:Job[]=[];
  const progress=shallowReactive({text:''});
  const selections=ref<Record<string, EvidenceChoice[]>>({}),excluded=ref<string[]>([]),confirmed=ref<string[]>([]),manualTarget=ref('');
  const sheetReview=computed(()=>reviewPaymentImport(records.value,props.existingRows,evidence.value,props.period,{confirmed:confirmed.value,excluded:excluded.value}));
@@ -61,16 +66,21 @@ export function usePaymentBatch(props: { existingRows: PaymentRow[], period: str
  });
  const importable=computed(()=>reviewed.value.filter(i=>i.canImport&&!excluded.value.includes(i.record.id)&&(!i.existing||selectedFor(i.record.id).length)));
  function reset(){
+  if(busy.value)return;
+  waiting.length=0;
+  stage.value='idle';
   records.value=[];evidence.value=[];queue.value=[];recognitionIssues.value=[];loaded.value=false;excluded.value=[];confirmed.value=[];selections.value={};manualTarget.value='';emit('evidence',[]);
+ }
+ function publish(nextEvidence:BatchEvidence[],issues:string[]){
+  evidence.value=nextEvidence.slice();
+  recognitionIssues.value=issues.slice();
+  emit('evidence',evidence.value);
  }
  async function prepare(files: readonly File[]){
   if(!files.length||busy.value||props.saving)return;
-  busy.value=true;loaded.value=true;
-  // 普通批次统一发布；规范命名的截图可先核对文件名草稿。
+  stage.value='reading';loaded.value=true;
   const nextEvidence=[...evidence.value],nextIssues=[...recognitionIssues.value];
   const indicesByHash=new Map(nextEvidence.map((item,index)=>[item.hash,index]));
-  const firstByText=new Map<string, BatchEvidence>();
-  for(const item of nextEvidence)if(item.normalized&&!firstByText.has(item.normalized))firstByText.set(item.normalized,item);
   try{
    const pending: SourceFile[]=[],ids=new Set(records.value.map(r=>r.id));
    for(const file of files.filter(f=>/\.xlsx?$/i.test(f.name)&&!f.name.startsWith('~$'))){
@@ -86,15 +96,9 @@ export function usePaymentBatch(props: { existingRows: PaymentRow[], period: str
    pending.push(...files.filter(f=>/\.(pdf|png|jpe?g|webp|bmp|gif|tiff?)$/i.test(f.name)).map(file=>({file,path:file.webkitRelativePath||file.name})));
    const offset=queue.value.length;
    queue.value.push(...pending.map(p=>({...p,state:'等待读取',detail:''})));
-   const jobs: Job[]=pending.map((source,i)=>({ ...source,task:queue.value[offset+i]!,draft:paymentScreenshotDraft(source.file.name) }));
-   // 先发布可核对的文件名草稿。后续替换同一索引，保留用户正在调整的凭证选择。
-   const enrichment: Job[]=[];
-   for(const job of jobs.filter(job=>job.draft)){
-    const {file,path,task,draft}=job;
-    if (!draft) continue;
-    task.filenameDraft=true;
-    task.fields=draft;
-    task.detail='文件名草稿，可先核对；后台补识别交易单号';
+   for(const [i,{file,path}] of pending.entries()){
+    if(i>0&&i%16===0)await yieldToBackground();
+    const task=queue.value[offset+i]!;
     try{
      const hash=await fileHash(file), index=indicesByHash.get(hash);
      if(index!==undefined){
@@ -103,59 +107,60 @@ export function usePaymentBatch(props: { existingRows: PaymentRow[], period: str
       task.state='重复副本';task.detail=copy.file.name;continue;
      }
      indicesByHash.set(hash,nextEvidence.length);
-     enrichment.push({...job,hash,index:nextEvidence.length});
-     nextEvidence.push({file,paths:[path],hash,fields:draft,pages:[],transactions:[],warnings:[]});
-    }catch(error){task.state='读取失败';task.detail=(error instanceof Error ? error.message : String(error));}
-   }
-   if(enrichment.length){
-    evidence.value=nextEvidence.slice();
-    emit('evidence',evidence.value);
-   }
-   for(const job of [...jobs.filter(job=>!job.draft),...enrichment]){
-    const {file,path,task,draft}=job;
-    if(draft)await yieldToBackground();
-    task.state='识别中';progress.text=file.name;
-    try{
-     const hash=job.hash||await fileHash(file),copyIndex=indicesByHash.get(hash);
-     if(job.index===undefined&&copyIndex!==undefined){
-      const copy=nextEvidence[copyIndex]!;
-      nextEvidence[copyIndex]={...copy,paths:[...new Set([...copy.paths,path])]};
-      task.fields=copy.fields;
-      task.state='重复副本';task.detail=copy.file.name;continue;
-     }
-     let c: PaymentCandidate & {fields: EvidenceFields, warnings: string[]};
-     try{c=await recognizePaymentEvidenceFile(file,{sha256:hash,onProgress:(info: string)=>{task.detail=info;progress.text=file.name+' · '+info;}});}
-     catch(error){c={file,fields:{},warnings:['识别失败，可查看原件：'+(error instanceof Error ? error.message : String(error))]};}
-     const normalized=c.pages?.map(p=>p.text.replace(/\s/g,'')).join('\n');
-     const same=normalized&&firstByText.get(normalized);
-     const item={...c,paths:[path],hash,normalized,duplicateHint:same?'与 '+same.file.name+' 识别文字相同':''};
-     if(draft && (c.transactions?.length ?? 0) <= 1){
-      if (!c.fields.date) c.fields.date = draft.date
-      if (!c.fields.seller) c.fields.seller = draft.seller
-      if (c.fields.total === '' || c.fields.total == null) c.fields.total = draft.total
-     }
-     if(normalized&&!same)firstByText.set(normalized,item);
-     if(job.index===undefined){
-      indicesByHash.set(hash,nextEvidence.length);
-      nextEvidence.push(item);
-     }else{
-      item.paths=nextEvidence[job.index]!.paths;
-      nextEvidence[job.index]=item;
-      evidence.value=nextEvidence.slice();
-     }
-     task.fields=c.fields;
-     task.state=c.fields?.date||c.fields?.seller||c.fields?.kind==='order'?'已识别':'待核对';
-     task.detail=[c.fields?.date,c.fields?.seller,c.fields?.total!==''&&c.fields?.total!=null?c.fields.total+' 元':''].filter(Boolean).join(' · ')||c.warnings?.[0]||'查看原件核对';
-     for(const warning of c.warnings||[])nextIssues.push(file.name+'：'+warning);
+     waiting.push({task,index:nextEvidence.length});
+     nextEvidence.push({file,paths:[path],hash,fields:{},warnings:[],filenameDraft:paymentFilenameDraft(file.name)??undefined});
+     task.state='等待识别';
     }catch(error){task.state='读取失败';task.detail=(error instanceof Error ? error.message : String(error));}
    }
   }catch(error){emit('error',(error instanceof Error ? error.message : String(error)));}
   finally{
-   evidence.value=nextEvidence;
-   recognitionIssues.value=nextIssues;
-   busy.value=false;
+   stage.value=waiting.length?'paused':'idle';
+   publish(nextEvidence,nextIssues);
+  }
+  await resume();
+ }
+ function pause(){
+  if(stage.value==='recognizing')pauseRequested.value=true;
+ }
+ async function resume(){
+  if(stage.value!=='paused'||props.saving)return;
+  stage.value='recognizing';pauseRequested.value=false;
+  const nextEvidence=[...evidence.value],nextIssues=[...recognitionIssues.value];
+  const firstByText=new Map<string,BatchEvidence>();
+  for(const item of nextEvidence)if(item.normalized&&!firstByText.has(item.normalized))firstByText.set(item.normalized,item);
+  let processed=0,lastPublish=performance.now();
+  try{
+   for(const {task,index} of waiting){
+    await yieldToBackground();
+    if(pauseRequested.value)break;
+    const {file}=task;
+    const source=nextEvidence[index]!;
+    task.state='识别中';progress.text=file.name;
+    try{
+     let c: PaymentCandidate & {fields: EvidenceFields, warnings: string[]};
+     try{c=await recognizePaymentEvidenceFile(file,{sha256:source.hash,onProgress:(info: string)=>{task.detail=info;progress.text=file.name+' · '+info;}});}
+     catch(error){c={file,fields:{},warnings:['识别失败，可查看原件：'+(error instanceof Error ? error.message : String(error))]};}
+     const normalized=c.pages?.map(p=>p.text.replace(/\s/g,'')).join('\n');
+     const same=normalized&&firstByText.get(normalized);
+     const item={...source,...c,normalized,duplicateHint:same?'与 '+same.file.name+' 识别文字相同':''};
+     if(normalized&&!same)firstByText.set(normalized,item);
+     nextEvidence[index]=item;
+     task.state=c.fields?.date||c.fields?.seller||c.fields?.kind==='order'?'已识别':'待核对';
+     task.detail=[c.fields?.date,c.fields?.seller,c.fields?.total!==''&&c.fields?.total!=null?c.fields.total+' 元':''].filter(Boolean).join(' · ')||c.warnings?.[0]||'查看原件核对';
+     for(const warning of c.warnings||[])nextIssues.push(file.name+'：'+warning);
+    }catch(error){task.state='读取失败';task.detail=(error instanceof Error ? error.message : String(error));}
+    processed++;
+    if(performance.now()-lastPublish>=500){
+     publish(nextEvidence,nextIssues);
+     lastPublish=performance.now();
+    }
+   }
+  }finally{
+   waiting.splice(0,processed);
+   stage.value=waiting.length?'paused':'idle';
+   pauseRequested.value=false;
    progress.text='';
-   emit('evidence',nextEvidence);
+   publish(nextEvidence,nextIssues);
   }
  }
  function commit(batchStatus: string){
@@ -175,5 +180,5 @@ export function usePaymentBatch(props: { existingRows: PaymentRow[], period: str
   }
   if(entries.length)emit('commit',entries);
  }
- return {queue,records,evidence,recognitionIssues,busy,loaded,progress,selections,excluded,confirmed,manualTarget,reviewed,importable,plan,selectedFor,reset,prepare,commit};
+ return {queue,records,evidence,recognitionIssues,busy,stage,loaded,progress,pauseRequested,pause,resume,selections,excluded,confirmed,manualTarget,reviewed,importable,plan,selectedFor,reset,prepare,commit};
 }

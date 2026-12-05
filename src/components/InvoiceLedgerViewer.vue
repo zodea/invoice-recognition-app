@@ -281,7 +281,7 @@ onMounted(refreshAttachments);
     <LedgerPrintPreview v-if="printEntries.length" :entries="printEntries" @close="printEntries=[]" />
     <UiModal.Root :model-value="!!selected" @update:model-value="value => { if (!value) selectedKey = '' }">
       
-        <UiModal.Content class="ui-dialog ledger-detail-dialog z-51 flex flex-col overflow-hidden w-[92vw] max-w-[1120px] h-[86vh]">
+        <UiModal.Content class="ui-dialog ledger-detail-dialog z-51 flex flex-col overflow-hidden w-[92vw] max-w-[1280px] h-[86vh]">
           <UiModal.Title class="sr-only">发票详情</UiModal.Title>
           <InvoiceLedgerDetail v-if="selected" :key="selectedKey" :entry="selected" :initial-supplement="initialSupplement"
             :edit-initially="editInitially" :version="attachmentVersion" @close="selectedKey = ''" @attachment-change="refreshAttachments">

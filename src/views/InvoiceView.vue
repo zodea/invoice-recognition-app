@@ -171,6 +171,12 @@ function moveInvoice(direction:number) {
   const next = sorted.value[index + direction];
   if (next) selectInvoice(next.inv.id);
 }
+function removeInvoice(id:string) {
+  const items = sorted.value;
+  const index = items.findIndex(item => item.inv.id === id);
+  const neighbor = index < 0 ? undefined : items[index + 1] || items[index - 1];
+  invoiceActions.removeInvoice(id, neighbor?.inv.id ?? '');
+}
 function nextIssue() {
   const items = workspaceItems.value;
   const current = items.findIndex(item => item.inv.id === invoiceStore.selectedId);
@@ -310,7 +316,7 @@ function invertSelect() {
     </div>
     <div class="invoice-columns" :class="{ 'list-collapsed': listCollapsed }">
       <InvoiceList v-show="!listCollapsed" id="workspace-invoice-list" v-model:filter="listFilter" :counts="segmentCounts" :items="sorted" :active-id="activeItem?.inv.id" @select-all="selectAll" @select-none="selectNone" @invert="invertSelect" />
-      <InvoiceDocumentPreview :invoice="activeItem?.inv" :status="activeItem?.status" :empty="!invoiceStore.invoices.length" @adopt-paper-total="adoptPaperTotal" />
+      <InvoiceDocumentPreview :invoice="activeItem?.inv" :status="activeItem?.status" :empty="!invoiceStore.invoices.length" @adopt-paper-total="adoptPaperTotal" @remove="removeInvoice" />
       <section class="work-panel invoice-detail">
         <div class="ui-section-header detail-heading bg-surface">
           <h2 class="text-sm font-semibold">识别详情</h2><WorkspaceStatus :status="activeItem?.status" />
@@ -320,7 +326,7 @@ function invertSelect() {
           </div>
         </div>
         <InvoiceIntakeReview v-if="activeItem" :key="activeItem.inv.id" :invoice="activeItem.inv" @classify="classifyInvoice" @open-payment="openPayment" @match-payment="reviewPaymentFiles" />
-        <InvoiceRow v-if="activeItem" :key="activeItem.inv.id" :item="activeItem" :paper-reason="paperTotals[activeItem.inv.id]?.reason" :reimbursement-selected="reimbursementSelection.includes(activeItem.inv.id)" @select-reimbursement="selectReimbursement" />
+        <InvoiceRow v-if="activeItem" :key="activeItem.inv.id" :item="activeItem" :paper-reason="paperTotals[activeItem.inv.id]?.reason" :reimbursement-selected="reimbursementSelection.includes(activeItem.inv.id)" @select-reimbursement="selectReimbursement" @remove="removeInvoice" />
         <div v-else class="work-empty">选择票据后可对照原件核对</div>
       </section>
     </div>
