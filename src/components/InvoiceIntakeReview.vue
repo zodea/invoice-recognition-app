@@ -1,16 +1,39 @@
 <script setup lang="ts">
 import { errorText } from '../lib/invoice-ui-types.ts'
 import type { CurrentInvoice } from '../lib/invoice-ui-types.ts'
-import { computed } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { invoiceActions, invoiceStore } from '../invoiceStore.ts';
 import { toast, toastError, toastWarn } from '../lib/toast.ts';
 import {supplementType} from '../lib/invoice-supplements.ts';
 import { useConfirmation } from '../composables/useConfirmation.ts';
+import { appSettings } from '../lib/app-settings.ts';
+import { checkMajorSupplierMatch } from '../lib/major-supplier-check.ts';
+import { emptySupplier, saveSuppliers, supplierStore } from '../lib/supplier-directory.ts';
 const emit=defineEmits<{'open-payment':[id:string];'match-payment':[files:File[]];classify:[id:string, kind:'其他票据'|'重核发票'|'行程及费用明细'|'付款凭证附件']}>();
 const props = defineProps<{invoice:CurrentInvoice}>();
 const { confirmation, requestConfirmation, answerConfirmation } = useConfirmation();
 const decision = computed(() => invoiceActions.intakeDecision(props.invoice));
 const finished = computed(() => ['saved','payment-saved','linked','attachment-saved'].includes(decision.value.state));
+const supplierMatch = computed(() => checkMajorSupplierMatch(props.invoice.fields, supplierStore.list, appSettings.majorSupplierThreshold));
+const selectedSupplier = ref('');
+watch(() => [props.invoice.id, supplierMatch.value.seller], () => { selectedSupplier.value = ''; });
+function saveSeller(asAlias = false) {
+  const { seller, needsPrompt } = supplierMatch.value;
+  if (!needsPrompt) return;
+  try {
+    if (asAlias) {
+      const existing = supplierStore.list.find(row => row.id === selectedSupplier.value);
+      if (!existing) return;
+      saveSuppliers(supplierStore.list.map(row => row.id === existing.id ? { ...row, aliases: [...(row.aliases || []), seller] } : row));
+      toast(`已将「${seller}」存为「${existing.name}」的别名`);
+    } else {
+      const fields = props.invoice.fields;
+      saveSuppliers([...supplierStore.list, { ...emptySupplier(), name: seller, taxNo: fields.sellerTaxId || '',
+        project: props.invoice.assignmentDraft?.project ?? fields.project ?? '', source: 'invoice' }]);
+      toast(`已将「${seller}」加入分供方库`);
+    }
+  } catch (error) { toastError(errorText(error)); }
+}
 async function saveInvoice() {
   try { const result = await invoiceActions.saveRecognizedInvoices([props.invoice]); if (result.failed) toastError(result.errors.join('；')); else if (result.saved) toast('已保存到历史进项台账'); else toastWarn(decision.value.reason); }
   catch (error) { toastError(errorText(error)); }
@@ -28,6 +51,20 @@ async function transfer() {
 <template>
   <div class="intake-review" aria-label="票据入账检查">
     <ConfirmAction :request="confirmation" @answer="answerConfirmation" />
+    <aside v-if="supplierMatch.needsPrompt && ['ready','review','saved'].includes(decision.state)" class="major-supplier-note" aria-label="大额分供方提示">
+      <strong>大额发票的销售方尚未匹配分供方档案</strong>
+      <p>「{{ supplierMatch.seller }}」的票面价税合计绝对值为 {{ supplierMatch.amount.toFixed(2) }} 元，已达到 {{ supplierMatch.threshold }} 元提示门槛。可继续核对和入账。</p>
+      <div class="flex flex-wrap items-center gap-2">
+        <button type="button" class="btn" @click="saveSeller()">加入分供方库</button>
+        <template v-if="supplierStore.list.length">
+          <select v-model="selectedSupplier" class="field-input" aria-label="关联已有分供方">
+            <option value="">选择已有分供方</option>
+            <option v-for="row in supplierStore.list" :key="row.id" :value="row.id">{{ row.name }}</option>
+          </select>
+          <button type="button" class="btn" :disabled="!selectedSupplier" @click="saveSeller(true)">存为已有分供方别名</button>
+        </template>
+      </div>
+    </aside>
     <button v-if="decision.state==='ready'" type="button" class="btn-primary" :disabled="invoiceStore.savingIntake" @click="saveInvoice">确认保存</button>
     <button v-if="decision.state==='receipt' && !invoice.paymentMatchNote" class="btn-primary" :disabled="invoiceStore.savingIntake" @click="transfer">保存付款凭证</button>
     <button v-if="decision.state==='receipt' && invoice.blob" class="btn" @click="emit('match-payment',[invoice.blob])">核对付款清单</button>
@@ -42,6 +79,9 @@ async function transfer() {
 </template>
 <style>
 .intake-review{display:flex;align-items:center;gap:6px;min-width:0;max-width:100%;flex-wrap:wrap}
+.major-supplier-note{flex:1 0 100%;box-sizing:border-box;padding:10px 12px;border:1px solid #ebd49e;border-radius:6px;background:#fff8e9;color:#704e10;font-size:12px;overflow-wrap:anywhere}
+.major-supplier-note p{margin:4px 0 8px;line-height:1.5}
+.major-supplier-note select{width:auto;max-width:100%;min-width:0}
 .intake-tag,.intake-more{font:inherit;font-size:12px;line-height:20px;padding:2px 7px;border-radius:4px;cursor:pointer;white-space:nowrap}
 .intake-tag{color:#38618c;background:#edf3fa;border:1px solid #dce7f3}
 .intake-tag.issue{color:#98600e;background:#fff7e5;border-color:#f0dbb0}

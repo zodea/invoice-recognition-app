@@ -60,6 +60,11 @@ export interface AppSettings {
   vlApiUrl: string
   vlToken: string
   hoverZoom: boolean
+  invoiceArchiveDir?: string
+  invoiceArchiveAutoSync?: boolean
+  invoiceFilenameTemplate?: string
+  invoiceArchiveDims?: string[]
+  majorSupplierThreshold?: number
 }
 export interface ImportedRow<T> {
   sheet: string

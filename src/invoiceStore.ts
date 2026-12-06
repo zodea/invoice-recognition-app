@@ -3,6 +3,9 @@ import { linkPaymentFile } from './lib/payment-attachments.ts';
 import { parsePaymentEvidence, parsePaymentTransactions } from './lib/payment-evidence.ts';
 import { cleanupDeletedLedgerReferences } from './lib/archive-cascade.ts';
 import { appStorage } from './lib/app-storage.ts';
+import { appSettings } from './lib/app-settings.ts';
+import { syncInvoiceArchive } from './lib/invoice-local-archive.ts';
+import { beginFileWrite } from './lib/local-data.ts';
 import { intakeDecision, intakeFingerprint, canEnterLedger, planRecognizedInvoice, receiptType } from './lib/invoice-intake.ts';
 import type { BuyerChecker } from './lib/invoice-intake.ts';
 import { directoryBuyerChecker } from './composables/useBuyerCheck.ts';
@@ -618,6 +621,42 @@ export function invoiceBookState(key: string, entry: InvoiceFact) {
   return { book, badge: invoiceSettlementBadge(entry, stats, book), paid: stats.paidAllocatedTotal, balance: stats.unpaidBalance };
 }
 
+// 编辑动作保持同步返回。文件操作按保存顺序执行，并把路径合并到最新台账。
+let archiveQueue = Promise.resolve();
+function queueInvoiceArchive(key: string, blob?: File) {
+  if (!appSettings.invoiceArchiveAutoSync || !appSettings.invoiceArchiveDir) return Promise.resolve();
+  const warn = (error: unknown) => { toastInfo(`台账已保存，发票 ${key} 本地归档未完成：${error instanceof Error ? error.message : String(error)}`); };
+  let finish: () => void;
+  try { finish = beginFileWrite(); }
+  catch (error) { warn(error); return Promise.resolve(); }
+  archiveQueue = archiveQueue.then(async () => {
+    const entry = invoiceStore.ledger[key];
+    if (!entry) return;
+    const result = await syncInvoiceArchive(key, entry, blob);
+    if (result.error) throw Error(result.error);
+    const latest = invoiceStore.ledger[key];
+    if (!result.relativePath || !latest || latest.archiveRelativePath !== entry.archiveRelativePath ||
+        latest.archiveRoot !== entry.archiveRoot || latest.firstSeen !== entry.firstSeen) return;
+    if (latest.archiveRelativePath === result.relativePath && latest.archiveRoot === result.root && latest.archiveTargetPath === result.targetPath) return;
+    const next = { ...invoiceStore.ledger, [key]: { ...latest, archiveRelativePath: result.relativePath, archiveRoot: result.root, archiveTargetPath: result.targetPath } };
+    saveLedger(next);
+    invoiceStore.ledger = next;
+  }).catch(warn).finally(finish);
+  return archiveQueue;
+}
+
+function saveEditedLedger(next: Ledger, key?: string) {
+  const previous = invoiceStore.ledger;
+  saveLedger(next);
+  invoiceStore.ledger = next;
+  if (key) void queueInvoiceArchive(key);
+  else if (appSettings.invoiceArchiveAutoSync && appSettings.invoiceArchiveDir) {
+    for (const [id, entry] of Object.entries(next)) {
+      if (previous[id] && previous[id] !== entry) void queueInvoiceArchive(id);
+    }
+  }
+}
+
 export const invoiceActions = {
   setInvoiceAccountBook(keys: string[], book: AccountBook) {
     const next = { ...invoiceStore.ledger };
@@ -970,7 +1009,9 @@ export const invoiceActions = {
     try {
     persistAssignmentImport(result,{previousLedger:invoiceStore.ledger,previousPayments:paymentStore.rows,writeBackup:(data: unknown)=>appStorage.setItem('expenseAssignmentBackup.v1',JSON.stringify(data)),writeLedger:saveLedger,writePayments:savePayments});
     } catch(error) { if(additions.length)saveDirectory({...directory,projects:previousProjects});throw error; }
-    invoiceStore.ledger=result.ledger;refreshHistory();return result;
+    invoiceStore.ledger=result.ledger;
+    for (const row of review) if (row.kind === 'invoice' && selectedIds.has(row.id)) void queueInvoiceArchive(row.targetKey);
+    refreshHistory();return result;
   },
   markDraftEdited(inv: CurrentInvoice){inv.manualEditPending=true;},
   async saveSupplement({invoice,file,fields,name,rawText,paymentId}: SupplementSelection={}) {
@@ -994,6 +1035,7 @@ export const invoiceActions = {
     if (invoiceStore.savingIntake) throw new Error('正在保存，请稍候');
     invoiceStore.savingIntake = true;
     let saved = 0, failed = 0;
+    let archiveComplete: Promise<void> | undefined;
     const errors: string[] = [];
     const reject = (inv: CurrentInvoice, error: unknown) => {
       failed++;
@@ -1069,11 +1111,19 @@ export const invoiceActions = {
           if (!saved) for (const { inv } of accepted) reject(inv, error);
           if (linked.size) { failed += linked.size; errors.push('关联附件：' + (error instanceof Error ? error.message : String(error))); }
         }
+        if (saved) {
+          const keys = new Set<string>();
+          for (const { key, inv } of accepted) {
+            if (!keys.has(key)) archiveComplete = queueInvoiceArchive(key, result.saved.has(key) ? inv.blob : undefined);
+            keys.add(key);
+          }
+        }
         refreshHistory();
       }
       refreshSupplementLinks();
       invoiceStore.attachmentVersion++;
-      return { saved, failed, errors, pending: invoiceStore.invoices.filter(inv => ['review','receipt','supplement','unrecognized','ready'].includes(invoiceActions.intakeDecision(inv).state)).length };
+      const summary = { saved, failed, errors, pending: invoiceStore.invoices.filter(inv => ['review','receipt','supplement','unrecognized','ready'].includes(invoiceActions.intakeDecision(inv).state)).length };
+      return archiveComplete ? archiveComplete.then(() => summary) : summary;
     } finally { invoiceStore.savingIntake = false; }
   },
   async transferOtherReceipt(inv: CurrentInvoice) {
@@ -1150,8 +1200,7 @@ export const invoiceActions = {
     try {
       const entry = withProjectAllocation(previous, allocation);
       const next = { ...invoiceStore.ledger, [key]: entry };
-      saveLedger(next);
-      invoiceStore.ledger = next;
+      saveEditedLedger(next, key);
       refreshHistory();
       return { ok: true };
     } catch (error) { return { ok: false, message: (error instanceof Error ? error.message : String(error)) }; }
@@ -1177,7 +1226,7 @@ export const invoiceActions = {
     if (errors.length) return {ok:false, message:errors.join("；")};
     entry.reviewedAt = new Date().toISOString();
     const next = {...invoiceStore.ledger, [key]:entry};
-    saveLedger(next); invoiceStore.ledger = next;
+    saveEditedLedger(next, key);
     const reviewedFields = Object.fromEntries(allowed.filter(k => entry[k] != null).map(k => [k, entry[k]]));
     if (typeChanged) reviewedFields.taxKind = entry.taxKind;
     for (const inv of invoiceStore.invoices) {
@@ -1186,14 +1235,13 @@ export const invoiceActions = {
     refreshHistory(); return {ok:true};
   },
   applyExpensePreview(result: {ledger: Ledger}) {
-    saveLedger(result.ledger); invoiceStore.ledger = result.ledger; refreshHistory();
+    saveEditedLedger(result.ledger); refreshHistory();
   },
   async importExpenseReport(file: File) {
     const { importExpenseWorkbook } = await import('./lib/expense-import.ts');
     const result = importExpenseWorkbook(invoiceStore.ledger, await file.arrayBuffer());
     if (!result.recognized) throw new Error("未找到可识别的发票号码和工地或付款账户列。");
-    saveLedger(result.ledger);
-    invoiceStore.ledger = result.ledger;
+    saveEditedLedger(result.ledger);
     refreshHistory();
     return result;
   },
@@ -1202,8 +1250,7 @@ export const invoiceActions = {
     const bytes = await file.arrayBuffer();
     const { importInputInvoiceWorkbookBytes } = await import('./lib/invoice-ledger.ts');
     const { ledger, imported, added, updated } = importInputInvoiceWorkbookBytes(invoiceStore.ledger, bytes, { sourceName: file.name });
-    saveLedger(ledger);
-    invoiceStore.ledger = ledger;
+    saveEditedLedger(ledger);
     refreshHistory();
     await syncMatchedAttachments();
     await invoiceActions.retrySupplementMatches();
@@ -1226,8 +1273,7 @@ export const invoiceActions = {
       if (missing.length) return { ok: false, message: `请先填写${missing.join("、")}，再标记已报销。` };
     }
     const next = { ...invoiceStore.ledger, [key]: nextEntry };
-    saveLedger(next);
-    invoiceStore.ledger = next;
+    saveEditedLedger(next, key);
     if (patch.reimbursement === "已报销") {
       for (const inv of invoiceStore.invoices) {
         if (historyStatus(next, inv).entry?.key === key) { inv.include = false; inv.includeTouched = false; }
@@ -1252,12 +1298,17 @@ export const invoiceActions = {
   updateCurrentReimbursements(invoices: CurrentInvoice[], action: string, date: string) {
     if (action === "mark") assertLedgerEligible(invoices);
     if (action === "mark") { const bad = invoices.find(inv => invoiceProblems(inv.fields).length); if (bad) throw new Error("请先复核完整票面：" + invoiceProblems(bad.fields).join("、")); }
-    const result = updateCurrentReimbursements(invoiceStore.ledger, invoices, action, date);
+    const previous = invoiceStore.ledger;
+    const result = updateCurrentReimbursements(previous, invoices, action, date);
     saveLedger(result.ledger);
     invoiceStore.ledger = result.ledger;
     if (action === "mark") {
       for (const inv of invoiceStore.invoices) {
         if (historyStatus(result.ledger, inv).entry?.reimbursement === "已报销") { inv.include = false; inv.includeTouched = false; }
+      }
+      for (const inv of invoices) {
+        const key = ledgerKey(inv);
+        if (!previous[key] && result.ledger[key]) void queueInvoiceArchive(key, inv.blob);
       }
     }
     refreshHistory();
@@ -1278,6 +1329,7 @@ export const invoiceActions = {
     const { ledger, added, repeated } = recordInvoices(invoiceStore.ledger, list, { name: name || "报销批次" });
     invoiceStore.ledger = ledger;
     saveLedger(ledger);
+    for (const inv of list) void queueInvoiceArchive(ledgerKey(inv), inv.blob);
     refreshHistory();
     invoiceStore.msg = `已记入历史台账：新增 ${added} 张，更新 ${repeated} 张。`;
     return { added, repeated };
@@ -1291,6 +1343,7 @@ export const invoiceActions = {
     const { ledger, added, updated, printed } = markPrintedInvoices(invoiceStore.ledger, list, { name: name || "打印批次" });
     invoiceStore.ledger = ledger;
     saveLedger(ledger);
+    for (const inv of list) void queueInvoiceArchive(ledgerKey(inv), inv.blob);
     refreshHistory();
     invoiceStore.msg = `已标记打印：${printed} 张，新增台账 ${added} 张，更新 ${updated} 张。`;
     return { added, updated, printed };

@@ -1,4 +1,6 @@
-import type { InvoiceDocument } from './invoice-domain.ts'
+import type { InvoiceDocument, InvoiceFact } from './invoice-domain.ts'
+type NamingInput = { fields: InvoiceFact; name?: string; blob?: Pick<Blob, 'type'> }
+export const DEFAULT_INVOICE_TEMPLATE = '{销售方}：{日期}={金额}元'
 interface PackageOptions {excelBytes?:ArrayBuffer|Uint8Array<ArrayBuffer>; dims?:string[];groupByBuyer?:boolean; filenameTemplate?:string}
 import { standaloneDocumentType } from "./document-kind.ts";
 import { isTauri as canUseTauriExport, invokeTauri } from './platform.ts';
@@ -15,9 +17,9 @@ function moneyText(value: unknown) {
   return Number.isFinite(n) ? n.toFixed(2) : "0.00";
 }
 
-function invoiceExtension(inv: InvoiceDocument) {
+function invoiceExtension(inv: NamingInput) {
   const name = inv?.name || "";
-  const ext = (name.match(/\.[^.]+$/)?.[0] || "").toLowerCase();
+  const ext = (name.match(/\.[a-z0-9]+$/i)?.[0] || "").toLowerCase();
   if (ext) return ext;
   const type = inv?.blob?.type || "";
   if (type.includes("png")) return ".png";
@@ -26,13 +28,13 @@ function invoiceExtension(inv: InvoiceDocument) {
   return ".pdf";
 }
 
-export function invoiceExportFileName(inv: InvoiceDocument, template = "{销售方}：{日期}={金额}元") {
+export function invoiceExportFileName(inv: NamingInput, template = DEFAULT_INVOICE_TEMPLATE) {
   const fields = inv?.fields || {};
   const seller = sanitizeFilePart(fields.seller, "未识别销售方");
   const date = sanitizeFilePart(fields.date || fields.dateText, "无日期");
   const total = moneyText(fields.total);
-  const values:Record<string,string> = { 销售方: seller, 日期: date, 金额: total, 购买方: sanitizeFilePart(fields.buyer, "未识别购买方"), 发票号码: sanitizeFilePart(fields.number, "无号码") };
-  const stem = String(template || "{销售方}：{日期}={金额}元").replace(/\{(销售方|日期|金额|购买方|发票号码)\}/g, (token, key:string) => values[key] ?? token);
+  const values:Record<string,string> = { 销售方: seller, 日期: date, 金额: total, 购买方: sanitizeFilePart(fields.buyer, "未识别购买方"), 发票号码: sanitizeFilePart(fields.number, "无号码"), 工地: sanitizeFilePart(fields.project, "未指定工地") };
+  const stem = String(template || DEFAULT_INVOICE_TEMPLATE).replace(/\{(销售方|日期|金额|购买方|发票号码|工地)\}/g, (token, key:string) => values[key] ?? token);
   return `${sanitizeFilePart(stem, "发票")}${invoiceExtension(inv)}`;
 }
 
@@ -58,7 +60,7 @@ export function exportParentFolderName(invoices: InvoiceDocument[]) {
 }
 
 // 待优化#3：分目录维度。专票/普票从 type 推断，行程单/货运凭证用 docType。
-function invoiceTypePart(inv: InvoiceDocument) {
+function invoiceTypePart(inv: NamingInput) {
   const f = inv?.fields || {};
   if (f.taxKind) return f.taxKind; // 专用发票 / 普通发票（最可靠，来自票面括注/全称）
   const t = String(f.type || "");
@@ -68,7 +70,8 @@ function invoiceTypePart(inv: InvoiceDocument) {
   if (d && d !== "增值税发票") return d; // 行程单 / 货物运输凭证
   return t || d || "";
 }
-const DIMENSION_PART:Record<string,(inv:InvoiceDocument)=>string> = {
+const DIMENSION_PART:Record<string,(inv:NamingInput)=>string> = {
+  project: (inv) => sanitizeFilePart(inv.fields.project, "未指定工地"),
   buyer: (inv) => sanitizeFilePart(inv?.fields?.buyer, "未识别购买方"),
   seller: (inv) => sanitizeFilePart(inv?.fields?.seller, "未识别销售方"),
   date: (inv) => sanitizeFilePart(inv?.fields?.date || inv?.fields?.dateText, "无日期"),
@@ -76,6 +79,7 @@ const DIMENSION_PART:Record<string,(inv:InvoiceDocument)=>string> = {
 };
 // 供 UI 选择的维度清单（顺序即默认展示顺序；实际嵌套顺序由用户勾选先后决定）
 export const GROUP_DIMENSIONS = [
+  { key: "project", label: "工地" },
   { key: "buyer", label: "购买方" },
   { key: "seller", label: "销售方" },
   { key: "date", label: "日期" },
@@ -83,13 +87,13 @@ export const GROUP_DIMENSIONS = [
 ];
 
 // 按所选维度(保持传入顺序)返回该发票的嵌套文件夹路径数组
-export function invoiceFolderParts(inv: InvoiceDocument, dims: string[] = []) {
+export function invoiceFolderParts(inv: NamingInput, dims: string[] = []) {
   const standaloneType = standaloneDocumentType(inv?.fields);
   if (standaloneType) return [standaloneType];
   const parts = [];
   for (const key of dims) {
     const fn = DIMENSION_PART[key];
-    if (fn) parts.push(fn(inv));
+    if (Object.hasOwn(DIMENSION_PART, key) && fn) parts.push(fn(inv));
   }
   return parts;
 }

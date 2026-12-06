@@ -1,20 +1,54 @@
 <script setup lang="ts">
 import { UiModal } from "./ui/modal";
-import { ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { appSettings, saveAppSettings, vlConfigured } from "../lib/app-settings";
+import { clearInvoiceArchiveDirectory, computeArchiveTarget, pickInvoiceArchiveDirectory } from '../lib/invoice-local-archive.ts';
+import { GROUP_DIMENSIONS } from '../lib/invoice-export-package.ts';
 import { vlParseDocument } from "../lib/ocr-vl";
 import { toast, toastError, toastInfo } from "../lib/toast";
 import { flushLocalData } from '../lib/local-data.ts';
 
-defineProps<{open:boolean}>();
+const props = defineProps<{open:boolean}>();
 const emit = defineEmits<{'update:open':[boolean]}>();
 
 const testing = ref(false);
+const archiveDraft = ref(archiveOptions());
+const pickingDirectory = ref(false);
+function archiveOptions() {
+  return { autoSync: appSettings.invoiceArchiveAutoSync, filenameTemplate: appSettings.invoiceFilenameTemplate,
+    dims: [...appSettings.invoiceArchiveDims], threshold: String(appSettings.majorSupplierThreshold) };
+}
+watch(() => props.open, open => { if (open) archiveDraft.value = archiveOptions(); });
+const examplePath = computed(() => computeArchiveTarget({
+  seller: '远山建材', buyer: '新城建设', project: '东区工地', date: '2026-05-08',
+  number: '26000000000000001234', total: 6800, taxKind: '普通发票',
+}, archiveDraft.value).relativePath);
+function toggleDimension(key: string) {
+  const dims = archiveDraft.value.dims;
+  archiveDraft.value.dims = dims.includes(key) ? dims.filter(dim => dim !== key) : [...dims, key];
+}
+async function changeDirectory(clear = false) {
+  pickingDirectory.value = true;
+  try {
+    if (clear) await clearInvoiceArchiveDirectory();
+    else await pickInvoiceArchiveDirectory();
+    await flushLocalData();
+  } catch (error) { toastError(error instanceof Error ? error.message : String(error)); }
+  finally { pickingDirectory.value = false; }
+}
+async function saveArchiveOptions() {
+  const { autoSync, filenameTemplate, dims, threshold } = archiveDraft.value;
+  const amount = Number(threshold);
+  if (!String(threshold).trim() || !Number.isFinite(amount) || amount < 0) { toastError('请输入大于或等于 0 的金额'); return; }
+  Object.assign(appSettings, { invoiceArchiveAutoSync: autoSync,
+    invoiceArchiveDims: [...dims], majorSupplierThreshold: amount });
+  if (await save(filenameTemplate)) archiveDraft.value = archiveOptions();
+}
 
-async function save() {
+async function save(template?: string) {
   appSettings.vlApiUrl = (appSettings.vlApiUrl || "").trim();
   appSettings.vlToken = (appSettings.vlToken || "").trim();
-  try { saveAppSettings(); await flushLocalData(); toast("设置已保存到本地。"); return true; }
+  try { saveAppSettings(template); await flushLocalData(); toast("设置已保存到本地。"); return true; }
   catch (e) { toastError(String((e instanceof Error ? e.message : String(e)) || e)); return false; }
 }
 
@@ -61,6 +95,37 @@ async function testConnection() {
         </div>
 
         <LocalDataPanel />
+        <form class="panel p-3 mt-3 flex flex-col gap-2.5" @submit.prevent="saveArchiveOptions">
+          <h3 class="m-0 text-sm">本地发票自动归档与大额分供方</h3>
+          <div class="field-label">
+            本地归档目录
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-xs break-all">{{ appSettings.invoiceArchiveDir || '尚未选择目录' }}</span>
+              <button type="button" class="btn px-2 py-1" :disabled="pickingDirectory" @click="changeDirectory()">选择目录</button>
+              <button v-if="appSettings.invoiceArchiveDir" type="button" class="btn px-2 py-1" :disabled="pickingDirectory" @click="changeDirectory(true)">清除</button>
+            </div>
+          </div>
+          <label class="flex items-center gap-2 text-sm">
+            <input type="checkbox" v-model="archiveDraft.autoSync" />保存及修改发票后自动按模板同步本地文件名
+          </label>
+          <label class="field-label">文件名模板
+            <input class="field-input" v-model="archiveDraft.filenameTemplate" aria-describedby="archive-tokens" />
+          </label>
+          <p id="archive-tokens" class="m-0 text-xs text-ink-soft">可用字段　{销售方}　{日期}　{金额}　{购买方}　{发票号码}　{工地}</p>
+          <fieldset class="m-0 p-0 border-0">
+            <legend class="field-label mb-1">子目录层级（按选择顺序）</legend>
+            <div class="flex flex-wrap gap-1">
+              <button v-for="dim in GROUP_DIMENSIONS" :key="dim.key" type="button"
+                :aria-pressed="archiveDraft.dims.includes(dim.key)" :class="archiveDraft.dims.includes(dim.key) ? 'btn-primary' : 'btn'"
+                class="rounded-full px-2 py-1 text-xs" @click="toggleDimension(dim.key)">{{ dim.key === 'type' ? '发票类型' : dim.label }}</button>
+            </div>
+          </fieldset>
+          <p class="m-0 text-xs break-all">归档预览　<output>{{ examplePath }}</output></p>
+          <label class="field-label">大额分供方提示门槛（元）
+            <input class="field-input" type="number" min="0" step="any" required v-model="archiveDraft.threshold" />
+          </label>
+          <button type="submit" class="btn-primary self-start px-3 py-1.5">保存归档与提示设置</button>
+        </form>
         <div class="panel p-3 mt-3 flex flex-col gap-2.5">
           <h3 class="m-0 text-sm">云识别（PaddleOCR-VL）</h3>
           <p class="m-0 text-ink-soft text-xs leading-relaxed">
@@ -75,7 +140,7 @@ async function testConnection() {
             <input class="field-input font-mono" v-model="appSettings.vlToken" placeholder="40 位字符" />
           </label>
           <div class="flex gap-2">
-            <button class="btn-primary px-3 py-1.5" @click="save">保存</button>
+            <button class="btn-primary px-3 py-1.5" @click="save()">保存</button>
             <button class="btn px-3 py-1.5" :disabled="testing" @click="testConnection">{{ testing ? "测试中…" : "测试连接" }}</button>
             <span class="ml-auto self-center text-xs" :class="vlConfigured() ? 'text-ok' : 'text-ink-soft'">
               {{ vlConfigured() ? "送货单：优先云识别" : "送货单：本地识别" }}

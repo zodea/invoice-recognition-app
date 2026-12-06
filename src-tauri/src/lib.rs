@@ -1,6 +1,7 @@
 use base64::{engine::general_purpose, Engine as _};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::io::{self, Write};
+use std::path::{Component, Path, PathBuf};
 mod local_data;
 mod file_intake;
 
@@ -26,7 +27,7 @@ fn clean_path_part(value: &str, fallback: &str) -> String {
 
 fn unique_path(dir: &Path, file_name: &str) -> PathBuf {
     let preferred = dir.join(file_name);
-    if !preferred.exists() {
+    if fs::symlink_metadata(&preferred).is_err() {
         return preferred;
     }
 
@@ -40,7 +41,7 @@ fn unique_path(dir: &Path, file_name: &str) -> PathBuf {
             format!("{stem}({i}).{ext}")
         };
         let candidate = dir.join(name);
-        if !candidate.exists() {
+        if fs::symlink_metadata(&candidate).is_err() {
             return candidate;
         }
     }
@@ -82,6 +83,149 @@ fn write_export_file(
         .to_str()
         .map(|s| s.to_string())
         .ok_or_else(|| "导出路径不是有效 UTF-8".to_string())
+}
+
+const ARCHIVE_MISSING: &str = "找不到原归档文件且未提供新文件内容";
+
+// Windows 的目录联接也可能把访问重定向到所选目录之外。
+fn archive_metadata(path: &Path) -> Result<Option<fs::Metadata>, String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            #[cfg(windows)]
+            let linked = std::os::windows::fs::MetadataExt::file_attributes(&meta) & 0x400 != 0;
+            #[cfg(not(windows))]
+            let linked = meta.file_type().is_symlink();
+            if linked { return Err("归档路径不能经过链接或目录联接".into()); }
+            Ok(Some(meta))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn archive_component(part: &str) -> Result<(), String> {
+    let name = part.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+    let device = matches!(name.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || ["COM", "LPT"].iter().any(|p| name.strip_prefix(p).is_some_and(|n|
+            n.len() == 1 && n.as_bytes()[0].is_ascii_digit() || matches!(n, "¹" | "²" | "³")));
+    let mut components = Path::new(part).components();
+    if !matches!(components.next(), Some(Component::Normal(_))) || components.next().is_some()
+        || part.ends_with(['.', ' ']) || part.contains(['\\', '/', ':', '<', '>', '"', '|', '?', '*'])
+        || part.chars().any(char::is_control) || device {
+        return Err("归档路径含无效目录或文件名".into());
+    }
+    Ok(())
+}
+
+fn archive_old_file(root: &Path, relative: &str) -> Result<Option<PathBuf>, String> {
+    let mut path = root.to_path_buf();
+    let mut meta = None;
+    for part in relative.split(['/', '\\']) {
+        archive_component(part)?;
+        path.push(part);
+        meta = archive_metadata(&path)?;
+    }
+    match meta {
+        Some(meta) if meta.is_file() => Ok(Some(path)),
+        Some(_) => Err("原归档路径不是文件".into()),
+        None => Ok(None),
+    }
+}
+
+#[tauri::command]
+fn sync_archive_file(
+    root: String, parts: Vec<String>, file_name: String,
+    old_relative_path: Option<String>, data_base64: Option<String>,
+) -> Result<String, String> {
+    if root.trim().is_empty() { return Err("请选择归档目录".into()); }
+    fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    let root = fs::canonicalize(root).map_err(|e| e.to_string())?;
+    let old = match old_relative_path.as_deref().filter(|s| !s.is_empty()) {
+        Some(s) => archive_old_file(&root, s)?,
+        None => None,
+    };
+    if old.is_none() && data_base64.is_none() { return Err(ARCHIVE_MISSING.into()); }
+    let mut dir = root.clone();
+    for part in parts {
+        let clean = clean_path_part(&part, "未识别");
+        archive_component(&clean)?;
+        dir.push(clean);
+        if archive_metadata(&dir)?.is_none() {
+            fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            archive_metadata(&dir)?;
+        }
+    }
+    let name = clean_path_part(&file_name, "发票");
+    archive_component(&name)?;
+    let relative = |p: &Path| p.strip_prefix(&root).map_err(|e| e.to_string())
+        .map(|r| r.to_string_lossy().replace('\\', "/"));
+    let desired = dir.join(&name);
+    if let Some(path) = &old {
+        if path == &desired || (cfg!(windows) && path.to_string_lossy().to_lowercase() == desired.to_string_lossy().to_lowercase()) {
+            return relative(path);
+        }
+    }
+    let bytes = if old.is_none() {
+        Some(general_purpose::STANDARD.decode(data_base64.unwrap_or_default()).map_err(|e| e.to_string())?)
+    } else { None };
+    // 独占创建目标，避免并发归档或重名时覆盖已有文件。
+    let (target, mut output) = loop {
+        let path = unique_path(&dir, &name);
+        match fs::OpenOptions::new().create_new(true).write(true).open(&path) {
+            Ok(file) => break (path, file),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    };
+    let result = if let Some(source) = old {
+        drop(output);
+        match fs::rename(&source, &target) {
+            Err(e) if e.kind() == io::ErrorKind::CrossesDevices =>
+                fs::copy(&source, &target).and_then(|_| fs::remove_file(source)),
+            result => result,
+        }
+    } else {
+        let written = output.write_all(&bytes.unwrap_or_default()).and_then(|_| output.sync_all());
+        drop(output);
+        written
+    };
+    if let Err(e) = result {
+        let _ = fs::remove_file(&target);
+        return Err(e.to_string());
+    }
+    relative(&target)
+}
+
+#[cfg(test)]
+mod archive_tests {
+    use super::*;
+
+    #[test]
+    fn validates_every_old_path_component() {
+        for path in ["../a.pdf", "a/../../b", "/a", r"C:\a", r"\\server\share\a", "a/.. /b", "a/NUL.pdf", "a/file:stream"] {
+            assert!(archive_old_file(Path::new("."), path).is_err(), "{path}");
+        }
+    }
+
+    #[test]
+    fn writes_moves_and_preserves_existing_content() {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("invoice-archive-{}-{stamp}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let sync = |part: &str, old: Option<String>, data: Option<&str>| sync_archive_file(
+            root.to_string_lossy().into_owned(), vec![part.into()], "发票.pdf".into(), old, data.map(str::to_owned));
+        let first = sync("东区", None, Some("YQ==")).unwrap();
+        let other = sync("西区", None, Some("Yg==")).unwrap();
+        let moved = sync("西区", Some(first.clone()), None).unwrap();
+        assert_eq!(moved, "西区/发票(2).pdf");
+        assert!(!root.join(first).exists());
+        assert_eq!(fs::read(root.join(other)).unwrap(), b"b");
+        assert_eq!(fs::read(root.join(&moved)).unwrap(), b"a");
+        assert_eq!(sync_archive_file(root.to_string_lossy().into_owned(), vec!["西区".into()], "发票(2).pdf".into(),
+            Some(moved.clone()), None).unwrap(), moved);
+        assert_eq!(sync("东区", Some("丢失.pdf".into()), None).unwrap_err(), ARCHIVE_MISSING);
+        fs::remove_dir_all(root).unwrap();
+    }
 }
 
 /// —— PaddleOCR 官方异步 API（云识别）代理 ——
@@ -226,6 +370,7 @@ pub fn run() {
             file_intake::release_intake_folder,
             pick_export_dir,
             write_export_file,
+            sync_archive_file,
             open_external,
             vl_submit_file,
             vl_get_json,
