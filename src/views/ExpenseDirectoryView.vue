@@ -2,6 +2,7 @@
 import UiTabs from '../components/ui/UiTabs.vue'
 import { renameArchiveEntry } from '../lib/archive-cascade.ts';
 import { collectExpenseSummarySources } from '../lib/ledger-metrics.ts';
+import type { ExpenseBasis } from '../lib/payment-invoice-links.ts';
 import { notifyArchiveRemoval } from '../lib/archive-feedback.ts';
 import { computed, ref } from 'vue';
 import { useConfirmation } from '../composables/useConfirmation.ts';
@@ -52,7 +53,19 @@ async function rename(kind: DirectoryKind, oldValue: string, newValue: string) {
     toast(`已重命名，同步更新 ${counts.updatedInvoices} 张发票、${counts.updatedPayments} 笔付款、${counts.updatedJournals} 笔速记、${counts.updatedSuppliers} 家分供方。`);
   } catch (error) { toastError('重命名失败：' + (error instanceof Error ? error.message : String(error))); }
 }
-const sources = computed(() => collectExpenseSummarySources(invoiceStore.ledger, paymentStore.rows, dailyJournalStore.rows));
+const expenseBasis = ref<ExpenseBasis>('paid');
+const sources = computed(() => collectExpenseSummarySources(invoiceStore.ledger, paymentStore.rows, dailyJournalStore.rows, expenseBasis.value));
+const variances = computed(() => {
+  let count = 0, declared = 0, adjusted = 0, differingInvoices = 0;
+  for (const source of sources.value) if (source.kind === 'invoice') {
+    count += source.declaredCount;
+    declared += source.declaredCents;
+    adjusted += source.varianceCents;
+    if (source.varianceCents) differingInvoices++;
+  }
+  return { count, declared, adjusted, differingInvoices };
+});
+const signedMoney = (cents: number) => (cents < 0 ? '−' : cents > 0 ? '+' : '') + '¥' + formatMoney(Math.abs(cents) / 100);
 const excludedInvoiceCount = computed(() => Object.keys(invoiceStore.ledger).length - sources.value.filter(row => row.kind === 'invoice').length);
 const resolvers = {
   resolveBuyer: (name: string) => resolveArchiveName('buyers', name),
@@ -86,7 +99,9 @@ const detailSources=computed<ExpenseSource[]>(() => {
   const key = groupKey(detailGroup.value);
   return sources.value.flatMap(row => {
     const group = expenseSummary([row.entry], bySeller.value, summaryOptions.value).find(group => groupKey(group) === key);
-    return group ? [{ ...row, groupedCents: group.cents, reimbursedCents: group.reimbursedCents }] : [];
+    // 归属编辑和分摊对话框需要原始票面及指纹，明细金额则跟随选中的汇总口径。
+    const original = row.kind === 'invoice' ? invoiceStore.ledger[row.key]! : row.entry;
+    return group ? [{ ...row, entry: original, groupedCents: group.cents, reimbursedCents: group.reimbursedCents }] : [];
   });
 });
 const stats=computed<ArchiveStats>(() => {
@@ -132,6 +147,13 @@ const stats=computed<ArchiveStats>(() => {
           <section class="ui-panel overflow-hidden" aria-label="费用汇总">
             <header class="ui-section-header flex-wrap">
               <h2 class="text-sm font-semibold">费用汇总清单</h2>
+              <label class="flex items-center gap-1.5 text-xs">汇总口径
+                <select v-model="expenseBasis" class="ui-input" aria-label="汇总口径">
+                  <option value="paid">实付口径（默认）</option><option value="invoice">票面口径</option>
+                </select>
+              </label>
+              <span v-if="variances.count" class="ui-badge-warn">{{ variances.count }} 笔未红冲差额 · {{ signedMoney(variances.declared) }}</span>
+              <span v-if="variances.differingInvoices" class="ui-badge-neutral">{{ variances.differingInvoices }} 张发票实付与票面相差 {{ signedMoney(variances.adjusted) }}</span>
               <span v-if="excludedInvoiceCount" class="ui-badge-neutral">已剔除红冲及作废异常发票 {{ excludedInvoiceCount }} 张</span>
               <ExpenseAssignmentImport label="批量导入归属调整" compact />
             </header>

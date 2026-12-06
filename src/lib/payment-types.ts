@@ -18,6 +18,7 @@ export interface PaymentRow extends PaymentRecord, PaymentLine {
   direction?: string
   entryCategory?: string
   duplicateOf?: string
+  /** 首个核销发票键，供旧账套和旧版调用方读取。 */
   linkedLedgerKey?: string
   supplementOnly?: boolean
   cashWithoutEvidence?: boolean

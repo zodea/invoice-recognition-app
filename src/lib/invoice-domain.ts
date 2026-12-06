@@ -64,7 +64,7 @@ export interface CheckedRow {
 export interface InvoiceMatch {row:CheckedRow; invoice:InvoiceDocument; rule:string; supplements:InvoiceDocument[]}
 export interface SupplementInput { fields:InvoiceFact; rawText?:string; name?:string; file?:File }
 export interface InvoiceSupplement extends SupplementInput {
-  hash:string; name:string; relativePath?:string; ledgerKey?:string; previousLedgerKeys?:string[]
+  hash:string; name:string; relativePath?:string; ledgerKey?:string; ledgerKeys?:string[]; previousLedgerKeys?:string[]
   manualUnlinked?:boolean; matchedBy?:string; linkedAt?:string; savedAt?:string
 }
 export interface SupplementPorts {

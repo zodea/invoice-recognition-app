@@ -15,6 +15,11 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { extractRedFlushRefs, findRedBlueCounterparts } from '../lib/invoice-red-flush.ts';
 import { invoiceStatusTags } from '../lib/invoice-status-display.ts';
 import { invoiceActions, invoiceStore } from "../invoiceStore.ts";
+import { dailyJournalStore } from '../lib/daily-journal-store.ts';
+import { paymentStore } from '../lib/payment-store.ts';
+import { invoicePaymentStats, paymentInvoiceLinkStore, removePaymentInvoiceLink } from '../lib/payment-invoice-links.ts';
+import { supplementLedgerKeys, supplementType, unlinkInvoiceSupplement, writeInvoiceSupplements } from '../lib/invoice-supplements.ts';
+import { toastError } from '../lib/toast.ts';
 import { deductionStatus, missingReimbursementFields } from "../lib/invoice-ledger-state.ts";
 import { getLedgerAttachment, saveLedgerAttachment } from "../lib/ledger-attachments";
 import { rotateImageUrl } from '../lib/image-utils.ts';
@@ -27,6 +32,24 @@ const props = withDefaults(defineProps<{entry:KeyedInvoice;version?:number;editI
 const emit = defineEmits<{close:[];'attachment-change':[];'select-entry':[key:string]}>();
 const counterparts = computed(() => findRedBlueCounterparts(props.entry, invoiceStore.ledger));
 const remarkRefs = computed(() => extractRedFlushRefs(props.entry.remark || ''));
+const paymentStats = computed(() => invoicePaymentStats(props.entry.key, props.entry, paymentInvoiceLinkStore.rows, paymentStore.rows, dailyJournalStore.rows));
+function unlinkPayment(id: string) {
+  try { removePaymentInvoiceLink(id); }
+  catch (error) { toastError(errorText(error)); }
+}
+const availableVouchers = computed(() => invoiceStore.supplements.filter(record =>
+  supplementType(record.fields) === '付款凭证附件' && !supplementLedgerKeys(record).includes(props.entry.key)));
+const voucherHash = ref('');
+watch(() => props.entry.key, () => { voucherHash.value = ''; });
+async function attachVoucher() {
+  if (!voucherHash.value) return;
+  try {
+    await invoiceActions.confirmSupplementLink(voucherHash.value, props.entry.key);
+    voucherHash.value = '';
+    await loadAttachment();
+    emit('attachment-change');
+  } catch (error) { toastError(errorText(error)); }
+}
 watch(() => props.entry.key, () => { editing.value = props.editInitially; }, { immediate: true });
 
 const attachment = ref<import('../lib/legacy-ledger-attachments.ts').Supplement|import('../lib/legacy-ledger-attachments.ts').Attachment|null>(null);
@@ -47,7 +70,17 @@ function unlinkSelectedSupplement() {
   const hash = selectedAttachment.value;
   if (!hash) return;
   try {
-    invoiceActions.unlinkSupplement(hash);
+    const record = invoiceStore.supplements.find(item => item.hash === hash);
+    if (!record || record.ledgerKey === props.entry.key) invoiceActions.unlinkSupplement(hash);
+    else {
+      if (invoiceStore.savingIntake) throw Error('正在保存，请稍候');
+      unlinkInvoiceSupplement(record, {
+        getLedger: () => invoiceStore.ledger, saveLedger: ledger => invoiceActions.applyExpensePreview({ ledger }),
+        getRecords: () => invoiceStore.supplements,
+        saveRecords: rows => { writeInvoiceSupplements(rows); invoiceStore.supplements = rows; },
+      }, props.entry.key);
+      invoiceStore.attachmentVersion++;
+    }
     selectedAttachment.value = '';
     void loadAttachment();
     emit('attachment-change');
@@ -251,6 +284,27 @@ function update(key:keyof InvoiceFact, event:Event) {
           <div class="detail-lines"><table><thead><tr><th>项目</th><th>数量 / 单位</th><th>税率</th><th>金额</th><th>税额</th></tr></thead><tbody><tr v-for="(line, index) in entry.details" :key="index"><td>{{ line.service || '—' }}<small v-if="line.specification">{{ line.specification }}</small></td><td>{{ line.quantity || '—' }} {{ line.unit }}</td><td>{{ line.rate || '—' }}</td><td>{{ money(line.amount) }}</td><td>{{ money(line.tax) }}</td></tr></tbody><tfoot><tr><th colspan="3">明细合计</th><td>{{ money(detailTotals.amount) }}</td><td>{{ money(detailTotals.tax) }}</td></tr></tfoot></table></div>
           <div class="detail-total">价税合计 <strong>{{ money(detailTotals.total) }}</strong></div>
         </template>
+        <section aria-label="关联付款凭证（M:N）">
+          <h3>关联付款凭证（M:N）</h3>
+          <p class="section-note">累计核销实付 ¥{{ money(paymentStats.paidAllocatedTotal) }} / 票面 ¥{{ money(paymentStats.invoiceTotal) }} · 未付余额 ¥{{ money(paymentStats.unpaidBalance) }}</p>
+          <article v-for="link in paymentStats.links" :key="link.id" class="border-b border-line py-2 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <strong>{{ link.payment?.date || link.payment?.dateRange || '日期未填' }} · 收款方 {{ link.payment?.seller || link.paymentId }}</strong>
+              <button type="button" class="ui-btn-sm text-danger" @click="unlinkPayment(link.id)">解除关联</button>
+            </div>
+            <p>付款人 {{ link.payment?.payer || '未填' }} · 核销实付 ¥{{ money(link.allocatedAmount) }}</p>
+            <p v-if="link.varianceAmount || link.varianceReason" class="ui-badge-warn">未红冲差额 ¥{{ money(link.varianceAmount ?? 0) }} {{ link.varianceReason }}</p>
+            <p v-if="link.note" class="break-words">备注：{{ link.note }}</p>
+          </article>
+          <p v-if="!paymentStats.links.length" class="section-note">暂无关联付款</p>
+          <div v-if="availableVouchers.length" class="mt-2 flex items-center gap-1">
+            <select v-model="voucherHash" class="ui-input min-w-0 flex-1" aria-label="选择付款凭证附件">
+              <option value="">选择付款凭证附件</option>
+              <option v-for="voucher in availableVouchers" :key="voucher.hash" :value="voucher.hash">{{ voucher.name }}</option>
+            </select>
+            <button type="button" class="ui-btn-sm" :disabled="!voucherHash || invoiceStore.savingIntake" @click="attachVoucher">关联附件</button>
+          </div>
+        </section>
         <h3>工地归属 <button class="btn" @click="allocationOpen=true">工地分配</button></h3>
         <template v-if="isMultiProject(entry)"><p class="section-note">{{ projectAllocationState(entry).label }} · {{ projectNames(entry) || '尚未指定工地' }}</p><div class="allocation-detail-row" v-for="(row,index) in projectExpenseRows(entry)" :key="index"><span>{{ row.project }}<small v-if="row.remark">{{ row.remark }}</small></span><b>¥{{ money(row.total) }}</b></div></template>
         <p v-else class="section-note">{{ entry.project || entry.allocation || '待确认' }}</p>

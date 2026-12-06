@@ -16,17 +16,23 @@ import {
   invoiceStateOf,
   isCashExemptRecord,
   isInflowPayment,
-  linkPaymentToInvoice,
   recordDisplayProject,
   recordStatusCapsule,
-  unlinkPaymentFromInvoice,
 } from '../../lib/bookkeeping.ts';
 import { getLedgerAttachment } from '../../lib/ledger-attachments.ts';
 import { linkPaymentFile, paymentAttachmentItems } from '../../lib/payment-attachments.ts';
 import { recognizePaymentEvidenceFile } from '../../lib/payment-evidence-import.ts';
 import { supplierStore } from '../../lib/supplier-directory.ts';
 import { invoiceStore } from '../../invoiceStore.ts';
-import { toast, toastError, toastInfo, toastWarn } from '../../lib/toast.ts';
+import { dailyJournalStore } from '../../lib/daily-journal-store.ts';
+import { paymentStore } from '../../lib/payment-store.ts';
+import { moneyCents } from '../../lib/invoice-allocation.ts';
+import {
+  addPaymentInvoiceLink, effectiveLinksForPayment, invoicePaymentStats, paymentInvoiceLinkStore,
+  paymentReconciliationStats, removePaymentInvoiceLink, updatePaymentInvoiceLink, VARIANCE_REASONS,
+  type PaymentInvoiceLink, type VarianceReason,
+} from '../../lib/payment-invoice-links.ts';
+import { toast, toastError, toastWarn } from '../../lib/toast.ts';
 
 import type { PaymentRow, PaymentLine, PaymentEvidenceItem } from '../../lib/payment-types.ts';
 const open = defineModel<boolean>('open',{default:false});
@@ -37,7 +43,8 @@ const uploadInputRef = useTemplateRef('uploadInput');
 const editing = shallowRef(false);
 const fullPreviewOpen = shallowRef(false);
 const linkingPickerOpen = shallowRef(false);
-const selectedInvoiceKey = shallowRef('');
+const invoiceQuery = shallowRef('');
+const allocationPreview = shallowRef<{ id: string; amount: number } | null>(null);
 const uploading = shallowRef(false);
 const attachments = shallowRef<PaymentEvidenceItem[]>([]);
 const previewBlob = shallowRef<File|null>(null);
@@ -115,7 +122,8 @@ watch(
       editing.value = false;
       fullPreviewOpen.value = false;
       linkingPickerOpen.value = false;
-      selectedInvoiceKey.value = '';
+      invoiceQuery.value = '';
+      allocationPreview.value = null;
       if (props.record) {
         hydrateDraft(props.record);
         loadRecordAttachments(props.record);
@@ -133,32 +141,57 @@ function onDraftCashChange(checked:boolean) {
 }
 
 const statusPill = computed(() => (props.record ? recordStatusCapsule(props.record) : null));
-const invState = computed(() => props.record ? invoiceStateOf(props.record) : 'none');
 const eligibility = computed(() => (props.record ? checkReimbursementEligibility(props.record) : { ok: true, reason: '', missingFields: [] as string[] }));
 
-const candidateInvoices = computed(() => {
-  if (!props.record) return [];
-  return findMatchingLedgerInvoices(props.record, invoiceStore.ledger, supplierStore.list);
+const links = computed(() => props.record ? effectiveLinksForPayment(props.record.id, props.record, paymentInvoiceLinkStore.rows, invoiceStore.ledger) : []);
+const linkedKeys = computed(() => new Set(links.value.map(link => link.ledgerKey)));
+watch(() => props.record?.invoiceState, state => { draft.invoiceState = state || 'none'; });
+const balance = computed(() => {
+  if (!props.record) return null;
+  const preview = allocationPreview.value;
+  const rows = preview ? links.value.map(link => link.id === preview.id ? { ...link, allocatedAmount: preview.amount } : link) : links.value;
+  return paymentReconciliationStats(props.record, rows, invoiceStore.ledger);
 });
-
-const allLedgerEntries = computed(() =>
-  Object.entries(invoiceStore.ledger || {})
-    .map(([key, entry]) => ({ key, entry }))
-    .slice(0, 80)
-);
-
-function quickLinkInvoice(key:string) {
-  if (!props.record || !key) return;
-  const updated = linkPaymentToInvoice(props.record, key);
-  emit('save', updated);
-  linkingPickerOpen.value = false;
-  toast('已关联发票，费用汇总将按发票计 1 次，自动防止重复入账');
+const candidateInvoices = computed(() => {
+  if (!props.record || invoiceQuery.value.trim()) return [];
+  return findMatchingLedgerInvoices(props.record, invoiceStore.ledger, supplierStore.list).filter(item => !linkedKeys.value.has(item.key)).slice(0, 4);
+});
+const searchResults = computed(() => {
+  const query = invoiceQuery.value.trim().normalize('NFKC').toLowerCase();
+  return Object.entries(invoiceStore.ledger).filter(([key, entry]) => !linkedKeys.value.has(key) &&
+    [key, entry.number, entry.seller, entry.date, entry.total, formatMoney(entry.total)].some(value =>
+      String(value ?? '').normalize('NFKC').toLowerCase().includes(query)));
+});
+function quickLinkInvoice(key: string) {
+  const entry = invoiceStore.ledger[key];
+  if (!props.record || !entry || !balance.value) return;
+  const invoice = invoicePaymentStats(key, entry, paymentInvoiceLinkStore.rows, paymentStore.rows, dailyJournalStore.rows);
+  const amount = Math.max(0, Math.min(balance.value.remainingPayment, invoice.unpaidBalance));
+  try {
+    addPaymentInvoiceLink({ paymentId: props.record.id, ledgerKey: key, allocatedAmount: amount });
+    toast('已关联发票');
+  } catch (error) { toastError(String(error)); }
 }
-
-function handleUnlinkInvoice() {
-  if (!props.record) return;
-  emit('save', unlinkPaymentFromInvoice(props.record, true));
-  toastInfo('已解除发票关联，恢复为待收发票状态');
+function previewAmount(id: string, event: Event) {
+  const cents = moneyCents((event.target as HTMLInputElement).value);
+  allocationPreview.value = cents === null ? null : { id, amount: cents / 100 };
+}
+function editLink(link: PaymentInvoiceLink, field: 'allocatedAmount' | 'varianceAmount' | 'varianceReason' | 'note', event: Event) {
+  const input = event.target as HTMLInputElement;
+  try {
+    if (field === 'varianceReason') updatePaymentInvoiceLink(link.id, { varianceReason: input.value as VarianceReason | '' });
+    else if (field === 'note') updatePaymentInvoiceLink(link.id, { note: input.value });
+    else {
+      const cents = moneyCents(input.value || (field === 'varianceAmount' ? 0 : ''));
+      if (cents === null) throw Error('请输入有效金额，最多两位小数');
+      updatePaymentInvoiceLink(link.id, { [field]: cents / 100 });
+    }
+  } catch (error) { input.value = String(link[field] ?? ''); toastError(String(error)); }
+  finally { allocationPreview.value = null; }
+}
+function unlink(id: string) {
+  try { removePaymentInvoiceLink(id); }
+  catch (error) { toastError(String(error)); }
 }
 
 function toggleReimbursement(nextStatus:string) {
@@ -216,6 +249,10 @@ function saveEdits() {
       lineAmount: calcLineSubtotal(l) || amt,
     }));
   const resolvedMethod = draft.cashWithoutEvidence ? (draft.paymentMethod || '现金') : draft.paymentMethod;
+  if (balance.value && balance.value.allocatedTotal > amt && amt >= 0) {
+    toastWarn('核销实付合计超过付款总额，请先调整分配金额');
+    return;
+  }
   const next = {
     ...props.record,
     date: draft.date,
@@ -227,7 +264,7 @@ function saveEdits() {
     buyer: String(draft.buyer || '').trim(),
     total: Math.round(amt * 100) / 100,
     reimbursement: draft.reimbursement,
-    invoiceState: props.record.linkedLedgerKey ? 'linked_invoice' : draft.invoiceState,
+    invoiceState: links.value.length ? 'linked_invoice' : draft.invoiceState,
     cashWithoutEvidence: draft.cashWithoutEvidence,
     recordType: draft.cashWithoutEvidence ? '现金无凭证' : (props.record.recordType === '现金无凭证' ? '' : props.record.recordType),
     evidenceConfirmed: draft.evidenceConfirmed,
@@ -329,55 +366,46 @@ async function onUploadFile(event:Event) {
               <button type="button" class="text-xs font-semibold text-amber-800 underline shrink-0" @click="hydrateDraft(record); editing = true">立即补全</button>
             </div>
 
-            <!-- 待收发票跟踪与一键核销防重横幅 -->
-            <section v-if="invState === 'pending_invoice'" class="invoice-banner">
+            <section v-if="balance && !isInflowPayment(record) && !record.transferredPaymentId && !record.supplementOnly" class="invoice-banner" aria-label="付款核销">
               <div class="banner-row">
-                <div>
-                  <span class="banner-pill">待收发票</span>
-                  <span class="banner-desc">跟踪中 · 到票后一键关联防止重复入账</span>
-                </div>
-                <button
-                  v-if="candidateInvoices.length === 1 && candidateInvoices[0]?.exactAmount"
-                  type="button"
-                  class="primary-sm-btn"
-                  @click="quickLinkInvoice(candidateInvoices[0]?.key || '')"
-                >
-                  关联匹配票 ({{ candidateInvoices[0]?.entry.number?.slice(-6) }})
-                </button>
-                <button v-else type="button" class="primary-sm-btn" @click="linkingPickerOpen = !linkingPickerOpen">
+                <strong>发票核销</strong>
+                <button type="button" class="primary-sm-btn" :aria-expanded="linkingPickerOpen" @click="linkingPickerOpen = !linkingPickerOpen">
                   {{ linkingPickerOpen ? '收起选择' : '关联已到发票' }}
                 </button>
               </div>
-
-              <div v-if="linkingPickerOpen || candidateInvoices.length > 0" class="candidate-box">
-                <template v-if="candidateInvoices.length">
-                  <div class="text-xs text-slate-500 mb-1.5">推荐匹配的历史台账发票：</div>
-                  <div v-for="cand in candidateInvoices.slice(0, 4)" :key="cand.key" class="cand-item">
-                    <div class="min-w-0">
-                      <div class="font-medium truncate">{{ cand.entry.seller }} · <span class="ui-money">¥{{ formatMoney(cand.entry.total) }}</span></div>
-                      <div class="text-xs text-slate-500 ui-money">{{ cand.entry.date }} · 票号 {{ cand.entry.number }}</div>
-                    </div>
-                    <button type="button" class="outline-sm-btn" @click="quickLinkInvoice(cand.key)">确认关联</button>
+              <dl class="flex flex-wrap gap-x-4 gap-y-1 text-xs ui-money" aria-live="polite">
+                <div><dt>付款总额</dt><dd>¥{{ formatMoney(balance.paymentTotal) }}</dd></div>
+                <div><dt>已分配核销</dt><dd>¥{{ formatMoney(balance.allocatedTotal) }}</dd></div>
+                <div><dt>未分配余额</dt><dd>¥{{ formatMoney(balance.remainingPayment) }}</dd></div>
+              </dl>
+              <article v-for="link in links" :key="link.id" class="candidate-box">
+                <div class="banner-row">
+                  <div class="min-w-0 break-all"><strong>{{ invoiceStore.ledger[link.ledgerKey]?.seller }}</strong> · {{ invoiceStore.ledger[link.ledgerKey]?.number || link.ledgerKey }}</div>
+                  <button type="button" class="ghost-btn" @click="unlink(link.id)">解除</button>
+                </div>
+                <p class="text-xs">票面 ¥{{ formatMoney(invoiceStore.ledger[link.ledgerKey]?.total) }}</p>
+                <div class="edit-grid">
+                  <label>本次核销实付<input type="number" step="0.01" class="edit-input" :value="link.allocatedAmount" @input="previewAmount(link.id, $event)" @change="editLink(link, 'allocatedAmount', $event)" /></label>
+                  <label>未红冲差额<input type="number" step="0.01" class="edit-input" :value="link.varianceAmount" placeholder="少付为负，多付为正" @change="editLink(link, 'varianceAmount', $event)" /></label>
+                  <label>差额原因<select class="edit-input" :value="link.varianceReason || ''" @change="editLink(link, 'varianceReason', $event)">
+                    <option value="">请选择</option><option v-for="reason in VARIANCE_REASONS" :key="reason">{{ reason }}</option>
+                  </select></label>
+                  <label>备注<input class="edit-input" :value="link.note" @change="editLink(link, 'note', $event)" /></label>
+                </div>
+              </article>
+              <div v-if="linkingPickerOpen" class="candidate-box">
+                <div v-if="candidateInvoices.length" class="flex flex-wrap items-center gap-1 text-xs">
+                  推荐匹配 <button v-for="item in candidateInvoices" :key="item.key" type="button" class="outline-sm-btn" @click="quickLinkInvoice(item.key)">{{ item.entry.number || item.key }}</button>
+                </div>
+                <input v-model="invoiceQuery" type="search" class="edit-input" aria-label="搜索台账发票" placeholder="搜索票号、销售方、金额或日期" />
+                <p class="text-xs text-slate-500">找到 {{ searchResults.length }} 张可关联发票{{ searchResults.length > 50 ? '，显示前 50 张' : '' }}</p>
+                <div class="max-h-56 overflow-y-auto">
+                  <div v-for="[key, entry] in searchResults.slice(0, 50)" :key="key" class="cand-item">
+                    <div class="min-w-0"><strong>{{ entry.seller }}</strong> · ¥{{ formatMoney(entry.total) }}<br />{{ entry.date }} · {{ entry.number || key }}</div>
+                    <button type="button" class="outline-sm-btn" @click="quickLinkInvoice(key)">关联</button>
                   </div>
-                </template>
-                <div v-if="linkingPickerOpen" class="manual-link-row">
-                  <select v-model="selectedInvoiceKey" class="edit-input flex-1">
-                    <option value="">从历史进项台账选择发票…</option>
-                    <option v-for="item in allLedgerEntries" :key="item.key" :value="item.key">
-                      {{ item.entry.date }} · {{ item.entry.seller }} · ¥{{ formatMoney(item.entry.total) }} ({{ item.entry.number }})
-                    </option>
-                  </select>
-                  <button type="button" class="primary-sm-btn" :disabled="!selectedInvoiceKey" @click="quickLinkInvoice(selectedInvoiceKey)">绑定</button>
                 </div>
               </div>
-            </section>
-
-            <section v-else-if="invState === 'linked_invoice'" class="linked-banner">
-              <div class="min-w-0">
-                <div class="font-medium text-blue-700">已关联主发票 · 费用汇总仅按发票计 1 次</div>
-                <div class="text-xs text-slate-500 ui-money truncate">关联标识：{{ record.linkedLedgerKey }}</div>
-              </div>
-              <button type="button" class="ghost-btn" @click="handleUnlinkInvoice">解除关联</button>
             </section>
 
             <!-- 编辑态表单 -->
@@ -404,7 +432,7 @@ async function onUploadFile(event:Event) {
                 </label>
                 <label>
                   <span>发票状态</span>
-                  <select v-model="draft.invoiceState" :disabled="!!record.linkedLedgerKey" class="edit-input">
+                  <select v-model="draft.invoiceState" :disabled="!!links.length" class="edit-input">
                     <option value="none">无票垫资</option>
                     <option value="pending_invoice">待收发票</option>
                     <option value="linked_invoice">已有发票</option>
@@ -609,12 +637,8 @@ async function onUploadFile(event:Event) {
 }
 .invoice-banner { padding: 12px 14px; border-radius: 10px; background: #eff6ff; border: 1px solid #dbeafe; display: flex; flex-direction: column; gap: 10px; }
 .banner-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.banner-pill { display: inline-block; padding: 2px 7px; margin-right: 6px; border-radius: 999px; background: #fffbeb; color: #b45309; font-size: 11px; font-weight: 600; }
-.banner-desc { font-size: 12px; color: #1e3a8a; }
 .candidate-box { padding-top: 8px; border-top: 1px solid #dbeafe; display: flex; flex-direction: column; gap: 6px; }
 .cand-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border-radius: 7px; background: #ffffff; font-size: 12px; }
-.manual-link-row { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
-.linked-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border-radius: 10px; background: #f8fafc; border: 1px solid #e2e8f0; font-size: 12px; }
 .primary-sm-btn { height: 30px; padding: 0 12px; border: 0; border-radius: 7px; background: #2563eb; color: #ffffff; font-size: 12px; font-weight: 600; white-space: nowrap; }
 .primary-sm-btn:hover:not(:disabled) { background: #1d4ed8; }
 .outline-sm-btn { height: 28px; padding: 0 10px; border: 1px solid #cbd5e1; border-radius: 6px; background: #ffffff; color: #334155; font-size: 12px; font-weight: 500; white-space: nowrap; }

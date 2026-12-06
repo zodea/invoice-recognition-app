@@ -1,6 +1,6 @@
 import { invoiceActions, invoiceStore } from '../invoiceStore.ts';
 import { store } from '../store.ts';
-import { appStorage } from './app-storage.ts';
+import { appStorage, commitChanges, type StoreChange } from './app-storage.ts';
 import { bookkeepingPrefs, loadBookkeepingPrefs, saveBookkeepingPrefs } from './bookkeeping.ts';
 import { dailyJournalStore, saveDailyJournal } from './daily-journal-store.ts';
 import { normalizeEntityName } from './entity-resolver.ts';
@@ -10,37 +10,9 @@ import type { DirectoryKind } from './expense-types.ts';
 import type { InvoiceFact } from './invoice-domain.ts';
 import { saveLedger } from './invoice-ledger-state.ts';
 import { paymentStore, savePayments } from './payment-store.ts';
+import { removeLinksForLedgerKeys } from './payment-invoice-links.ts';
 import type { PaymentRow } from './payment-types.ts';
 import { saveSuppliers, supplierStore } from './supplier-directory.ts';
-
-interface StoreChange {
-  key: string;
-  write(): void;
-  restoreState?(): void;
-}
-
-// 各仓库先写存储，再发布响应式状态。失败时按相反顺序恢复原值，包括原本不存在的键。
-function commitChanges(changes: StoreChange[]) {
-  const written: { change: StoreChange; previous: string | null }[] = [];
-  try {
-    for (const change of changes) {
-      const previous = appStorage.getItem(change.key);
-      change.write();
-      written.push({ change, previous });
-    }
-  } catch (error) {
-    const errors = [error];
-    for (const { change, previous } of written.reverse()) {
-      try {
-        if (previous === null) appStorage.removeItem(change.key);
-        else appStorage.setItem(change.key, previous);
-      } catch (rollbackError) { errors.push(rollbackError); }
-      change.restoreState?.();
-    }
-    if (errors.length > 1) throw new AggregateError(errors, '保存和回滚均失败，请检查本地存储并核对备份。');
-    throw error;
-  }
-}
 
 function mapChanged<T>(rows: readonly T[], update: (row: T) => T) {
   let count = 0;
@@ -166,10 +138,5 @@ function planPaymentChanges(changes: StoreChange[], update: (row: PaymentRow) =>
 }
 
 export function cleanupDeletedLedgerReferences(deletedKeys: readonly string[]) {
-  const keys = new Set(deletedKeys);
-  const changes: StoreChange[] = [];
-  const { updatedPayments, updatedJournals } = planPaymentChanges(changes, row =>
-    row.linkedLedgerKey && keys.has(row.linkedLedgerKey) ? { ...row, linkedLedgerKey: '', invoiceState: 'pending_invoice' } : row);
-  commitChanges(changes);
-  return { unlinkedPayments: updatedPayments, unlinkedJournals: updatedJournals };
+  return removeLinksForLedgerKeys(deletedKeys);
 }

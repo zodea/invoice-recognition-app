@@ -152,6 +152,7 @@ fn binary_refs(snapshot: &Snapshot) -> Result<BTreeMap<String, BinaryEntry>> {
 fn validate_values(values: &BTreeMap<String, String>) -> Result<()> {
     for (key, raw) in values {
         let arrays = [
+            "paymentInvoiceLinks.v1",
             "paymentRecords.v1",
             "supplierDb.v1",
             "invoiceLedgerTrash.v1",
@@ -1163,6 +1164,7 @@ mod tests {
         }
         for (key, invalid) in [
             ("dailyJournal.v1", "{}"),
+            ("paymentInvoiceLinks.v1", "{}"),
             ("bookkeepingPrefs.v1", "[]"),
             ("reimbursementTemplates.v1", "[]"),
         ] {

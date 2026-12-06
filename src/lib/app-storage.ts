@@ -83,7 +83,7 @@ export function createDiskStorage(
 }
 
 const objectKeys = new Set(['invoiceLedger.v1', 'expenseDirectory.v1', 'priceCompareManualGroups', 'expenseAssignmentBackup.v1', 'appSettings.v1', 'bookkeepingPrefs.v1', 'reimbursementTemplates.v1'])
-const arrayKeys = new Set(['paymentRecords.v1', 'dailyJournal.v1', 'supplierDb.v1', 'invoiceLedgerTrash.v1', 'invoiceSupplements.v1', 'invoiceLedgerTrashCleanup.v1', 'deliveryPartitions.v1'])
+const arrayKeys = new Set(['paymentInvoiceLinks.v1', 'paymentRecords.v1', 'dailyJournal.v1', 'supplierDb.v1', 'invoiceLedgerTrash.v1', 'invoiceSupplements.v1', 'invoiceLedgerTrashCleanup.v1', 'deliveryPartitions.v1'])
 
 export function validateStoredValues(values: StoredValues) {
   for (const [key, raw] of Object.entries(values)) {
@@ -94,4 +94,33 @@ export function validateStoredValues(values: StoredValues) {
       throw new Error(key + ' 数据结构异常，旧数据已保留')
   }
   return values
+}
+
+export interface StoreChange {
+  key: string;
+  write(): void;
+  restoreState?(): void;
+}
+
+// 各仓库先写存储，再发布响应式状态。失败时按相反顺序恢复原值，包括原本不存在的键。
+export function commitChanges(changes: StoreChange[]) {
+  const written: { change: StoreChange; previous: string | null }[] = [];
+  try {
+    for (const change of changes) {
+      const previous = appStorage.getItem(change.key);
+      change.write();
+      written.push({ change, previous });
+    }
+  } catch (error) {
+    const errors = [error];
+    for (const { change, previous } of written.reverse()) {
+      try {
+        if (previous === null) appStorage.removeItem(change.key);
+        else appStorage.setItem(change.key, previous);
+      } catch (rollbackError) { errors.push(rollbackError); }
+      change.restoreState?.();
+    }
+    if (errors.length > 1) throw new AggregateError(errors, '保存和回滚均失败，请检查本地存储并核对备份。');
+    throw error;
+  }
 }

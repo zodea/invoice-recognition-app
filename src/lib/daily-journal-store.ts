@@ -1,6 +1,7 @@
 import { appStorage } from './app-storage.ts';
 import { reactive } from 'vue';
 import { countPaymentExpense } from './payment-store.ts';
+import { persistPaymentRows, registerPaymentRows } from './payment-invoice-links.ts';
 
 import type { PaymentRow } from './payment-types.ts';
 const STORAGE_KEY = 'dailyJournal.v1';
@@ -10,10 +11,10 @@ try {
 } catch { /* 首次运行或存储不可用 */ }
 
 export const dailyJournalStore = reactive({ rows: initialRows });
+registerPaymentRows(STORAGE_KEY, dailyJournalStore);
 
 export function saveDailyJournal(rows:PaymentRow[]) {
-  appStorage.setItem(STORAGE_KEY, JSON.stringify(rows));
-  dailyJournalStore.rows = rows;
+  persistPaymentRows(STORAGE_KEY, rows);
 }
 
 export function updateJournalAssignment(id: string, fingerprint: string, patch: Pick<PaymentRow, 'allocation'|'project'>) {

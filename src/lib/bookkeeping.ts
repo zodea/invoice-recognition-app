@@ -13,6 +13,7 @@ interface FilterOptions {
   excludeLinkedFromUnreimbursed?: boolean;
 }
 import { appStorage } from './app-storage.ts';
+import { hasPaymentInvoiceLink, replaceLinksForPayment } from './payment-invoice-links.ts';
 import { countPaymentExpense, isInflowPayment, isPendingInvoicePayment, needsPaymentEvidence } from './payment-store.ts';
 import { reconcileEvidenceTransactions } from './payment-transactions.ts';
 import { matchSupplierExact, normalizeCompanyName } from './supplier-directory.ts';
@@ -105,7 +106,7 @@ export function entryCategoryOf(record:PaymentRow) {
 
 export function invoiceStateOf(record:PaymentRow) {
   if (!record || isInflowPayment(record)) return 'none';
-  if (record.linkedLedgerKey || record.invoiceState === 'linked_invoice') return 'linked_invoice';
+  if (hasPaymentInvoiceLink(record) || record.invoiceState === 'linked_invoice') return 'linked_invoice';
   if (record.invoiceState === 'pending_invoice') return 'pending_invoice';
   return 'none';
 }
@@ -171,7 +172,7 @@ export function checkReimbursementEligibility(record:PaymentRow) {
   if (isInflowPayment(record)) {
     return { ok: false, missingFields: ['direction'], reason: '备用金或回款记录无需报销' };
   }
-  if (record.linkedLedgerKey) {
+  if (hasPaymentInvoiceLink(record)) {
     return { ok: false, missingFields: ['linkedLedgerKey'], reason: '已关联主发票，请在发票台账侧处理报销' };
   }
   const missingNames = [];
@@ -222,7 +223,7 @@ export function planBatchReimbursement(records:PaymentRow[] = [], selectedIds:st
   const idSet = new Set(selectedIds);
   const targets = (records || []).filter(r => idSet.has(r.id));
   if (targetStatus !== '已报销') {
-    const updatable = targets.filter(r => !isInflowPayment(r) && !r.linkedLedgerKey);
+    const updatable = targets.filter(r => !isInflowPayment(r) && !hasPaymentInvoiceLink(r));
     const totalCents = updatable.reduce((s, r) => s + toCents(r.total), 0);
     return { eligible: updatable, blocked: [], totalAmount: totalCents / 100 };
   }
@@ -365,7 +366,7 @@ export function recordMatchesMonth(record:PaymentRow, month = '') {
 }
 
 function isUnreimbursedOutflow(row: PaymentRow, excludeLinked = false) {
-  return !isInflowPayment(row) && row.reimbursement !== '已报销' && !(excludeLinked && row.linkedLedgerKey);
+  return !isInflowPayment(row) && row.reimbursement !== '已报销' && !(excludeLinked && hasPaymentInvoiceLink(row));
 }
 
 export function filterBookkeepingRecords<T extends PaymentRow>(records:T[] = [], filters:FilterOptions = {}) {
@@ -683,6 +684,7 @@ export function findPendingPaymentsForInvoice(invoiceFields:Partial<InvoiceField
 
 export function linkPaymentToInvoice<T extends PaymentRow>(record:T, ledgerKey:string) {
   if (!record || !ledgerKey) throw new Error('请选择要关联的发票');
+  replaceLinksForPayment(record.id, [{ ledgerKey, allocatedAmount: Number(record.total) || 0 }]);
   return {
     ...record,
     linkedLedgerKey: String(ledgerKey),
@@ -692,6 +694,7 @@ export function linkPaymentToInvoice<T extends PaymentRow>(record:T, ledgerKey:s
 
 export function unlinkPaymentFromInvoice<T extends PaymentRow>(record:T, revertToPending = true) {
   if (!record) return record;
+  replaceLinksForPayment(record.id, [], revertToPending ? 'pending_invoice' : 'none');
   return {
     ...record,
     linkedLedgerKey: '',
