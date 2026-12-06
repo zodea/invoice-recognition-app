@@ -1,14 +1,14 @@
 import type { InvoiceDocument, Ledger } from './invoice-domain.ts'
-import { saveLedgerAttachmentIfMissing } from "./ledger-attachments.ts";
+import { saveLedgerAttachmentsIfMissingBatch } from "./ledger-attachments.ts";
 
 // 旧版八位号码必须同时核对发票代码；多文件或票面字段冲突留待人工核对。
 export function planLedgerMatches(ledger: Ledger, invoices: InvoiceDocument[]) {
-  const groups = new Map<string,(InvoiceDocument & {blob:File})[]>();
+  const groups = new Map<string,{ fields: InvoiceDocument['fields']; blob: File }[]>();
   for (const inv of invoices || []) {
     const number = String(inv.fields?.number || "").replace(/\s/g, "");
     if (inv.status !== "done" || !/^\d{8,25}$/.test(number) || !ledger[number] || !inv.blob) continue;
     const group = groups.get(number) || [];
-    group.push({...inv,blob:inv.blob}); groups.set(number, group);
+    group.push({ fields: inv.fields, blob: inv.blob }); groups.set(number, group);
   }
   const matches = [];
   let needsReview = 0;
@@ -33,10 +33,15 @@ export function planLedgerMatches(ledger: Ledger, invoices: InvoiceDocument[]) {
   return { matches, needsReview };
 }
 
-export async function syncLedgerMatches(ledger: Ledger, invoices: InvoiceDocument[], save = saveLedgerAttachmentIfMissing) {
+export async function syncLedgerMatches(ledger: Ledger, invoices: InvoiceDocument[], save?: (key: string, file: File) => Promise<boolean>, existingKeys?: ReadonlySet<string>) {
   const { matches, needsReview } = planLedgerMatches(ledger, invoices);
+  if (!save) {
+    const { saved, skipped, errors } = await saveLedgerAttachmentsIfMissingBatch(matches);
+    return { matched: matches.length, saved: saved.size, existing: skipped.size, needsReview, failed: errors.size };
+  }
   let saved = 0, existing = 0, failed = 0;
   for (const { key, file } of matches) {
+    if (existingKeys?.has(key)) { existing++; continue; }
     try { if (await save(key, file)) saved++; else existing++; }
     catch { failed++; }
   }

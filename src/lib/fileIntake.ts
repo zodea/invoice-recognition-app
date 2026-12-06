@@ -24,26 +24,46 @@ export function paymentEvidenceFolder(file: File) {
   return intakeFile(file).parentFolder.split('/').some(part => /^(?:垫资)?(?:付款|支付)(?:凭证|截图)(?:$|[（(\s])/.test(part));
 }
 
+export async function mapConcurrent<T, R>(items: readonly T[], limit: number, read: (item: T, index: number) => Promise<R>) {
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+  async function run() {
+    while (cursor < items.length) {
+      const index = cursor++;
+      results[index] = await read(items[index]!, index);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(items.length, limit) }, run));
+  return results;
+}
+
 export async function pickDesktopIntakeFolder(onRead?: (done: number, count: number) => void) {
   const selection = await invokeTauri<{ id: string, skipped: number, files: { path: string, name: string }[] } | null>('pick_intake_folder');
   if (!selection) return null;
-  const files = [];
+  let done = 0, lastProgress = 0;
   let skipped = selection.skipped;
   try {
     onRead?.(0, selection.files.length);
-    for (const [index, entry] of selection.files.entries()) {
+    const files = await mapConcurrent(selection.files, 6, async (entry, index) => {
       try {
         const bytes = await invokeTauri<number[]>('read_intake_file', { selection: selection.id, index });
         const file = new File([new Uint8Array(bytes)], entry.name);
         Object.defineProperty(file, 'webkitRelativePath', { value: entry.path });
-        files.push(file);
+        return file;
       } catch {
         skipped++;
+        return null;
+      } finally {
+        done++;
+        const now = performance.now();
+        if (done === selection.files.length || now - lastProgress >= 50) {
+          onRead?.(done, selection.files.length);
+          lastProgress = now;
+        }
       }
-      onRead?.(index + 1, selection.files.length);
-    }
+    });
+    return { files: files.filter(file => file !== null), skipped };
   } finally {
     await invokeTauri('release_intake_folder', { selection: selection.id });
   }
-  return { files, skipped };
 }

@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import { onActivated, onDeactivated } from 'vue'
 import { UiModal } from './ui/modal'
-import type { InvoiceFact } from '../lib/invoice-domain.ts'
+import type { InvoiceFact, Ledger } from '../lib/invoice-domain.ts'
 import type { KeyedInvoice } from '../lib/invoice-ui-types.ts'
 import { errorText } from '../lib/invoice-ui-types.ts'
 import { formatMoney as money } from "../lib/format.ts";
@@ -97,9 +98,11 @@ const attachmentKeys = ref(new Set());
 const attachmentVersion = ref(0);
 const notice = ref("");
 const syncing = ref(false);
-const entries = computed<KeyedInvoice[]>(() => Object.entries(invoiceStore.ledger).map(([key,entry])=>({...entry,key})));
+const isActive = ref(true);
+const visibleLedger = computed<Ledger>(previous => isActive.value ? invoiceStore.ledger : previous ?? {});
+const entries = computed<KeyedInvoice[]>(() => Object.entries(visibleLedger.value).map(([key,entry])=>({...entry,key})));
 const selected = computed(() => entries.value.find(entry=>entry.key === selectedKey.value));
-const matchPlan = computed(() => planLedgerMatches(invoiceStore.ledger, invoiceStore.invoices));
+const matchPlan = computed(() => isActive.value ? planLedgerMatches(invoiceStore.ledger, invoiceStore.invoices) : { matches: [], needsReview: 0 });
 const eligibleCount = computed(() => matchPlan.value.matches.filter(({ key }) => !attachmentKeys.value.has(key)).length);
 const presets:import('../lib/invoice-ui-types.ts').LedgerPreset[] = [
   { key: 'all', label: '全部', test: () => true },
@@ -190,21 +193,27 @@ async function deleteEntries(keys:string[]) {
 function restoreEntries(ids:string[]) {
  try{const r=invoiceActions.restoreLedgerEntries(ids);trashNotice.value='已恢复 '+r.changed+' 张'+(r.conflicts?'；'+r.conflicts+' 张同号码已存在，未覆盖':'')+'。'+(r.warning||'');notice.value=trashNotice.value;}catch(e){trashNotice.value='恢复失败，回收站备份仍保留：'+errorText(e);}
 }
-watch(filtered, rows => {const visible=new Set(rows.map(e=>e.key));checkedKeys.value=checkedKeys.value.filter(k=>visible.has(k));});
-watch(pageCount, count => {page.value=Math.min(page.value,count);});
+watch(() => isActive.value ? filtered.value : undefined, rows => {if (!rows) return; const visible=new Set(rows.map(e=>e.key));checkedKeys.value=checkedKeys.value.filter(k=>visible.has(k));});
+watch(() => isActive.value ? pageCount.value : undefined, count => { if (count) page.value=Math.min(page.value,count); });
 function setSort(key:keyof InvoiceFact) { if (sortKey.value === key) sortDir.value = sortDir.value === "asc" ? "desc" : "asc"; else { sortKey.value = key; sortDir.value = "desc"; } }
 function sortIcon(key:keyof InvoiceFact) { return sortKey.value === key ? (sortDir.value === "asc" ? "↑" : "↓") : "↕"; }
 function resetFilters() { filters.value = { ...defaultFilters }; }
+let dirty = false, readVersion = 0;
 async function refreshAttachments() {
+  if (!isActive.value) { dirty = true; return; }
+  dirty = false;
+  const version = ++readVersion;
   try {
     const rows = await listLedgerAttachmentMetadata();
+    if (version !== readVersion) return;
+    if (!isActive.value) { dirty = true; return; }
     attachmentKeys.value = new Set(rows.filter(row => row.hasOriginal).map(row => row.key));
     supplementCounts.value = Object.fromEntries(rows.map(row => [row.key, row.supplements.length]));
     tripCounts.value = Object.fromEntries(rows.map(row => [row.key, row.supplements.filter(item => /行程单/.test([item.type, item.name].filter(Boolean).join(' '))).length]));
     attachmentsReady.value = true;
     attachmentVersion.value++;
   }
-  catch (err) { notice.value = `无法读取原件：${errorText(err)}`; }
+  catch (err) { if (version === readVersion && isActive.value) notice.value = `无法读取原件：${errorText(err)}`; }
 }
 async function syncCurrent() {
   syncing.value = true;
@@ -216,6 +225,12 @@ async function syncCurrent() {
 }
 watch([filters, buyerChecker, pageSize, sortKey, sortDir], () => { page.value = 1; }, { deep: true });
 watch(() => invoiceStore.attachmentVersion, refreshAttachments);
+watch(() => invoiceStore.ledger, () => { if (!isActive.value) dirty = true; });
+onDeactivated(() => { isActive.value = false; });
+onActivated(() => {
+  isActive.value = true;
+  if (dirty) void refreshAttachments();
+});
 onMounted(refreshAttachments);
 </script>
 
@@ -280,7 +295,7 @@ onMounted(refreshAttachments);
       <button class="ui-btn" :disabled="page >= pageCount" @click="page++">下一页</button>
     </footer>
     <InvoiceLedgerBatchDialog v-if="batch" :action="batch.action" :entries="batch.entries" @close="batch=null" @saved="notice=$event; batch=null" />
-    <InvoiceLedgerRecycleBin v-model="trashOpen" :records="invoiceStore.ledgerTrash" :ledger="invoiceStore.ledger" :message="trashNotice" :busy="invoiceStore.purgingTrash" :pending-cleanup="pendingCleanup" @restore="restoreEntries" @purge="purgeEntries" @retry="purgeEntries([])" />
+    <InvoiceLedgerRecycleBin v-model="trashOpen" :records="invoiceStore.ledgerTrash" :ledger="visibleLedger" :message="trashNotice" :busy="invoiceStore.purgingTrash" :pending-cleanup="pendingCleanup" @restore="restoreEntries" @purge="purgeEntries" @retry="purgeEntries([])" />
     <LedgerPrintPreview v-if="printEntries.length" :entries="printEntries" @close="printEntries=[]" />
     <UiModal.Root :model-value="!!selected" @update:model-value="value => { if (!value) selectedKey = '' }">
       

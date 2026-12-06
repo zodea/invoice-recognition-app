@@ -80,10 +80,12 @@ it('浮层触发器指向对应内容，禁用状态可切换，提示操作只�
   try {
     const trigger = wrapper.get('[aria-label="筛选条件"]')
     const panel = document.getElementById(trigger.attributes('aria-controls') ?? '')
-    expect(panel?.textContent).toBe('仅看异常')
+    expect(panel).not.toBeNull()
+    expect(panel?.textContent).toBe('')
     open.value = true
     await nextTick()
     expect(trigger.attributes('aria-expanded')).toBe('true')
+    expect(panel?.textContent).toBe('仅看异常')
     const tip = wrapper.get('[aria-label="附件"]')
     expect(tip.attributes('aria-describedby')).toBe(wrapper.get('[role="tooltip"]').attributes('id'))
     await tip.trigger('click')

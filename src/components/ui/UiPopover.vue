@@ -15,6 +15,6 @@ defineSlots<{ trigger?(props: { open: boolean }): VNode[], default(): VNode[] }>
     <Popover.Activator v-bind="triggerAttrs" class="ui-btn">
       <slot name="trigger" :open="open">{{ label }}</slot>
     </Popover.Activator>
-    <Popover.Content v-bind="$attrs" class="ui-popover"><slot /></Popover.Content>
+    <Popover.Content v-bind="$attrs" class="ui-popover"><slot v-if="open" /></Popover.Content>
   </Popover.Root>
 </template>

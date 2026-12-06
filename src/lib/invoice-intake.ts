@@ -8,13 +8,16 @@ import { historyStatus, ledgerKey } from './invoice-ledger-state.ts';
 import {supplementType} from './invoice-supplements.ts';
 import {isMultiProject, projectAllocationState} from './invoice-allocation.ts';
 
+export type BuyerChecker = (entry?: InvoiceFact) => string;
+const checkLabels: Readonly<Partial<Record<string, string>>> = buyerCheckLabels;
+
 export function receiptType(fields: InvoiceFact = {}) {
   return standaloneDocumentType(fields) || ([fields.docType, fields.type].find(value => ['货物运输凭证', '收款凭证', '其他票据'].includes(value || '')) || '');
 }
 export function intakeFingerprint(inv: InvoiceDocument) {
   return JSON.stringify([inv.fields, inv.assignmentDraft || null, inv.expenseTag || '', !!inv.expenseTagSet]);
 }
-export function intakeDecision(inv: InvoiceDocument, buyers: readonly string[], ledger: Ledger = {}, aliases: readonly ArchiveAlias[] = []) {
+export function intakeDecision(inv: InvoiceDocument, buyers: readonly string[], ledger: Ledger = {}, aliases: readonly ArchiveAlias[] = [], checkBuyer?: BuyerChecker) {
   if (inv.linkedLedgerKey) return { state: 'linked', label: '已关联主发票', reason: '作为附件保留，不重复计入费用。' };
   if (inv.supplementHash) return {state:'attachment-saved',label:'附件已保存，待匹配',reason:'原件已独立保存；主票到齐后自动匹配，附件不计入费用。'};
   if (inv.paymentId) return { state: 'payment-saved', label: '已转付款凭证', reason: '请到付款凭证核对原件和费用归属。' };
@@ -28,8 +31,8 @@ export function intakeDecision(inv: InvoiceDocument, buyers: readonly string[], 
     if (errors.length) return { state:'review',label:'工地分摊待核对',reason:errors.join('；') };
   }
   if (inv.otherReceiptConfirmed || receiptType(inv.fields)) return { state: 'receipt', label: '其他票据', reason: '保存到付款凭证，不进入历史进项台账。' };
-  const match = createBuyerChecker(buyers, aliases)(inv.fields);
-  if (match !== 'matched') return { state: 'review', label: '需要核对', reason: buyerCheckLabels[match]+'，请核对购买方或标记为其他票据。' };
+  const match = (checkBuyer ?? createBuyerChecker(buyers, aliases))(inv.fields);
+  if (match !== 'matched') return { state: 'review', label: '需要核对', reason: (checkLabels[match] ?? buyerCheckLabels.unmatched)+'，请核对购买方或标记为其他票据。' };
   const problems = invoiceProblems(inv.fields);
   if (problems.length) return { state: 'review', label: '需要核对', reason: problems.join('；') };
   const previous = ledger[ledgerKey(inv)];
@@ -42,11 +45,11 @@ export function intakeDecision(inv: InvoiceDocument, buyers: readonly string[], 
   if (!inv.manualEditPending && inv.savedFingerprint === intakeFingerprint(inv) && previous) return { state: 'saved', label: '已保存到台账', reason: '原件已关联。' };
   return { state: 'ready', label: '可直接入账', reason: '购买方已在档案中，号码、日期和金额检查通过，可保存到历史进项台账。' };
 }
-export function canEnterLedger(inv: InvoiceDocument, buyers: readonly string[], ledger: Ledger = {}, aliases: readonly ArchiveAlias[] = []) {
-  return ['ready', 'saved'].includes(intakeDecision(inv, buyers, ledger, aliases).state);
+export function canEnterLedger(inv: InvoiceDocument, buyers: readonly string[], ledger: Ledger = {}, aliases: readonly ArchiveAlias[] = [], checkBuyer?: BuyerChecker) {
+  return ['ready', 'saved'].includes(intakeDecision(inv, buyers, ledger, aliases, checkBuyer).state);
 }
-export function planRecognizedInvoice(ledger: Ledger, inv: InvoiceDocument, buyers: readonly string[], aliases: readonly ArchiveAlias[] = []) {
-  const decision = intakeDecision(inv, buyers, ledger, aliases);
+export function planRecognizedInvoice(ledger: Ledger, inv: InvoiceDocument, buyers: readonly string[], aliases: readonly ArchiveAlias[] = [], checkBuyer?: BuyerChecker) {
+  const decision = intakeDecision(inv, buyers, ledger, aliases, checkBuyer);
   if (!['ready','saved'].includes(decision.state)) throw new Error(decision.reason);
   const fields = inv.fields, key = ledgerKey(inv), previous = ledger[key];
   const base = { ...fields, key, number: String(fields.number).replace(/\s/g, ''), service: fields.service || fields.category || '', firstSeen: new Date().toISOString().slice(0,10), verified: false, printed: false, batches: [], reimbursement: '未核对' };

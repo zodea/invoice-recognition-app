@@ -50,6 +50,7 @@ const pendingSupplements = computed(() => invoiceStore.supplements.filter(record
 const { confirmation, requestConfirmation, answerConfirmation } = useConfirmation();
 const intakeFilter = ref('all');
 const decisions = new WeakMap();
+const { checker: buyerChecker, configured: buyersConfigured, counts: buyerCounts } = useBuyerCheck(() => invoiceStore.invoices.map(inv => inv.fields));
 function classifyInvoice(id: string, kind: '其他票据'|'重核发票'|'行程及费用明细'|'付款凭证附件') {
   const invoice = invoiceStore.invoices.find(item => item.id === id);
   if (!invoice) return;
@@ -65,15 +66,15 @@ function classifyInvoice(id: string, kind: '其他票据'|'重核发票'|'行程
   } else invoice.fields.attachmentType = kind;
 }
 function decisionFor(inv:CurrentInvoice) {
-  if (!decisions.has(inv)) decisions.set(inv, computed(() => invoiceActions.intakeDecision(inv)));
+  if (!decisions.has(inv)) decisions.set(inv, computed(() => invoiceActions.intakeDecision(inv, buyerChecker.value)));
   return decisions.get(inv).value;
 }
 const intakeCounts = computed(() => invoiceStore.invoices.reduce<Record<string,number>>((counts, inv) => { const state = decisionFor(inv).state; counts[state] = (counts[state] || 0) + 1; return counts; }, {}));
 const intakePending = computed(() => ['unrecognized','ready','review','receipt','supplement'].reduce((sum,key)=>sum+(intakeCounts.value[key]||0),0));
-async function saveSupplements(){let saved=0;const errors=[];for(const inv of invoiceStore.invoices.filter(inv=>invoiceActions.intakeDecision(inv).state==='supplement')){try{await invoiceActions.saveSupplement({invoice:inv});saved++;}catch(error){errors.push(errorText(error));}}toastInfo(`已保存 ${saved} 份附件，不增加费用。${errors.join('；')}`);}
+async function saveSupplements(){let saved=0;const errors=[];for(const inv of invoiceStore.invoices.filter(inv=>decisionFor(inv).state==='supplement')){try{await invoiceActions.saveSupplement({invoice:inv});saved++;}catch(error){errors.push(errorText(error));}}toastInfo(`已保存 ${saved} 份附件，不增加费用。${errors.join('；')}`);}
 async function saveMatched() {
   try {
-    const readyItems = invoiceStore.invoices.filter(inv => invoiceActions.intakeDecision(inv).state === 'ready');
+    const readyItems = invoiceStore.invoices.filter(inv => decisionFor(inv).state === 'ready');
     const result = await invoiceActions.saveRecognizedInvoices();
     let pendingHits = 0;
     for (const inv of readyItems) {
@@ -124,7 +125,6 @@ const reimbursementFilter = ref("all");
 const expenseTagFilter = ref("all");
 const reimbursementSelection = ref<string[]>([]);
 const buyerCheckFilter = ref('all');
-const { checker: buyerChecker, configured: buyersConfigured, counts: buyerCounts } = useBuyerCheck(() => invoiceStore.invoices.map(inv => inv.fields));
 function scanBuyers() {
   listFilter.value = 'all'; intakeFilter.value = 'all'; search.value = ''; startDate.value = ''; endDate.value = '';
   reimbursementFilter.value = 'all'; expenseTagFilter.value = 'all';
@@ -164,6 +164,10 @@ const segmentCounts = computed(() => workspaceItems.value.reduce<Record<string,n
 }, { all: workspaceItems.value.length }));
 const sorted = computed(() => workspaceItems.value.filter(({ status }) => listFilter.value === 'all' || status.group === listFilter.value));
 const activeItem = computed(() => sorted.value.find(item => item.inv.id === invoiceStore.selectedId));
+const selectedInvoice = computed(() => props.active ? activeItem.value?.inv : undefined);
+watch([selectedInvoice, () => invoiceStore.busy], ([inv, busy]) => {
+  if (inv && !busy && !inv.renderedPages.length) invoiceActions.ensurePreview(inv);
+}, { immediate: true });
 const suggestedAllocation = computed(() => activeItem.value && invoiceActions.suggestedAllocation(activeItem.value.inv));
 watch(sorted, items => {
   if (items.length && !items.some(item => item.inv.id === invoiceStore.selectedId)) selectInvoice(items[0]!.inv.id);

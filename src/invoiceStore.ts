@@ -4,10 +4,12 @@ import { parsePaymentEvidence, parsePaymentTransactions } from './lib/payment-ev
 import { cleanupDeletedLedgerReferences } from './lib/archive-cascade.ts';
 import { appStorage } from './lib/app-storage.ts';
 import { intakeDecision, intakeFingerprint, canEnterLedger, planRecognizedInvoice, receiptType } from './lib/invoice-intake.ts';
+import type { BuyerChecker } from './lib/invoice-intake.ts';
+import { directoryBuyerChecker } from './composables/useBuyerCheck.ts';
 import { transferReceipt } from './lib/receipt-transfer.ts';
 import { fileHash, isPdf } from './lib/file-utils.ts';
 import { paymentStore, savePayments } from './lib/payment-store.ts';
-import { getLedgerAttachment, saveLedgerAttachment, saveLedgerAttachmentIfMissing, appendInvoiceSupplement } from './lib/ledger-attachments.ts';
+import { getLedgerAttachment, saveLedgerAttachment, saveLedgerAttachmentsIfMissingBatch, appendInvoiceSupplement } from './lib/ledger-attachments.ts';
 import { withProjectAllocation, isMultiProject, projectAllocationState } from './lib/invoice-allocation.ts';
 import { directory, saveDirectory, resolveArchiveName, suggestAllocation } from './lib/expense-directory.ts';
 import { planTrashPurge, persistTrashPurge, readTrashCleanupQueue, cleanupPurgedAttachments } from './lib/ledger-trash-purge.ts';
@@ -15,16 +17,16 @@ import { deleteUnusedLedgerAttachments } from './lib/ledger-attachments.ts';
 import { ledgerTrashKey, loadLedgerTrash, readLedgerTrashForChange, moveLedgerToTrash, restoreLedgerFromTrash, persistLedgerTransition } from './lib/ledger-trash.ts';
 import { normalizeBuyerName } from './lib/invoice-buyer-check.ts';
 import { invoiceProblems } from "./lib/invoice-review.ts";
-import { reactive, markRaw } from "vue";
+import { reactive, markRaw, watch } from "vue";
 import { rotateImageUrl, imgNaturalSize } from './lib/image-utils.ts';
 import { discardFilePreviews } from './lib/preview-cache.ts';
-import { getOcrCache, putOcrCache } from './lib/ocr-cache.ts';
+import * as ocrCache from './lib/ocr-cache.ts';
 import { recognizePageRegion, recognizePages, yieldToBackground } from "./lib/ocr";
 import { applyParsedInvoiceFields } from "./lib/invoice-fields";
 import { applyInvoiceFilenameFallback, paymentScreenshotDraft } from "./lib/invoice-filename";
 import { recoverMedicalReceiptNumber, shouldRetryMedicalNumber } from './lib/invoice-medical-ocr.ts';
 import { confirmedDuplicateInvoices, markInvoiceDuplicates } from "./lib/invoice-dedupe";
-import { identifyIntakeFile, intakeFile, supplementFolder } from './lib/fileIntake.ts';
+import { identifyIntakeFile, intakeFile, mapConcurrent, supplementFolder } from './lib/fileIntake.ts';
 import { invoiceFolderParts } from "./lib/invoice-export-package";
 import { ledgerKey, loadLedger, saveLedger, recordInvoices, markVerified, parseVerifiedNumbers, historyStatus, markPrintedInvoices, shouldDefaultExcludeByHistory, missingReimbursementFields } from "./lib/invoice-ledger-state.ts";
 import { markReimbursedBatch, updateCurrentReimbursements } from "./lib/invoice-ledger-state.ts";
@@ -36,13 +38,14 @@ import {applyAssignmentReview,persistAssignmentImport} from './lib/expense-assig
 import { matchSupplementHash } from './composables/supplement-dialog.ts'
 import { dismissToast, toastInfo, toastUndo } from './lib/toast.ts';
 
-import type { InvoiceDocument, InvoiceFact, Ledger, SupplementInput, SupplementPorts, ExcelRow, BatchReference } from './lib/invoice-domain.ts'
+import type { InvoiceDocument, InvoiceFact, Ledger, InvoiceSupplement, SupplementInput, SupplementPorts, ExcelRow, BatchReference } from './lib/invoice-domain.ts'
 import type { ocrTextRegions } from './lib/recognition-regions.ts'
 type TextRegion = ReturnType<typeof ocrTextRegions>[number]
-type PageImage = { dataUrl: string, width?: number, height?: number, pageIndex?: number }
+type PageImage = { canvas?: HTMLCanvasElement, dataUrl: string, width?: number, height?: number, pageIndex?: number }
 interface Recognition {
   rawText: string, parsedFields: InvoiceFact, regions: TextRegion[], remainingPages?: number[],
-  note?: string, cacheable?: boolean, pageCount?: number, isTextPdf?: boolean
+  note?: string, cacheable?: boolean, pageCount?: number, isTextPdf?: boolean, textGarbled?: boolean,
+  firstPageSize?: { width: number; height: number }
 }
 export interface CurrentInvoice extends InvoiceDocument {
   blob: File, kind: string, pages: PageImage[], renderedPages: (string | null)[], recognitionRegions: TextRegion[],
@@ -114,13 +117,28 @@ const AUTO_ROTATE_TALL_RATIO = 1.55;
 function needsAutoRotate(size: {w: number, h: number} | null) {
   return size && size.w > 0 && size.h > 0 && size.h / size.w >= AUTO_ROTATE_TALL_RATIO;
 }
+function applyAutoRotation(inv: CurrentInvoice, size?: {width?: number; height?: number}) {
+  if (!inv.rotationTouched && inv.rotation === 0 && size?.width && size.height && needsAutoRotate({w:size.width, h:size.height})) {
+    inv.rotation = 90;
+    inv.rotationAuto = true;
+  }
+}
 async function renderInvoicePreview(inv: CurrentInvoice) {
   try {
+    await ensurePrepared(inv);
+    if (inv.removed) return;
+    if (invoiceStore.busy) {
+      previewRenderQueue.push(inv);
+      return;
+    }
+    const page = inv.pages[0];
+    const knownSize = page?.width && page.height ? page : pdfProbes.get(inv)?.firstPageSize ?? inv.lastRecognition?.firstPageSize;
+    applyAutoRotation(inv, knownSize);
     revokeRenderedPages(inv);
     inv.previewStatus = "running";
     inv.renderedPages = await produceRenderedPages(inv, inv.rotation);
     // 自动旋转：用户未手动调过、当前 0 度、且页面异常竖长（内容很多）→ 旋 90° 再渲一次
-    if (!inv.rotationTouched && inv.rotation === 0 && needsAutoRotate(await firstPageSize(inv))) {
+    if (!knownSize && !inv.rotationTouched && inv.rotation === 0 && needsAutoRotate(await firstPageSize(inv))) {
       inv.rotation = 90;
       inv.rotationAuto = true;
       revokeRenderedPages(inv);
@@ -135,17 +153,17 @@ async function renderInvoicePreview(inv: CurrentInvoice) {
   }
 }
 function queuePreviewRender(inv: CurrentInvoice) {
-  if (inv.previewStatus === "queued" || inv.previewStatus === "running" || inv.previewStatus === "done") return;
+  if (inv.removed || inv.previewStatus === "queued" || inv.previewStatus === "running" || inv.previewStatus === "done") return;
   inv.previewStatus = "queued";
   previewRenderQueue.push(inv);
   processPreviewQueue();
 }
 async function processPreviewQueue() {
-  if (previewRenderRunning) return;
+  if (previewRenderRunning || invoiceStore.busy) return;
   previewRenderRunning = true;
   try {
-    while (previewRenderQueue.length) {
-      const batch = previewRenderQueue.splice(0, 3);
+    while (previewRenderQueue.length && !invoiceStore.busy) {
+      const batch = previewRenderQueue.splice(0, 2);
       await Promise.all(batch.filter((inv) => !inv.removed).map((inv) => renderInvoicePreview(inv)));
       await new Promise((r) => setTimeout(r, 80));
     }
@@ -154,20 +172,25 @@ async function processPreviewQueue() {
   }
 }
 
+function applyPdfProbe(inv: CurrentInvoice, probe: PdfProbe, readable: boolean) {
+  inv.pageCount = probe.numPages || 1;
+  inv.textGarbled = !readable && probe.text.replace(/\s/g, '').length >= 40;
+  inv.isTextPdf = readable || inv.textGarbled;
+  applyAutoRotation(inv, probe.firstPageSize);
+}
 async function preparePdf(inv: CurrentInvoice, cached: Recognition | null) {
   try {
     if (cached?.pageCount) {
       inv.pageCount = cached.pageCount;
       inv.isTextPdf = !!cached.isTextPdf;
+      inv.textGarbled = !!cached.textGarbled;
+      applyAutoRotation(inv, cached.firstPageSize);
       return;
     }
     const [{ extractPdfText }, { isProbablyInvoiceText }] = await Promise.all([import('./lib/pdftext.ts'), import('./lib/invoice-parse.ts')]);
     const probe = await extractPdfText(inv.blob, { signal: documentJobs.get(inv)?.signal });
     if (inv.removed) return;
-    inv.pageCount = probe.numPages || 1;
-    const readable = isProbablyInvoiceText(probe.text);
-    inv.textGarbled = !readable && probe.text.replace(/\s/g, '').length >= 40;
-    inv.isTextPdf = readable || inv.textGarbled;
+    applyPdfProbe(inv, probe, isProbablyInvoiceText(probe.text));
     pdfProbes.set(inv, probe);
   } catch {
     if (inv.removed) return;
@@ -181,7 +204,6 @@ async function preparePdf(inv: CurrentInvoice, cached: Recognition | null) {
     }
   } finally {
     inv.rendering = false;
-    if (!inv.removed) queuePreviewRender(inv);
   }
 }
 
@@ -195,7 +217,17 @@ async function loadEmbeddedScans(inv: CurrentInvoice) {
 }
 
 // OCR 按物理页号分段渲染。内嵌 JPEG 可能只是裁片，回退时不在预览上画框。
-async function pageImagesForOcr(inv: CurrentInvoice, firstPage: number, maxPages: number) {
+async function pageImagesForOcr(inv: CurrentInvoice, firstPage: number, maxPages: number): Promise<(PageImage & {owned:boolean})[]> {
+  const pdf = await import('./lib/pdftext.ts');
+  if (pdf.renderPdfPageToCanvas) {
+    const result = await pdf.renderPdfPageToCanvas(inv.blob, firstPage, {
+      signal: documentJobs.get(inv)?.signal, scale: 2.2, maxEdge: 1600, maxPixels: 2_200_000,
+    });
+    if (result) return [{ canvas: result.canvas, dataUrl: '', pageIndex: firstPage - 1, owned: true }];
+    if (!inv.isTextPdf) await loadEmbeddedScans(inv).catch(() => {});
+    return [{ dataUrl: inv.pages[firstPage - 1]?.dataUrl || '', pageIndex: firstPage - 1, owned: false }];
+  }
+
   let urls: (string | null)[] = [];
   try {
     const { renderPdfPages } = await import('./lib/pdftext.ts');
@@ -206,15 +238,25 @@ async function pageImagesForOcr(inv: CurrentInvoice, firstPage: number, maxPages
   }
   return Array.from({ length: maxPages }, (_, offset) => {
     const pageIndex = firstPage + offset - 1;
-    return { pageIndex, dataUrl: urls[offset] || inv.pages[pageIndex]?.dataUrl, owned: !!urls[offset] };
+    return { pageIndex, dataUrl: urls[offset] || inv.pages[pageIndex]?.dataUrl || '', owned: !!urls[offset] };
   });
 }
 
 const preparing = new WeakMap<CurrentInvoice, Promise<void>>();
+function ensurePrepared(inv: CurrentInvoice) {
+  if (inv.kind !== 'pdf' || inv.removed) return Promise.resolve();
+  let ready = preparing.get(inv);
+  if (!ready) {
+    documentJobs.set(inv, new AbortController());
+    ready = preparePdf(inv, importCache.get(inv) ?? null).catch(error => { inv.error = String(error); });
+    preparing.set(inv, ready);
+  }
+  return ready;
+}
 const documentJobs = new WeakMap<CurrentInvoice, AbortController>();
 type PdfProbe = Awaited<ReturnType<typeof import('./lib/pdftext.ts').extractPdfText>>
 const pdfProbes = new WeakMap<CurrentInvoice, PdfProbe>();
-const importCache = new WeakMap<CurrentInvoice, Promise<Recognition | null>>();
+const importCache = new WeakMap<CurrentInvoice, Recognition | null>();
 
 export const invoiceStore = reactive({
   invoices: [] as CurrentInvoice[],
@@ -236,8 +278,12 @@ export const invoiceStore = reactive({
   matchSupplementHash,
 });
 
-function supplementMatchLedger() {
-  const candidates: Ledger = { ...invoiceStore.ledger };
+watch(() => invoiceStore.busy, busy => {
+  if (!busy && previewRenderQueue.length) void processPreviewQueue();
+});
+
+function supplementMatchLedger(ledger: Ledger = invoiceStore.ledger) {
+  const candidates: Ledger = { ...ledger };
   for (const inv of invoiceStore.invoices) {
     const f = inv.fields;
     if (!f || inv.removed || inv.status !== 'done' || inv.otherReceiptConfirmed || receiptType(f) || supplementType(f) || !/^\d{8,25}$/.test(String(f.number).replace(/\s/g,''))) continue;
@@ -265,19 +311,19 @@ async function storeSupplement({invoice,file,fields = {},name,rawText,paymentId}
   if (attachmentType) source.fields = {...source.fields, attachmentType};
   const legacyPaymentId=paymentId||invoice?.paymentId;
   if(!source.file)throw new Error('缺少附件原件');
-  const hash=await fileHash(source.file);
+  const hash=invoice?.sha256 || await fileHash(source.file);
   if (automatic && paymentStore.rows.some(r=>!r.supplementOnly && (r.evidenceHash===hash || r.evidenceOriginalHash===hash))) return null;
   const previous=paymentStore.rows.filter(r=>r.id===legacyPaymentId||('sourceKind' in r && r.sourceKind==='receipt')&&r.evidenceHash===hash);
   if(legacyPaymentId&&!previous.some(r=>r.id===legacyPaymentId))throw new Error('原付款记录不存在，请重新核对');
   if(previous.some(r=>r.evidenceConfirmed||r.reimbursement==='已报销'))throw new Error('旧付款记录已经确认或报销，先核对其费用状态，附件原件不会丢失');
-  const result=await saveInvoiceSupplement(source,supplementPorts(),{reconcile});
+  const result=await saveInvoiceSupplement(source,{...supplementPorts(),hashFile:async () => hash},{reconcile});
   if(invoice){if(attachmentType)invoice.fields.attachmentType=attachmentType;invoice.supplementHash=result.record.hash;invoice.linkedLedgerKey=result.record.ledgerKey;invoice.include=false;}
   if(previous.length)savePayments(paymentStore.rows.map(r=>previous.some(old=>old.id===r.id)?{...r,supplementOnly:true,linkedLedgerKey:result.record.ledgerKey,evidenceConfirmed:false}:r));
   if (!automatic) invoiceStore.attachmentVersion++;
   return result;
 }
 
-async function collectRecognizedSupplements() {
+async function collectSupplementFiles() {
   const pool = supplementMatchLedger();
   const errors: string[] = [], payments = [];
   const drafts = invoiceStore.invoices.filter(inv => inv.status === 'done' && !inv.removed && !inv.paymentId && !inv.supplementHash && inv.blob);
@@ -337,16 +383,35 @@ async function collectRecognizedSupplements() {
       }
     } catch (error) { errors.push(inv.name+'：'+(error instanceof Error ? error.message : String(error))); }
   }
+  return errors;
+}
+
+async function collectRecognizedSupplements() {
+  const errors = await collectSupplementFiles();
   const result = await reconcileInvoiceSupplements(supplementPorts());
   refreshSupplementLinks();
   invoiceStore.attachmentVersion++;
   return { ...result, errors };
 }
 
+// Link blobs through the normal reconciliation rules, but publish the index only
+// after the ledger containing the new main invoices has been saved successfully.
+async function stageSupplementLinks(ledger: Ledger) {
+  let records = invoiceStore.supplements;
+  const pending = new Set(records.filter(record => !record.ledgerKey && !record.manualUnlinked).map(record => record.hash));
+  const result = await reconcileInvoiceSupplements({
+    ...supplementPorts(),
+    getLedger: () => ledger, saveLedger: next => { ledger = next; },
+    getMatchLedger: () => supplementMatchLedger(ledger),
+    getRecords: () => records, saveRecords: next => { records = next; },
+  });
+  return { failed: result.failed, links: records.filter(record => pending.has(record.hash) && record.ledgerKey) };
+}
+
 let matchQueue: Promise<void | MatchResult> = Promise.resolve();
 function syncMatchedAttachments() {
   const pending = matchQueue.catch(() => {}).then(async () => {
-    const result = await syncLedgerMatches(invoiceStore.ledger, invoiceStore.invoices.filter(inv => canEnterLedger(inv, directory.buyers, invoiceStore.ledger, directory.aliases)));
+    const result = await syncLedgerMatches(invoiceStore.ledger, invoiceStore.invoices.filter(inv => canEnterLedger(inv, directory.buyers, invoiceStore.ledger, directory.aliases, directoryBuyerChecker.value)));
     invoiceStore.attachmentSync = result;
     invoiceStore.attachmentVersion++;
     return result;
@@ -379,7 +444,7 @@ async function recoverHeader(inv: CurrentInvoice, result: Recognition, page: Pag
       [originalUrl] = await import('./lib/pdftext.ts')
         .then(({ renderPdfPages }) => renderPdfPages(inv.blob, { signal: documentJobs.get(inv)?.signal, scale: 3, maxPages: 1 })).catch(() => []);
     }
-    const recovered = await recoverMedicalReceiptNumber(originalUrl ? { ...page, dataUrl: originalUrl } : page, recognizePageRegion);
+    const recovered = await recoverMedicalReceiptNumber(originalUrl ? { ...page, canvas: undefined, dataUrl: originalUrl } : page, recognizePageRegion);
     if (recovered) {
       result.parsedFields.number = recovered.number;
       result.rawText = [result.rawText, recovered.text].filter(Boolean).join('\n');
@@ -403,7 +468,7 @@ async function scanPdf(inv: CurrentInvoice, previous: Recognition | null | undef
   const failed: number[] = [];
   let index = 0, stop = false;
   while (index < limit && !stop && !inv.removed) {
-    // 常见发票先取两页，后续和补扫每次仅保留少量整页图。
+    // 直接画布逐页消费；兼容的 URL 渲染器每次最多读两张连续页。
     const start = pending[index]!;
     let count = 1;
     while (count < 2 && index + count < limit && pending[index + count] === start + count) count++;
@@ -412,7 +477,7 @@ async function scanPdf(inv: CurrentInvoice, previous: Recognition | null | undef
       for (const page of pages) {
         if (inv.removed) break;
         const number = pending[index++]!;
-        if (!page.dataUrl) { failed.push(number); continue; }
+        if (!page.canvas && !page.dataUrl) { failed.push(number); continue; }
         const readablePage = { ...page, dataUrl: page.dataUrl };
         try {
           invoiceStore.msg = '识别第 ' + number + '/' + inv.pageCount + ' 页…';
@@ -423,7 +488,7 @@ async function scanPdf(inv: CurrentInvoice, previous: Recognition | null | undef
           result.parsedFields = parseInvoice(result.rawText);
           if (number === 1) await recoverHeader(inv, result, readablePage, page.owned);
           const fields = result.parsedFields;
-          if (!previous && !inv.isTextPdf && fields.docType === '增值税发票' && !isDetail(inv, fields) &&
+          if (!previous && (!inv.isTextPdf || inv.textGarbled) && fields.docType === '增值税发票' && !isDetail(inv, fields) &&
               /^\d{8,25}$/.test(fields.number ?? '') && Number.isFinite(fields.total)) {
             stop = true;
             break;
@@ -434,7 +499,10 @@ async function scanPdf(inv: CurrentInvoice, previous: Recognition | null | undef
         }
       }
     } finally {
-      for (const page of pages) if (page.owned) if (page.dataUrl) URL.revokeObjectURL(page.dataUrl);
+      for (const page of pages) {
+        if (page.canvas) page.canvas.width = page.canvas.height = 0;
+        else if (page.owned && page.dataUrl) URL.revokeObjectURL(page.dataUrl);
+      }
     }
   }
   result.remainingPages = [...failed, ...pending.slice(index)];
@@ -453,25 +521,31 @@ function deferScreenshot(inv: CurrentInvoice) {
   }).catch(error => { inv.error = String((error instanceof Error ? error.message : String(error)) || error); inv.status = 'error'; });
 }
 
-async function readRecognition(inv: CurrentInvoice, { force, remaining, deferNamed }: { force: boolean, remaining: boolean, deferNamed: boolean }) {
+type CacheWriter = (hash: string, result: Recognition) => Promise<void>;
+async function readRecognition(inv: CurrentInvoice, { force, remaining, deferNamed }: { force: boolean, remaining: boolean, deferNamed: boolean }, writeCache: CacheWriter) {
+  const ready = ensurePrepared(inv);
+  const lookedUp = importCache.has(inv);
   const lookup = importCache.get(inv);
   importCache.delete(inv);
   if (!force && !remaining) {
-    const cached = await (lookup || getOcrCache<InvoiceFact>(inv.sha256));
+    const cached = lookedUp ? lookup : await ocrCache.getOcrCache<InvoiceFact>(inv.sha256);
     if (cached) return cached;
     if (deferNamed && inv.filenameDraft) { deferScreenshot(inv); return null; }
   }
-  await preparing.get(inv);
+  await ready;
   if (inv.removed) return null;
   const { parseInvoice, isProbablyInvoiceText } = await import('./lib/invoice-parse.ts');
   let result: Recognition;
+  let probeSize;
   if (isPdf(inv)) {
     let probe = force ? null : pdfProbes.get(inv);
     pdfProbes.delete(inv);
     if (!remaining && !probe) {
       probe = await import('./lib/pdftext.ts').then(({ extractPdfText }) => extractPdfText(inv.blob, { signal: documentJobs.get(inv)?.signal })).catch(() => null);
+      if (probe && !inv.removed) applyPdfProbe(inv, probe, isProbablyInvoiceText(probe.text));
     }
-    if (!remaining && probe && isProbablyInvoiceText(probe.text)) {
+    probeSize = probe?.firstPageSize;
+    if (!remaining && probe && inv.isTextPdf && !inv.textGarbled) {
       inv.isTextPdf = true;
       result = { rawText: probe.text, regions: probe.regions, parsedFields: parseInvoice(probe.text) };
     } else {
@@ -485,8 +559,9 @@ async function readRecognition(inv: CurrentInvoice, { force, remaining, deferNam
     await recoverHeader(inv, result, inv.pages[0], true);
     if (result.parsedFields.docType === '医疗票据') result.note = '医疗票据 OCR 识别，请重点核对';
   }
-  if (isPdf(inv)) Object.assign(result, { pageCount: inv.pageCount, isTextPdf: inv.isTextPdf });
-  if (result.rawText.trim() && result.cacheable !== false) await putOcrCache(inv.sha256, result);
+  if (isPdf(inv)) Object.assign(result, { pageCount: inv.pageCount, isTextPdf: inv.isTextPdf, textGarbled: inv.textGarbled,
+    firstPageSize: probeSize ?? inv.lastRecognition?.firstPageSize });
+  if (inv.sha256 && result.rawText.trim() && result.cacheable !== false) await writeCache(inv.sha256, result);
   return result;
 }
 
@@ -508,16 +583,38 @@ function applyRecognition(inv: CurrentInvoice, result: Recognition) {
 }
 
 export const invoiceActions = {
+  ensurePreview: queuePreviewRender,
   async addFiles(fileList: ArrayLike<File>, onFile?: (read: number, count: number) => void) {
     const generation = workspaceGeneration;
     const arr = Array.from(fileList).filter((f) => /\.(pdf|png|jpe?g|bmp|webp|gif|tiff?)$/i.test(f.name));
     if (arr.length && duplicateToast !== null) dismissToast(duplicateToast);
-    for (const [index, file] of arr.entries()) {
-      if (arr.length > 15 && index > 0 && index % 8 === 0) await new Promise(resolve => setTimeout(resolve, 0));
+    let completed = 0;
+    const sources = await mapConcurrent(arr, 6, async file => {
       const source = await identifyIntakeFile(file).catch(() => ({...intakeFile(file), sha256:'', sha256Short:''}));
-      if (generation !== workspaceGeneration) return;
-      onFile?.(index + 1, arr.length);
-      if (source.sha256 && invoiceStore.invoices.some(inv => inv.sourcePath === source.relativePath && inv.sha256 === source.sha256)) continue;
+      if (generation === workspaceGeneration) onFile?.(++completed, arr.length);
+      return source;
+    });
+    if (generation !== workspaceGeneration) return;
+    const keyOf = (path: string, sha: string) => path + '\0' + sha;
+    const existing = new Set(invoiceStore.invoices.map(inv => keyOf(inv.sourcePath, inv.sha256)));
+    const fresh = sources.filter(source => {
+      const key = keyOf(source.relativePath, source.sha256);
+      if (source.sha256 && existing.has(key)) return false;
+      existing.add(key);
+      return true;
+    });
+    const hashes = [...new Set(fresh.map(source => source.sha256).filter(Boolean))];
+    const hits = ocrCache.getOcrCacheBatch
+      ? await ocrCache.getOcrCacheBatch<InvoiceFact>(hashes)
+      : new Map(await Promise.all(hashes.map(async hash => [hash, await ocrCache.getOcrCache<InvoiceFact>(hash)] as const)));
+    if (generation !== workspaceGeneration) return;
+    const chunk: CurrentInvoice[] = [], pdfs: CurrentInvoice[] = [];
+    // Another import may have finished hashing while the cache transaction was pending.
+    const inserted = new Set(invoiceStore.invoices.map(inv => keyOf(inv.sourcePath, inv.sha256)));
+    for (const source of fresh) {
+      const file = source.file;
+      const key = keyOf(source.relativePath, source.sha256);
+      if (source.sha256 && inserted.has(key)) continue;
       const inv = reactive<CurrentInvoice>({
         id: uid("inv"),
         name: file.name,
@@ -550,8 +647,9 @@ export const invoiceActions = {
         includeTouched: false,
         historyAutoExcluded: false,
       });
-      invoiceStore.invoices.push(inv);
-      if (!invoiceStore.selectedId) invoiceStore.selectedId = inv.id;
+      chunk.push(inv);
+      const cached = hits.get(inv.sha256) ?? null;
+      importCache.set(inv, cached);
       if (inv.kind === 'image') {
         const draft = paymentScreenshotDraft(file.name);
         if (draft) {
@@ -562,15 +660,14 @@ export const invoiceActions = {
         }
         inv.pages = [{ dataUrl: URL.createObjectURL(file), pageIndex: 0 }];
         inv.rendering = false;
-        queuePreviewRender(inv);
-        continue;
+      } else {
+        pdfs.push(inv);
       }
-      documentJobs.set(inv, new AbortController());
-      const lookup = getOcrCache<InvoiceFact>(inv.sha256);
-      importCache.set(inv, lookup);
-      const ready = lookup.then(cached => preparePdf(inv, cached)).catch(error => { inv.error = String((error instanceof Error ? error.message : String(error)) || error); });
-      preparing.set(inv, ready);
+      if (chunk.length === 50) invoiceStore.invoices.push(...chunk.splice(0));
     }
+    if (chunk.length) invoiceStore.invoices.push(...chunk);
+    void mapConcurrent(pdfs, 4, ensurePrepared);
+    if (!invoiceStore.selectedId) invoiceStore.selectedId = invoiceStore.invoices[0]?.id ?? '';
   },
 
   removeInvoice(id: string) {
@@ -686,13 +783,14 @@ export const invoiceActions = {
     return duplicates.length;
   },
 
-  async recognizeOne(inv: CurrentInvoice, { skipDedupe = false, force = false, remaining = false, background = false, deferNamed = false } = {}) {
+  async recognizeOne(inv: CurrentInvoice, { skipDedupe = false, force = false, remaining = false, background = false, deferNamed = false, writeCache = ocrCache.putOcrCache as CacheWriter } = {}) {
     if (inv.removed || inv.status === 'running' || (remaining && !inv.lastRecognition?.remainingPages?.length)) return;
     inv.status = "running";
     inv.error = "";
-    if (!background) invoiceStore.busy = true;
+    const ownsBusy = !background && !invoiceStore.busy;
+    if (ownsBusy) invoiceStore.busy = true;
     try {
-      const result = await readRecognition(inv, { force, remaining, deferNamed });
+      const result = await readRecognition(inv, { force, remaining, deferNamed }, writeCache);
       if (!result || inv.removed) return;
       applyRecognition(inv, result);
       inv.filenameDraft = false;
@@ -703,7 +801,7 @@ export const invoiceActions = {
       inv.status = "done";
       // 自动分类只更新本批草稿，不借助标签写入台账。
       if (!inv.expenseTagSet) inv.expenseTag = inferExpenseTag(inv);
-      if (!canEnterLedger(inv, directory.buyers, invoiceStore.ledger, directory.aliases)) inv.include = false;
+      if (!canEnterLedger(inv, directory.buyers, invoiceStore.ledger, directory.aliases, directoryBuyerChecker.value)) inv.include = false;
       // 批量识别时跳过逐张去重（O(n²)，整批结束后统一跑一次即可），大幅提速
       if (skipDedupe) {
         invoiceStore.msg = "识别完成，请核对。";
@@ -722,26 +820,43 @@ export const invoiceActions = {
       inv.error = String(e instanceof Error ? e.message : String(e));
       invoiceStore.msg = "识别失败：" + inv.error;
     } finally {
-      if (!skipDedupe && !background) invoiceStore.busy = false;
+      if (ownsBusy) invoiceStore.busy = false;
     }
   },
 
   async recognizeAll() {
     if (invoiceStore.busy) return;
     invoiceStore.busy = true;
+    const buffer: { sha256: string; result: Recognition }[] = [];
+    const flush = () => ocrCache.putOcrCacheBatch(buffer.splice(0));
+    const writeCache: CacheWriter = async (sha256, result) => {
+      buffer.push({ sha256, result });
+      if (buffer.length >= 25) await flush();
+    };
     try {
       const pending = invoiceStore.invoices.filter(inv => !['done', 'queued', 'running'].includes(inv.status));
       invoiceStore.recognitionProgress = { label: '识别票据', done: 0, total: pending.length };
-      let lastYield = performance.now();
-      for (const [index, inv] of pending.entries()) {
-        if (!inv.removed) await invoiceActions.recognizeOne(inv, { skipDedupe: true, deferNamed: true });
-        invoiceStore.recognitionProgress.done = index + 1;
-        // Cache hits can otherwise run the whole loop in microtasks without a paint.
-        if (index + 1 < pending.length && performance.now() - lastYield >= 12) {
-          await yieldToBackground();
-          lastYield = performance.now();
-        }
+      const unchecked = pending.filter(inv => !importCache.has(inv));
+      if (unchecked.length) {
+        const hits = await ocrCache.getOcrCacheBatch<InvoiceFact>(unchecked.map(inv => inv.sha256));
+        for (const inv of unchecked) importCache.set(inv, hits.get(inv.sha256) ?? null);
       }
+      await mapConcurrent(pending, 4, ensurePrepared);
+      const fast: CurrentInvoice[] = [], slow: CurrentInvoice[] = [];
+      for (const inv of pending) {
+        (importCache.get(inv) || (inv.kind === 'pdf' && inv.isTextPdf && !inv.textGarbled) ? fast : slow).push(inv);
+      }
+      let done = 0, lastYield = performance.now();
+      const recognize = async (inv: CurrentInvoice) => {
+        if (!inv.removed) await invoiceActions.recognizeOne(inv, { skipDedupe: true, writeCache });
+        if (invoiceStore.recognitionProgress) invoiceStore.recognitionProgress.done = ++done;
+        if (performance.now() - lastYield >= 12) {
+          lastYield = performance.now();
+          await yieldToBackground();
+        }
+      };
+      await mapConcurrent(fast, 4, recognize);
+      for (const inv of slow) await recognize(inv);
       invoiceStore.recognitionProgress = { label: '核对附件匹配' };
       const duplicateCount = invoiceActions.removeConfirmedDuplicates();
       refreshHistory();
@@ -753,6 +868,7 @@ export const invoiceActions = {
       if (attachments.linked || attachments.pending) invoiceStore.msg += ' 附件已关联 '+attachments.linked+' 份，待匹配 '+attachments.pending+' 份。';
       if (attachments.errors.length || attachments.failed) invoiceStore.msg += ' 附件需重试：'+(attachments.errors.join('；') || attachments.failed+' 份关联失败');
     } finally {
+      if (buffer.length) await flush();
       invoiceStore.recognitionProgress = null;
       invoiceStore.busy = false;
     }
@@ -779,7 +895,9 @@ export const invoiceActions = {
     inv.assignmentDraft = { ...inv.assignmentDraft, project: rule.project, allocation: rule.allocation || '指定工地' };
     inv.manualEditPending = true;
   },
-  intakeDecision(inv: CurrentInvoice) { return intakeDecision(inv, directory.buyers, invoiceStore.ledger, directory.aliases); },
+  intakeDecision(inv: CurrentInvoice, checkBuyer: BuyerChecker = directoryBuyerChecker.value) {
+    return intakeDecision(inv, directory.buyers, invoiceStore.ledger, directory.aliases, checkBuyer);
+  },
   applyAssignmentImport(review: Parameters<typeof applyAssignmentReview>[0],selected: string[],newProjects: string[]=[]){
     if(invoiceStore.savingIntake)throw new Error('正在保存，请稍候');
     const selectedIds=new Set(selected);
@@ -816,32 +934,92 @@ export const invoiceActions = {
     if (invoiceStore.savingIntake) throw new Error('正在保存，请稍候');
     invoiceStore.savingIntake = true;
     let saved = 0, failed = 0;
-    const errors = [];
+    const errors: string[] = [];
+    const reject = (inv: CurrentInvoice, error: unknown) => {
+      failed++;
+      errors.push(inv.name + '：' + (error instanceof Error ? error.message : String(error)));
+    };
     try {
-      for (const inv of [...invoices]) {
-        if (inv.removed || intakeDecision(inv, directory.buyers, invoiceStore.ledger, directory.aliases).state !== 'ready') continue;
+      const plans: { inv: CurrentInvoice; key: string; before: string }[] = [];
+      let workingLedger = invoiceStore.ledger;
+      for (const inv of invoices) {
+        if (inv.removed || invoiceActions.intakeDecision(inv).state !== 'ready') continue;
         try {
           if (!inv.blob) throw new Error('缺少原件');
-          const before = intakeFingerprint(inv);
-          const plan = planRecognizedInvoice(invoiceStore.ledger, inv, directory.buyers, directory.aliases);
-          await saveLedgerAttachmentIfMissing(plan.key, inv.blob);
-          if (inv.removed || before !== intakeFingerprint(inv)) throw new Error('保存期间票面有变化，请重新保存');
-          const latest = planRecognizedInvoice(invoiceStore.ledger, inv, directory.buyers, directory.aliases);
-          saveLedger(latest.ledger); invoiceStore.ledger = latest.ledger;
-          inv.savedFingerprint = before; inv.manualEditPending=false;saved++;
-        } catch (error) { failed++; errors.push(inv.name+'：'+(error instanceof Error ? error.message : String(error))); }
+          const plan = planRecognizedInvoice(workingLedger, inv, directory.buyers, directory.aliases, directoryBuyerChecker.value);
+          workingLedger = plan.ledger;
+          plans.push({ inv, key: plan.key, before: intakeFingerprint(inv) });
+        } catch (error) { reject(inv, error); }
       }
-      refreshHistory(); invoiceStore.attachmentVersion++;
-      const attachments=await collectRecognizedSupplements();
-      errors.push(...attachments.errors);
-      failed += attachments.errors.length + attachments.failed;
-      return { saved, failed, errors, pending: invoiceStore.invoices.filter(inv => ['review','receipt','supplement','unrecognized','ready'].includes(intakeDecision(inv,directory.buyers,invoiceStore.ledger,directory.aliases).state)).length };
+      const result = await saveLedgerAttachmentsIfMissingBatch(plans.map(({ key, inv }) => ({ key, file: inv.blob })));
+      const fileErrors = await collectSupplementFiles();
+      errors.push(...fileErrors);
+      failed += fileErrors.length;
+
+      function applyPlans(reportErrors: boolean) {
+        let ledger = invoiceStore.ledger;
+        const accepted = [];
+        for (const plan of plans) {
+          const { inv, key, before } = plan;
+          try {
+            if (!result.saved.has(key) && !result.skipped.has(key)) throw Error(result.errors.get(key) || '原件保存失败');
+            if (inv.removed || before !== intakeFingerprint(inv)) throw Error('保存期间票面有变化，请重新保存');
+            ledger = planRecognizedInvoice(ledger, inv, directory.buyers, directory.aliases, directoryBuyerChecker.value).ledger;
+            accepted.push(plan);
+          } catch (error) { if (reportErrors) reject(inv, error); }
+        }
+        return { ledger, accepted };
+      }
+
+      let links: InvoiceSupplement[] = [];
+      if (invoiceStore.supplements.some(record => !record.ledgerKey && !record.manualUnlinked)) {
+        const staged = await stageSupplementLinks(applyPlans(false).ledger);
+        failed += staged.failed;
+        links = staged.links;
+      }
+      const { ledger, accepted } = applyPlans(true);
+      const nextLedger = { ...ledger };
+      const linked = new Map<string, InvoiceSupplement>();
+      if (links.length) {
+        const candidates = supplementMatchLedger(nextLedger);
+        for (const record of links) {
+          const key = record.ledgerKey!;
+          const entry = nextLedger[key];
+          if (entry && uniqueSupplementMatch(record, candidates)?.entry.key === key) {
+            nextLedger[key] = { ...entry, supplementHashes: [...new Set([...(entry.supplementHashes || []), record.hash])] };
+            linked.set(record.hash, record);
+          }
+        }
+      }
+      if (accepted.length || linked.size) {
+        try {
+          saveLedger(nextLedger);
+          invoiceStore.ledger = nextLedger;
+          for (const { inv, before } of accepted) {
+            inv.savedFingerprint = before;
+            inv.manualEditPending = false;
+          }
+          saved = accepted.length;
+          if (linked.size) {
+            const records = invoiceStore.supplements.map(record => linked.get(record.hash) ?? record);
+            writeInvoiceSupplements(records);
+            invoiceStore.supplements = records;
+          }
+        } catch (error) {
+          if (!saved) for (const { inv } of accepted) reject(inv, error);
+          if (linked.size) { failed += linked.size; errors.push('关联附件：' + (error instanceof Error ? error.message : String(error))); }
+        }
+        refreshHistory();
+      }
+      refreshSupplementLinks();
+      invoiceStore.attachmentVersion++;
+      return { saved, failed, errors, pending: invoiceStore.invoices.filter(inv => ['review','receipt','supplement','unrecognized','ready'].includes(invoiceActions.intakeDecision(inv).state)).length };
     } finally { invoiceStore.savingIntake = false; }
   },
   async transferOtherReceipt(inv: CurrentInvoice) {
     if (invoiceStore.savingIntake) throw new Error('正在保存，请稍候');
     if (inv.paymentMatchNote) throw new Error(inv.paymentMatchNote);
-    if (intakeDecision(inv, directory.buyers, invoiceStore.ledger, directory.aliases).state !== 'receipt') throw new Error('请先确认标记为其他票据');
+    if (invoiceActions.intakeDecision(inv).state !== 'receipt') throw new Error('请先确认标记为其他票据');
     if (inv.fields?.number && invoiceStore.ledger[String(inv.fields.number).replace(/\s/g,'')]) throw new Error('同号码已存在于历史台账，请先核对并移入回收站，再转存为其他票据，避免重复计费。');
     invoiceStore.savingIntake = true;
     try {
@@ -1075,8 +1253,8 @@ export const invoiceActions = {
 };
 
 export function assertLedgerEligible(invoices: readonly CurrentInvoice[]) {
-  const bad = invoices.find(inv => !canEnterLedger(inv, directory.buyers, invoiceStore.ledger, directory.aliases));
-  if (bad) throw new Error(intakeDecision(bad, directory.buyers, invoiceStore.ledger, directory.aliases).reason);
+  const bad = invoices.find(inv => !canEnterLedger(inv, directory.buyers, invoiceStore.ledger, directory.aliases, directoryBuyerChecker.value));
+  if (bad) throw new Error(invoiceActions.intakeDecision(bad).reason);
 }
 
 export function invoiceSummary() {

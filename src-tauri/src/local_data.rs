@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
-    io::{Read, Write},
+    io::{BufWriter, Read, Write},
     path::{Component, Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -145,10 +145,12 @@ fn blob_path(root: &Path, relative: &str) -> Result<PathBuf> {
 }
 
 fn binary_refs(snapshot: &Snapshot) -> Result<BTreeMap<String, BinaryEntry>> {
-    if snapshot.format != FORMAT || snapshot.version != 1 || !snapshot.migrated {
-        return Err("不支持的数据格式或版本".into());
-    }
-    for (key, raw) in &snapshot.values {
+    validate_values(&snapshot.values)?;
+    attachment_refs(snapshot)
+}
+
+fn validate_values(values: &BTreeMap<String, String>) -> Result<()> {
+    for (key, raw) in values {
         let arrays = [
             "paymentRecords.v1",
             "supplierDb.v1",
@@ -176,6 +178,13 @@ fn binary_refs(snapshot: &Snapshot) -> Result<BTreeMap<String, BinaryEntry>> {
                 return Err(format!("{key} 数据结构异常"));
             }
         }
+    }
+    Ok(())
+}
+
+fn attachment_refs(snapshot: &Snapshot) -> Result<BTreeMap<String, BinaryEntry>> {
+    if snapshot.format != FORMAT || snapshot.version != 1 || !snapshot.migrated {
+        return Err("不支持的数据格式或版本".into());
     }
     let mut entries = BTreeMap::new();
     for (key, record) in &snapshot.attachments {
@@ -236,7 +245,11 @@ fn atomic_json(path: &Path, snapshot: &Snapshot) -> Result<()> {
             .create_new(true)
             .open(&temporary)
             .map_err(io)?;
-        serde_json::to_writer(&mut file, snapshot).map_err(io)?;
+        {
+            let mut writer = BufWriter::new(&mut file);
+            serde_json::to_writer(&mut writer, snapshot).map_err(io)?;
+            writer.flush().map_err(io)?;
+        }
         file.sync_all().map_err(io)?;
         drop(file);
         // Windows MoveFileExW(REPLACE_EXISTING), same directory and volume.
@@ -306,14 +319,22 @@ impl DiskStore {
     }
     fn commit(&mut self, next: Snapshot) -> Result<()> {
         self.writable()?;
-        binary_refs(&next)?;
+        if self
+            .snapshot
+            .as_ref()
+            .is_some_and(|current| current.values == next.values)
+        {
+            attachment_refs(&next)?;
+        } else {
+            binary_refs(&next)?;
+        }
         atomic_json(&self.root.join("业务数据.json"), &next)?;
         self.snapshot = Some(next);
         self.load_error = None;
         Ok(())
     }
 
-    fn import_blob(&self, value: &mut Value) -> Result<()> {
+    fn import_blob(&self, value: &mut Value) -> Result<PathBuf> {
         let object = value.as_object_mut().ok_or("原件格式错误")?;
         let encoded = object.remove("dataBase64").ok_or("缺少原件内容")?;
         let bytes = STANDARD
@@ -324,10 +345,16 @@ impl DiskStore {
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(path)
+            .open(&path)
             .map_err(io)?;
-        let (size, checksum) = checksum_reader(bytes.as_slice(), Some(&mut file))?;
-        file.sync_all().map_err(io)?;
+        let written = checksum_reader(bytes.as_slice(), Some(&mut file)).and_then(|entry| {
+            file.sync_all().map_err(io)?;
+            Ok(entry)
+        });
+        drop(file);
+        let (size, checksum) = written.inspect_err(|_| {
+            let _ = fs::remove_file(&path);
+        })?;
         object.insert(
             "$localFile".into(),
             json!(BinaryEntry {
@@ -336,7 +363,7 @@ impl DiskStore {
                 checksum
             }),
         );
-        Ok(())
+        Ok(path)
     }
     fn import_record(&self, mut record: Value) -> Result<Value> {
         if record
@@ -717,6 +744,105 @@ pub async fn local_data_list_attachments(app: tauri::AppHandle) -> Result<Vec<Va
     }).collect())).await
 }
 
+#[derive(Deserialize)]
+pub struct BatchAttachmentInput {
+    key: String,
+    blob: Value,
+    metadata: Value,
+    mode: String,
+}
+
+impl DiskStore {
+    fn put_attachment(
+        &self,
+        next: &mut Snapshot,
+        item: BatchAttachmentInput,
+        created: &mut Vec<PathBuf>,
+    ) -> Result<bool> {
+        let BatchAttachmentInput {
+            key,
+            mut blob,
+            metadata,
+            mode,
+        } = item;
+        if key.is_empty() {
+            return Err("缺少原件标识".into());
+        }
+        let record = next
+            .attachments
+            .entry(key.clone())
+            .or_insert_with(|| json!({"key": key}));
+        if mode == "ifMissing" && !record["blob"].is_null() {
+            return Ok(false);
+        }
+        match mode.as_str() {
+            "supplement" => {
+                let hash = metadata["hash"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .ok_or("缺少附件哈希")?;
+                let mut item = metadata.as_object().ok_or("附件信息格式错误")?.clone();
+                let supplements = record
+                    .as_object_mut()
+                    .ok_or("附件信息格式错误")?
+                    .entry("supplements")
+                    .or_insert_with(|| json!([]))
+                    .as_array_mut()
+                    .ok_or("附件列表格式错误")?;
+                if supplements.iter().any(|v| v["hash"] == hash) {
+                    return Ok(false);
+                }
+                created.push(self.import_blob(&mut blob)?);
+                item.insert("blob".into(), blob);
+                supplements.push(Value::Object(item));
+            }
+            "replace" | "ifMissing" => {
+                created.push(self.import_blob(&mut blob)?);
+                if mode == "ifMissing" && metadata.get("kind").is_some() {
+                    for field in ["kind", "hash", "fields", "transactions"] {
+                        record[field] = metadata[field].clone();
+                    }
+                }
+                record["name"] = blob["name"].clone();
+                record["blob"] = blob;
+                record["savedAt"] = metadata["savedAt"].clone();
+            }
+            _ => return Err("未知原件操作".into()),
+        }
+        Ok(true)
+    }
+
+    fn put_attachments_batch(&mut self, items: Vec<BatchAttachmentInput>) -> Result<Vec<bool>> {
+        self.writable()?;
+        let mut next = self.current()?.clone();
+        let mut created = Vec::new();
+        let result = (|| {
+            let written = items
+                .into_iter()
+                .map(|item| self.put_attachment(&mut next, item, &mut created))
+                .collect::<Result<Vec<_>>>()?;
+            if !created.is_empty() {
+                self.commit(next)?;
+            }
+            Ok(written)
+        })();
+        if result.is_err() {
+            for path in created {
+                fs::remove_file(path).map_err(io)?;
+            }
+        }
+        result
+    }
+}
+
+#[tauri::command]
+pub async fn local_data_put_attachments_batch(
+    app: tauri::AppHandle,
+    items: Vec<BatchAttachmentInput>,
+) -> Result<Vec<bool>> {
+    access(app, move |s| s.put_attachments_batch(items)).await
+}
+
 #[tauri::command]
 pub async fn local_data_put_attachment(
     app: tauri::AppHandle,
@@ -726,60 +852,12 @@ pub async fn local_data_put_attachment(
     mode: String,
 ) -> Result<bool> {
     access(app, move |s| {
-        s.writable()?;
-        let mut next = s.current()?.clone();
-        let mut record = next
-            .attachments
-            .get(&key)
-            .cloned()
-            .unwrap_or(json!({"key":key}));
-        if mode == "ifMissing" && record.get("blob").is_some_and(|b| !b.is_null()) {
-            return Ok(false);
-        }
-        if mode == "supplement"
-            && record
-                .get("supplements")
-                .and_then(Value::as_array)
-                .is_some_and(|items| items.iter().any(|v| v["hash"] == metadata["hash"]))
-        {
-            return Ok(false);
-        }
-        let mut blob = blob;
-        s.import_blob(&mut blob)?;
-        if mode == "supplement" {
-            if metadata
-                .get("hash")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .is_none()
-            {
-                return Err("缺少附件哈希".into());
-            }
-            let mut item = metadata.as_object().ok_or("附件信息格式错误")?.clone();
-            item.insert("blob".into(), blob);
-            record
-                .as_object_mut()
-                .ok_or("附件信息格式错误")?
-                .entry("supplements")
-                .or_insert(json!([]))
-                .as_array_mut()
-                .ok_or("附件信息格式错误")?
-                .push(Value::Object(item));
-        } else if mode == "replace" || mode == "ifMissing" {
-            if mode == "ifMissing" && metadata.get("kind").is_some() {
-                for field in ["kind", "hash", "fields", "transactions"] {
-                    record[field] = metadata[field].clone();
-                }
-            }
-            record["name"] = blob["name"].clone();
-            record["blob"] = blob;
-            record["savedAt"] = metadata["savedAt"].clone();
-        } else {
-            return Err("未知原件操作".into());
-        }
-        next.attachments.insert(key, record);
-        s.commit(next)?;
-        Ok(true)
+        Ok(s.put_attachments_batch(vec![BatchAttachmentInput {
+            key,
+            blob,
+            metadata,
+            mode,
+        }])?[0])
     })
     .await
 }
@@ -791,7 +869,7 @@ pub async fn local_data_delete_attachments(app: tauri::AppHandle, keys: Vec<Stri
         for key in keys {
             next.attachments.remove(&key);
         }
-        let live = binary_refs(&next)?;
+        let live = attachment_refs(&next)?;
         s.commit(next)?;
         // Scan unreferenced files so a deletion that failed after the manifest
         // commit is retried successfully on the next cleanup operation.
@@ -920,6 +998,34 @@ mod tests {
         );
         store.commit(snapshot.clone()).unwrap();
         snapshot
+    }
+
+    #[test]
+    fn batch_commits_or_rolls_back_all_new_files() {
+        let workspace = Workspace::new();
+        let mut store = workspace.store();
+        populated(&mut store);
+        let item = |key: &str, data: &str| BatchAttachmentInput {
+            key: key.into(),
+            mode: "ifMissing".into(),
+            blob: json!({"dataBase64": data}),
+            metadata: json!({}),
+        };
+        let written = store
+            .put_attachments_batch(vec![item("a", "YQ=="), item("a", "!"), item("b", "Yg==")])
+            .unwrap();
+        assert_eq!(written, vec![true, false, true]);
+        let path = workspace.0.join("业务数据.json");
+        let manifest = fs::read(&path).unwrap();
+        let files = || fs::read_dir(workspace.0.join("blobs")).unwrap().count();
+        let count = files();
+        assert!(store
+            .put_attachments_batch(vec![item("c", "Yw=="), item("d", "!")])
+            .is_err());
+        assert_eq!(fs::read(path).unwrap(), manifest);
+        assert_eq!(files(), count);
+        assert!(store.get_record("c").unwrap().is_none());
+        validate_files(&workspace.0, store.current().unwrap(), true).unwrap();
     }
 
     #[test]

@@ -12,7 +12,7 @@
 
 import { ocrTextRegions } from './recognition-regions.ts';
 
-export interface OcrPage { dataUrl:string, pageIndex?:number }
+export interface OcrPage { dataUrl:string, pageIndex?:number, canvas?:HTMLCanvasElement }
 type OcrRegion = ReturnType<typeof ocrTextRegions>[number];
 type OnRegions = (regions: OcrRegion[]) => void;
 type OcrResult = Awaited<ReturnType<typeof import('@paddlejs-models/ocr').recognize>>;
@@ -88,9 +88,9 @@ function extractLines(res:OcrResult) {
   return [];
 }
 
-export function downscaleImageForOcr(source: HTMLImageElement, maxEdge = 1600) {
-  const width = source.naturalWidth || source.width;
-  const height = source.naturalHeight || source.height;
+export function downscaleImageForOcr(source: HTMLImageElement | HTMLCanvasElement, maxEdge = 1600) {
+  const width = ('naturalWidth' in source && source.naturalWidth) || source.width;
+  const height = ('naturalHeight' in source && source.naturalHeight) || source.height;
   const ratio = maxEdge / Math.max(width, height);
   if (!width || !height || ratio >= 1) return source;
   const canvas = document.createElement('canvas');
@@ -106,7 +106,7 @@ export function downscaleImageForOcr(source: HTMLImageElement, maxEdge = 1600) {
 
 // Paddle 1.2.4 的检测器和 OpenCV 裁剪共用内部画布，所有入口逐次推理。
 let inferenceQueue = Promise.resolve();
-function recognizeSource(source: HTMLCanvasElement | HTMLImageElement, onRegions?: OnRegions) {
+function infer(source: HTMLCanvasElement | HTMLImageElement, onRegions?: OnRegions) {
   const run = inferenceQueue.then(async () => {
     await initOcr();
     if (source instanceof HTMLCanvasElement) {
@@ -124,24 +124,25 @@ function recognizeSource(source: HTMLCanvasElement | HTMLImageElement, onRegions
   return run;
 }
 
-async function recognizeDataUrl(dataUrl:string, onRegions?:OnRegions) {
-  const image = await loadImage(dataUrl);
-  const input = downscaleImageForOcr(image);
+export async function recognizeSource(source: string | HTMLCanvasElement, onRegions?: OnRegions, maxEdge = 1600) {
+  const image = typeof source === 'string' ? await loadImage(source) : source;
+  const input = downscaleImageForOcr(image, maxEdge);
   try {
-    if (input !== image) image.removeAttribute('src');
-    return await recognizeSource(input, onRegions);
+    return await infer(input, onRegions);
   } finally {
     if (input !== image) input.width = input.height = 0;
-    image.removeAttribute('src');
+    if (typeof source === 'string') image.removeAttribute('src');
   }
 }
 
 export async function recognizePageRegion(page:OcrPage, crop: Pick<OcrRegion,'x'|'y'|'width'|'height'>, onPageRegions?:OnRegions) {
-  const image = await loadImage(page.dataUrl);
-  const left = Math.floor(crop.x * image.naturalWidth);
-  const top = Math.floor(crop.y * image.naturalHeight);
-  const width = Math.ceil((crop.x + crop.width) * image.naturalWidth) - left;
-  const height = Math.ceil((crop.y + crop.height) * image.naturalHeight) - top;
+  const image = page.canvas ?? await loadImage(page.dataUrl);
+  const w = image instanceof HTMLCanvasElement ? image.width : image.naturalWidth;
+  const h = image instanceof HTMLCanvasElement ? image.height : image.naturalHeight;
+  const left = Math.floor(crop.x * w);
+  const top = Math.floor(crop.y * h);
+  const width = Math.ceil((crop.x + crop.width) * w) - left;
+  const height = Math.ceil((crop.y + crop.height) * h) - top;
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -149,17 +150,17 @@ export async function recognizePageRegion(page:OcrPage, crop: Pick<OcrRegion,'x'
     const context = canvas.getContext('2d', { willReadFrequently: true });
     if (!context) throw Error('无法创建 OCR 裁剪画布');
     context.drawImage(image, left, top, width, height, 0, 0, width, height);
-    return await recognizeSource(canvas, onPageRegions && (regions => onPageRegions(regions.map(region => ({
+    return await infer(canvas, onPageRegions && (regions => onPageRegions(regions.map(region => ({
       ...region,
-      x: (left + region.x * width) / image.naturalWidth,
-      y: (top + region.y * height) / image.naturalHeight,
-      width: region.width * width / image.naturalWidth,
-      height: region.height * height / image.naturalHeight,
+      x: (left + region.x * width) / w,
+      y: (top + region.y * height) / h,
+      width: region.width * width / w,
+      height: region.height * height / h,
       page: page.pageIndex ?? 0,
     })))));
   } finally {
     canvas.width = canvas.height = 0;
-    image.removeAttribute('src');
+    if (!page.canvas) image.removeAttribute('src');
   }
 }
 
@@ -171,7 +172,7 @@ export async function recognizePages(pages:OcrPage[], onProgress?: (message:stri
   for (const [i,page] of pages.entries()) {
     if (onProgress) onProgress(`识别第 ${i + 1}/${pages.length} 页…`);
     try {
-      const lines = await recognizeDataUrl(page.dataUrl, onPageRegions ? regions => onPageRegions(regions.map(region => ({ ...region, page: page.pageIndex ?? i }))) : undefined);
+      const lines = await recognizeSource(page.canvas ?? page.dataUrl, onPageRegions ? regions => onPageRegions(regions.map(region => ({ ...region, page: page.pageIndex ?? i }))) : undefined);
       all.push(...lines);
     } catch (e) {
       failed.push({ page: i + 1, reason: String(e instanceof Error ? e.message : e) });

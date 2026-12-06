@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onDeactivated, ref, useTemplateRef } from "vue";
+import { computed, nextTick, onDeactivated, ref, useTemplateRef, watch } from "vue";
 import { Menu as UiMenu } from '@vuetify/v0';
 import { useEventListener } from '@vueuse/core';
 import { invoiceStore, invoiceActions, printUnits, selectInvoice } from "../invoiceStore.ts";
@@ -13,6 +13,18 @@ const pages = computed(() => {
   for (let i = 0; i < units.value.length; i += per) out.push(units.value.slice(i, i + per));
   return out;
 });
+
+const sheetGroup = ref(1);
+const sheetsPerGroup = 20;
+const groupCount = computed(() => Math.max(1, Math.ceil(pages.value.length / sheetsPerGroup)));
+watch(groupCount, count => { sheetGroup.value = Math.min(count, sheetGroup.value); });
+const firstSheet = computed(() => (sheetGroup.value - 1) * sheetsPerGroup);
+const visibleSheets = computed(() => pages.value.slice(firstSheet.value, firstSheet.value + sheetsPerGroup));
+watch(visibleSheets, sheets => {
+  for (const inv of new Set(sheets.flat().map(unit => unit.inv))) {
+    if (!inv.renderedPages.length) invoiceActions.ensurePreview(inv);
+  }
+}, { immediate: true });
 
 const sheetGrid=computed(()=>{
  const slotsOnPage=slots.value, first=slotsOnPage[0]!;
@@ -143,7 +155,12 @@ const menuItemCls = "flex items-center gap-2 px-2.5 py-1.5 text-sm rounded-md cu
         勾选发票后显示打印排版
       </div>
 
-      <div v-for="(page, pageIndex) in pages" :key="pageIndex" class="mb-3.5">
+      <nav v-if="groupCount > 1" aria-label="打印排版分页" class="flex items-center justify-center gap-3 mb-3">
+        <button class="btn" :disabled="sheetGroup === 1" @click="sheetGroup--">上一组</button>
+        <span>A4 第 {{ firstSheet + 1 }}–{{ firstSheet + visibleSheets.length }} 页 / 共 {{ pages.length }} 页</span>
+        <button class="btn" :disabled="sheetGroup >= groupCount" @click="sheetGroup++">下一组</button>
+      </nav>
+      <div v-for="(page, pageIndex) in visibleSheets" :key="firstSheet + pageIndex" class="mb-3.5">
         <div class="print-sheet w-full bg-white border border-line shadow-card" :style="sheetGrid">
           <UiMenu.Root v-for="(unit, unitIndex) in page" :key="`${unit.invId}-${unit.page}`">
             <UiMenu.Context class="contents">
@@ -179,7 +196,7 @@ const menuItemCls = "flex items-center gap-2 px-2.5 py-1.5 text-sm rounded-md cu
               </UiMenu.Content>
           </UiMenu.Root>
         </div>
-        <div class="mt-1 text-center text-ink-soft text-xs">A4 第 {{ pageIndex + 1 }} 页</div>
+        <div class="mt-1 text-center text-ink-soft text-xs">A4 第 {{ firstSheet + pageIndex + 1 }} 页</div>
       </div>
     </template>
   </section>

@@ -23,6 +23,15 @@ export class TauriFileStorageAdapter implements StorageAdapter {
     if (blob == null) return null
     return decodeFile(blob)
   }
+  async writeOriginalsBatch(items: { key: string; file: File }[]) {
+    const savedAt = new Date().toISOString()
+    const encoded = await Promise.all(items.map(async ({ key, file }) => ({
+      key, blob: await encodeFile(file), mode: 'ifMissing', metadata: { name: file.name, savedAt },
+    })))
+    const written = await invoke<boolean[]>('local_data_put_attachments_batch', { items: encoded })
+    if (written.length !== items.length) throw new Error('批量原件写入结果不完整')
+    return written
+  }
   async writeOriginal(key: string, file: File, mode: OriginalMode) {
     const blob = await encodeFile(file)
     return invoke<boolean>('local_data_put_attachment', { key, blob, mode,

@@ -22,42 +22,51 @@ function openCache() {
   return opening;
 }
 
-// 读、更新时间和淘汰均在同一读写事务里完成。存储不可用时仍正常识别。
-async function access<T>(sha256:string | undefined, value?: CachedOcr<T>):Promise<CachedOcr<T> | null> {
-  if (!sha256) return null;
+export async function getOcrCacheBatch<T = Record<string,unknown>>(hashes: string[]) {
+  const hits = new Map<string, CachedOcr<T>>();
+  if (!hashes.length) return hits;
   try {
     const db = await openCache();
-    return await new Promise<CachedOcr<T>|null>((resolve, reject) => {
-      const tx = db.transaction('results', 'readwrite');
-      const store = tx.objectStore('results');
-      const key = CACHE_VERSION + ':' + sha256;
-      let result:CachedOcr<T>|null = null;
-      tx.oncomplete = () => resolve(result);
-      tx.onabort = () => reject(tx.error);
-      if (value === undefined) {
-        const request = store.get(key);
-        request.onsuccess = () => {
-          result = request.result || null;
-          if (result) store.put({ ...result, ts: Date.now() });
-        };
-      } else {
-        store.put({ ...value, key, modelVersion: CACHE_VERSION, ts: Date.now() });
-        const count = store.count();
-        count.onsuccess = () => {
-          let excess = count.result - LIMIT;
-          if (excess <= 0) return;
-          const oldest = store.index('ts').openKeyCursor();
-          oldest.onsuccess = () => {
-            const cursor = oldest.result;
-            if (!cursor) return;
-            store.delete(cursor.primaryKey);
-            if (--excess > 0) cursor.continue();
-          };
-        };
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction('results', 'readonly');
+      for (const hash of new Set(hashes.filter(Boolean))) {
+        const request = tx.objectStore('results').get(CACHE_VERSION + ':' + hash);
+        request.onsuccess = () => { if (request.result) hits.set(hash, request.result); };
       }
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error);
     });
-  } catch { return null; }
+  } catch { hits.clear(); }
+  return hits;
 }
 
-export const getOcrCache = <T = Record<string,unknown>>(sha256:string|undefined) => access<T>(sha256);
-export const putOcrCache = <T>(sha256:string|undefined, result:CachedOcr<T>) => access(sha256, result);
+export async function putOcrCacheBatch<T>(items: { sha256:string; result:CachedOcr<T> }[]) {
+  if (!items.length) return;
+  try {
+    const db = await openCache();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction('results', 'readwrite');
+      const store = tx.objectStore('results');
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error);
+      for (const { sha256, result } of items) {
+        if (sha256) store.put({ ...result, key: CACHE_VERSION + ':' + sha256, modelVersion: CACHE_VERSION, ts: Date.now() });
+      }
+      const count = store.count();
+      count.onsuccess = () => {
+        let excess = count.result - LIMIT;
+        if (excess <= 0) return;
+        const oldest = store.index('ts').openKeyCursor();
+        oldest.onsuccess = () => {
+          const cursor = oldest.result;
+          if (!cursor) return;
+          store.delete(cursor.primaryKey);
+          if (--excess > 0) cursor.continue();
+        };
+      };
+    });
+  } catch { /* 缓存不可用时仍可识别 */ }
+}
+
+export const getOcrCache = <T = Record<string,unknown>>(sha256:string|undefined) => sha256 ? getOcrCacheBatch<T>([sha256]).then(hits => hits.get(sha256) ?? null) : Promise.resolve(null);
+export const putOcrCache = <T>(sha256:string|undefined, result:CachedOcr<T>) => putOcrCacheBatch(sha256 ? [{ sha256, result }] : []);

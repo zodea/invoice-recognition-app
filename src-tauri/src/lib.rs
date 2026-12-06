@@ -213,6 +213,7 @@ pub fn run() {
             local_data::local_data_get_attachment,
             local_data::local_data_list_attachments,
             local_data::local_data_put_attachment,
+            local_data::local_data_put_attachments_batch,
             local_data::local_data_delete_attachments,
             local_data::local_data_backup,
             local_data::local_data_prepare_restore,

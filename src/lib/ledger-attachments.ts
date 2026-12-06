@@ -1,4 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
+import { BrowserStorageAdapter } from '../storage/browser.ts'
+import { TauriFileStorageAdapter } from '../storage/file.ts'
+import { mapConcurrent } from './fileIntake.ts'
 import * as legacy from './legacy-ledger-attachments.ts'
 import type { FileMetadata } from './legacy-ledger-attachments.ts'
 import { isTauri } from './platform.ts'
@@ -43,6 +46,43 @@ async function put(key:string, file:File, mode:OriginalMode|'supplement', metada
 export const saveLedgerAttachment = (key:string,file:File) => put(key,file,'replace')
 export const saveLedgerAttachmentIfMissing = (key:string,file:File,metadata:FileMetadata={}) => put(key,file,'ifMissing',metadata)
 export const appendInvoiceSupplement = (key:string,file:File,metadata:FileMetadata) => put(key,file,'supplement',metadata)
+
+export async function saveLedgerAttachmentsIfMissingBatch(items: { key: string; file: File }[]) {
+  const saved = new Set<string>(), skipped = new Set<string>(), errors = new Map<string, string>()
+  const unique = new Map<string, typeof items[number]>()
+  for (const item of items) if (!unique.has(item.key)) unique.set(item.key, item)
+  if (!unique.size) return { saved, skipped, errors }
+  let finish: (() => void) | undefined
+  const message = (error: unknown) => error instanceof Error ? error.message : String(error)
+  try {
+    finish = beginFileWrite()
+    const existing = new Set(await listLedgerAttachmentKeys())
+    const missing = []
+    for (const item of unique.values()) {
+      if (existing.has(item.key)) skipped.add(item.key)
+      else missing.push(item)
+    }
+    const remote = remoteAttachments()
+    if (isTauri() && !remote) {
+      const adapter = new TauriFileStorageAdapter()
+      for (let start = 0; start < missing.length; start += 16) {
+        const chunk = missing.slice(start, start + 16)
+        try {
+          const results = await adapter.writeOriginalsBatch(chunk)
+          chunk.forEach(({key}, i) => (results[i] ? saved : skipped).add(key))
+        } catch (error) { for (const { key } of chunk) errors.set(key, message(error)) }
+      }
+    } else {
+      const adapter = remote ?? new BrowserStorageAdapter()
+      await mapConcurrent(missing, 4, async ({ key, file }) => {
+        try { (await adapter.writeOriginal(key, file, 'ifMissing') ? saved : skipped).add(key) }
+        catch (error) { errors.set(key, message(error)) }
+      })
+    }
+  } catch (error) { for (const key of unique.keys()) errors.set(key, message(error)) }
+  finally { finish?.() }
+  return { saved, skipped, errors }
+}
 
 export async function deleteUnusedLedgerAttachments(keys:string[], isReferenced:(key:string)=>boolean) {
   const remote = remoteAttachments()
