@@ -1,46 +1,65 @@
 <script setup lang="ts">
-import { computed } from 'vue';
-import { CONTACT_FIELDS, IMPORT_FIELDS, INVOICE_FIELDS, supplierFields } from '../lib/supplier-schema.ts';
-import type { Supplier, SupplierTextField } from '../lib/supplier-types.ts';
+import { computed } from 'vue'
+import { formatMoney } from '../lib/format'
+import { CONTACT_FIELDS, IMPORT_FIELDS, INVOICE_FIELDS, supplierFields } from '../lib/supplier-schema'
+import type { Supplier, SupplierTextField } from '../lib/supplier-types'
 
-const props = defineProps<{ supplier: Supplier }>();
+interface CoopStats {
+  totalInvoiced: number
+  totalPaid: number
+  unpaidBalance: number
+  netBalance: number
+  deliveryTotal: number
+  purchaseTotal: number
+}
+const props = defineProps<{ supplier: Supplier; coopStats?: CoopStats }>()
+type Field = readonly [SupplierTextField | 'aliases' | 'status', string]
 
-const taxAndBank: SupplierTextField[] = ['taxNo', 'invoiceName', 'bank', 'bankAccount', 'invoiceAddress', 'phone'];
-const wideFields = new Set(['address', 'location', 'business', 'note', 'invoiceAddress', 'bank', 'otherNote', 'aliases']);
-const sections = computed(() => {
-  const record = props.supplier;
-  const basic = supplierFields(record.type).filter(field => field.key !== 'name').map(({ key, label }) => [key, label] as const);
-  const invoice = taxAndBank.map(key => INVOICE_FIELDS.find(([field]) => field === key)!);
-  const known = new Set<string>(['type', 'name', 'aliases', 'project', ...basic.map(([key]) => key), ...CONTACT_FIELDS.map(([key]) => key), ...taxAndBank]);
-  const extra = IMPORT_FIELDS.filter(([key]) => key !== 'aliases' && !known.has(key) && String(record[key] ?? '').trim());
-  return [
-    { title: '基础信息', fields: [...basic, ['project', '档案工地'] as const] },
-    { title: '开票与收款信息', fields: invoice },
-    { title: '联系人', fields: CONTACT_FIELDS },
-    { title: '补充资料', fields: [
-      ...extra,
-      ...((record.aliases || []).length ? [['aliases', '识别别名'] as const] : []),
-    ] },
-  ].filter(section => section.fields.length).map(section => ({
-    title: section.title,
-    fields: section.fields.map(([key, label]) => ({
-      key,
-      label,
-      wide: wideFields.has(key),
-      value: key === 'aliases' ? (record.aliases || []).join('、') : String(record[key] ?? '').trim(),
-    })),
-  }));
-});
+const basicFields = computed<Field[]>(() => [
+  ['type', '业务类型'], ...supplierFields(props.supplier.type).map(({ key, label }) => [key, label] as const),
+  ['project', '档案工地'], ['status', '档案状态'],
+])
+const extraFields = computed<Field[]>(() => {
+  const known = new Set([...basicFields.value, ...CONTACT_FIELDS, ...INVOICE_FIELDS].map(([key]) => key))
+  return IMPORT_FIELDS.filter(([key]) => !known.has(key) && value(key)).map(([key, label]) => [key, label])
+})
+const sections = computed(() => [
+  { title: '基础信息', label: '基础信息', fields: basicFields.value },
+  { title: '联系人信息', label: '联系人', fields: CONTACT_FIELDS },
+  { title: '开票与收款信息', label: '开票与收款信息', fields: INVOICE_FIELDS },
+])
+function value(key: Field[0]) {
+  return key === 'aliases' ? (props.supplier.aliases ?? []).join('、') : String(props.supplier[key] ?? '').trim()
+}
+const figures = [
+  ['totalInvoiced', '累计收票金额', 'text-brand'], ['totalPaid', '累计付款金额', 'text-ok'],
+  ['unpaidBalance', '应付余额', 'text-warn'], ['deliveryTotal', '送货单合计', 'text-brand'],
+  ['purchaseTotal', '手记采购合计', 'text-brand'],
+] as const
 </script>
 
 <template>
-  <div class="supplier-profile">
-    <section v-for="section in sections" :key="section.title" class="panel profile-section" :aria-label="section.title">
-      <h3 class="profile-title">{{ section.title }}</h3>
-      <dl class="profile-fields">
-        <div v-for="field in section.fields" :key="field.key" :class="{ 'profile-wide': field.wide }">
-          <dt>{{ field.label }}</dt>
-          <dd :class="{ 'profile-empty': !field.value }">{{ field.value || '未填写' }}</dd>
+  <div class="grid gap-3">
+    <section v-for="section in sections" :key="section.title" class="profile-card" :aria-label="section.label">
+      <h3>{{ section.title }}</h3>
+      <dl class="grid grid-cols-3 lt-md:grid-cols-2 lt-sm:grid-cols-1 gap-x-6 gap-y-4">
+        <div v-for="[key, label] in section.fields" :key="key">
+          <dt>{{ label }}</dt><dd>{{ value(key) || '--' }}</dd>
+        </div>
+      </dl>
+      <dl v-if="section.title === '基础信息' && extraFields.length" aria-label="补充资料"
+        class="mt-4 grid grid-cols-3 lt-md:grid-cols-2 lt-sm:grid-cols-1 gap-x-6 gap-y-4 border-t border-line pt-4">
+        <div v-for="[key, label] in extraFields" :key="key">
+          <dt>{{ label }}</dt><dd>{{ value(key) }}</dd>
+        </div>
+      </dl>
+    </section>
+    <section v-if="coopStats" class="profile-card" aria-label="往期合作情况">
+      <h3>往期合作情况</h3>
+      <dl class="grid grid-cols-3 lt-md:grid-cols-2 lt-sm:grid-cols-1 gap-x-6 gap-y-4">
+        <div v-for="[key, label, color] in figures" :key="key">
+          <dt>{{ label }}</dt><dd><strong class="ui-money text-lg" :class="color">¥ {{ formatMoney(coopStats[key]) }}</strong></dd>
+          <small v-if="key === 'unpaidBalance' && coopStats.netBalance < 0" class="text-ok">超付 ¥ {{ formatMoney(-coopStats.netBalance) }}</small>
         </div>
       </dl>
     </section>
@@ -48,17 +67,8 @@ const sections = computed(() => {
 </template>
 
 <style scoped>
-.supplier-profile { display: grid; grid-template-columns: 1fr 1fr; align-items: start; gap: 12px; margin-bottom: 12px; }
-.profile-section { padding: 14px; min-width: 0; }
-.profile-section:first-child { grid-row: span 2; }
-.profile-title { margin: 0 0 12px; font-size: 14px; font-weight: 700; }
-.profile-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px 16px; margin: 0; }
-.profile-fields dt, .profile-empty { opacity: .7; }
-.profile-fields dt { font-size: 12px; }
-.profile-fields dd { margin: 3px 0 0; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
-.profile-wide { grid-column: 1 / -1; }
-@media (max-width: 700px) {
-  .supplier-profile { grid-template-columns: minmax(0, 1fr); }
-  .profile-section:first-child { grid-row: auto; }
-}
+.profile-card { min-width: 0; border: 1px solid #e5e7eb; border-radius: 10px; padding: 16px 20px; background: #fff; }
+.profile-card h3 { margin: 0 0 16px; color: #1e293b; font-size: 14px; font-weight: 600; }
+.profile-card dt { color: #64748b; font-size: 12px; }
+.profile-card dd { margin: 4px 0 0; color: #0f172a; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 </style>

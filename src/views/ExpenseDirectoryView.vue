@@ -1,5 +1,9 @@
 <script setup lang="ts">
 import UiTabs from '../components/ui/UiTabs.vue'
+import SiteReconciliationOverview from '../components/SiteReconciliationOverview.vue'
+import { summarizeBuyerReconciliation, summarizeSiteReconciliation } from '../lib/site-reconciliation'
+import { paymentInvoiceLinkStore } from '../lib/payment-invoice-links'
+import { supplierStore } from '../lib/supplier-directory'
 import { renameArchiveEntry } from '../lib/archive-cascade.ts';
 import { collectExpenseSummarySources } from '../lib/ledger-metrics.ts';
 import type { ExpenseBasis } from '../lib/payment-invoice-links.ts';
@@ -18,16 +22,18 @@ import { archiveKinds } from '../lib/directory-merge.ts';
 import type {DirectoryKind} from '../lib/expense-types';
 import type {ArchiveGroup,ArchiveStats,ExpenseSource,RecordsMode,SummaryGroup} from '../components/expense-presentation';
 const emit=defineEmits<{'inspect-buyers':[]}>();
-const tab = ref('summary'), bySeller = ref(false), groupBy = ref('both'), projectFilter = ref(''), allocationFilter = ref('');
+const tab = ref('overview'), bySeller = ref(false), groupBy = ref('both'), projectFilter = ref(''), allocationFilter = ref('');
+const tabs = [
+  { value: 'overview', label: '工地对账总览' }, { value: 'projects', label: '工地档案' },
+  { value: 'buyers', label: '购买方公司' }, { value: 'aliases', label: '费用汇总与别名' },
+];
 const recordsOpen = ref(false), recordsMode=ref<RecordsMode>('archives');
 const { confirmation, requestConfirmation, answerConfirmation } = useConfirmation();
 const archiveCount = computed(() => (Object.keys(archiveKinds) as DirectoryKind[]).reduce((count, key) => count + directory[key].length, 0));
 const displayKinds = { ...archiveKinds, aliases: '别名' };
 const buyerGroup = computed<ArchiveGroup[]>(() => [{ kind: 'buyers', label: '购买方', names: directory.buyers }]);
-const siteGroups = computed<ArchiveGroup[]>(() => [
-  { kind: 'projects', label: '工地', names: directory.projects },
-  { kind: 'allocations', label: '费用归属', names: directory.allocations },
-]);
+const projectGroup = computed<ArchiveGroup[]>(() => [{ kind: 'projects', label: '工地', names: directory.projects }]);
+const allocationGroup = computed<ArchiveGroup[]>(() => [{ kind: 'allocations', label: '费用归属', names: directory.allocations }]);
 function showRecords(mode:RecordsMode) { recordsMode.value = mode; recordsOpen.value = true; }
 
 function add(kind:DirectoryKind, value:string) {
@@ -71,6 +77,25 @@ const resolvers = {
   resolveBuyer: (name: string) => resolveArchiveName('buyers', name),
   resolveProject: (name: string) => resolveArchiveName('projects', name),
 };
+const reconciliation = computed(() => summarizeSiteReconciliation(invoiceStore.ledger, paymentStore.rows, paymentInvoiceLinkStore.rows, {
+  ...resolvers, suppliers: supplierStore.list, journals: dailyJournalStore.rows,
+}));
+const siteFigures = computed(() => {
+  const rows = reconciliation.value.sites;
+  const active = new Set(rows.map(row => row.project));
+  return [...rows, ...directory.projects.filter(project => !active.has(project)).map(project => ({
+    project, invoiced: 0, paid: 0, unpaid: 0, netBalance: 0, progressPct: 0,
+  }))];
+});
+const buyerFigures = computed(() => {
+  const rows = summarizeBuyerReconciliation(invoiceStore.ledger, paymentStore.rows, paymentInvoiceLinkStore.rows, {
+    ...resolvers, journals: dailyJournalStore.rows,
+  });
+  const active = new Set(rows.map(row => row.buyer));
+  return [...rows, ...directory.buyers.filter(buyer => !active.has(buyer)).map(buyer => ({
+    buyer, invoiceCount: 0, invoiced: 0, validTax: 0, paid: 0, unpaid: 0, netBalance: 0, progressPct: 0,
+  }))];
+});
 const entries = computed(() => sources.value.map(row => row.entry));
 const groups = computed(() => expenseSummary(entries.value, false, { ...resolvers, groupBy: 'both' }));
 function optionsFor(key:'project'|'allocation', configured:string[]) {
@@ -141,9 +166,60 @@ const stats=computed<ArchiveStats>(() => {
           <button type="button" class="ui-btn" @click="showRecords('trash')">回收站（{{ directory.deletedArchives.length }}）</button>
         </div>
       </header>
-      <UiTabs v-model="tab" label="基础档案视图" :items="[{value:'summary',label:'费用汇总分析'},{value:'archives',label:'档案与别名维护'}]">
+      <UiTabs v-model="tab" label="基础档案视图" :items="tabs">
         <template #default="{item}">
-        <template v-if="item.value === 'summary'">
+        <!-- UiTabs 保留所有面板，只挂载当前业务表。旧档案和汇总视图键仍可定位到对应内容。 -->
+        <template v-if="item.value === tab || item.value === 'archives' || item.value === 'summary'">
+        <SiteReconciliationOverview v-if="item.value === 'overview'" :summary="reconciliation" />
+        <div v-else-if="item.value === 'projects' || item.value === 'archives'" class="grid min-w-0 gap-4 py-4">
+          <ExpenseArchiveCard title="工地档案" :groups="projectGroup" :stats="stats" @add="add" @remove="remove" @rename="rename" />
+          <section aria-label="各工地收付情况">
+            <h2 class="mb-2 text-sm font-semibold">各工地收付情况</h2>
+            <ul class="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+              <li v-for="row in siteFigures" :key="row.project" class="ui-section p-4">
+                <h3 class="mb-3 break-words text-sm font-semibold">{{ row.project }}</h3>
+                <dl class="grid grid-cols-3 gap-2 text-xs">
+                  <div><dt>累计开票</dt><dd class="figure text-brand">{{ formatMoney(row.invoiced) }}</dd></div>
+                  <div><dt>累计实付</dt><dd class="figure text-ok">{{ formatMoney(row.paid) }}</dd></div>
+                  <div><dt>待付余额</dt><dd class="figure text-warn">{{ formatMoney(row.unpaid) }}</dd></div>
+                </dl>
+                <div class="mt-4 flex items-center gap-2">
+                  <div class="progress-track" aria-hidden="true"><i :style="{ width: Math.max(0, Math.min(100, row.progressPct)) + '%' }" /></div>
+                  <small class="text-ink-soft">已付 {{ row.invoiced > 0 ? row.progressPct + '%' : '--' }}</small>
+                </div>
+                <small v-if="row.netBalance < 0" class="text-ok">超付 ¥ {{ formatMoney(-row.netBalance) }}</small>
+              </li>
+            </ul>
+            <p v-if="!siteFigures.length" class="ui-section py-5 text-sm text-ink-soft">暂无工地档案或收付记录。</p>
+          </section>
+        </div>
+        <div v-else-if="item.value === 'buyers'" class="grid min-w-0 gap-4 py-4">
+          <ExpenseArchiveCard title="购买方公司" :groups="buyerGroup" :stats="stats" @add="add" @remove="remove" @rename="rename">
+            <template #actions><button type="button" class="ui-btn-sm" :disabled="!directory.buyers.length" @click="emit('inspect-buyers')">排查台账购买方</button></template>
+          </ExpenseArchiveCard>
+          <section class="ui-panel overflow-hidden" aria-label="购买方收票与付款汇总">
+            <header class="ui-section-header px-4 py-3"><h2 class="text-sm font-semibold">购买方收票与付款汇总</h2><small class="text-ink-soft">金额单位：元</small></header>
+            <div class="overflow-x-auto">
+              <table class="directory-table">
+                <thead><tr><th>购买方公司</th><th class="numeric">发票数</th><th class="numeric">累计开票</th><th class="numeric">有效税额</th><th class="numeric">累计实付</th><th class="numeric">待付余额</th><th>付款进度</th></tr></thead>
+                <tbody><tr v-for="row in buyerFigures" :key="row.buyer">
+                  <td>{{ row.buyer }}</td><td class="numeric">{{ row.invoiceCount }}</td><td class="numeric">{{ formatMoney(row.invoiced) }}</td>
+                  <td class="numeric">{{ formatMoney(row.validTax) }}</td><td class="numeric text-ok">{{ formatMoney(row.paid) }}</td>
+                  <td class="numeric">{{ formatMoney(row.unpaid) }}<small v-if="row.netBalance < 0" class="block text-ok">超付 {{ formatMoney(-row.netBalance) }}</small></td>
+                  <td><div class="flex items-center gap-2">
+                    <div class="progress-track min-w-12" aria-hidden="true"><i :style="{ width: Math.max(0, Math.min(100, row.progressPct)) + '%' }" /></div>
+                    <span class="ui-money text-xs">{{ row.invoiced > 0 ? row.progressPct + '%' : '--' }}</span>
+                  </div></td>
+                </tr><tr v-if="!buyerFigures.length"><td colspan="7" class="py-6 text-center text-ink-soft">暂无购买方档案或收付记录。</td></tr></tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+        <div v-else class="grid min-w-0 gap-4 py-4">
+          <div v-if="item.value === 'aliases'" class="grid gap-4 lg:grid-cols-2">
+            <ExpenseArchiveCard title="费用归属" :groups="allocationGroup" :stats="stats" @add="add" @remove="remove" @rename="rename" />
+            <ExpenseAliasCard :stats="stats" />
+          </div>
           <section class="ui-panel overflow-hidden" aria-label="费用汇总">
             <header class="ui-section-header flex-wrap">
               <h2 class="text-sm font-semibold">费用汇总清单</h2>
@@ -189,15 +265,7 @@ const stats=computed<ArchiveStats>(() => {
               </table>
             </div>
           </section>
-        </template>
-        <template v-else>
-          <div class="grid grid-cols-1 gap-3 lg:grid-cols-3">
-            <ExpenseArchiveCard title="购买方公司" :groups="buyerGroup" :stats="stats" @add="add" @remove="remove" @rename="rename">
-              <template #actions><button type="button" class="ui-btn-sm" :disabled="!directory.buyers.length" @click="emit('inspect-buyers')">排查台账购买方</button></template>
-            </ExpenseArchiveCard>
-            <ExpenseArchiveCard title="使用工地与归属" :groups="siteGroups" :stats="stats" @add="add" @remove="remove" @rename="rename" />
-            <ExpenseAliasCard :stats="stats" />
-          </div>
+        </div>
         </template>
         </template>
       </UiTabs>
@@ -206,6 +274,10 @@ const stats=computed<ArchiveStats>(() => {
 </template>
 
 <style scoped>
+.figure { margin-top: 4px; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.progress-track { flex: 1; height: 6px; overflow: hidden; border-radius: 4px; background: #e2e8f0; }
+.progress-track i { display: block; height: 100%; background: #047857; }
+:deep([role="tablist"]) { overflow-x: auto; white-space: nowrap; }
 .directory-table-wrap { overflow: auto; max-height: calc(100dvh - 215px); min-height: 260px; outline: none; }
 .directory-table { width: 100%; min-width: 820px; border-collapse: separate; border-spacing: 0; text-align: left; white-space: nowrap; font-size: 13px; }
 .directory-table th, .directory-table td { padding: 8px 14px; height: 38px; border-bottom: 1px solid #eef0f3; vertical-align: middle; }
