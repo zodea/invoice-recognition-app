@@ -1,26 +1,36 @@
 ﻿[CmdletBinding(DefaultParameterSetName='Run')]
 param(
-    [string]$DataDir = (Join-Path $PSScriptRoot '..\..\数据'),
+    [string]$DataDir = '',
     [ValidateRange(1, 65535)][int]$Port = 18765,
     [Parameter(Mandatory, ParameterSetName='Install')][switch]$InstallStartup,
     [Parameter(Mandatory, ParameterSetName='Uninstall')][switch]$UninstallStartup
 )
 
 $ErrorActionPreference = 'Stop'
-$projectDir = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$dataPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DataDir)
-$startupDir = [Environment]::GetFolderPath('Startup')
-$shortcutPath = Join-Path $startupDir '送货单发票同步服务.lnk'
-
-if ($UninstallStartup) {
-    if (Test-Path -LiteralPath $shortcutPath) { Remove-Item -LiteralPath $shortcutPath }
-    Write-Host '已取消登录 Windows 时启动同步服务。'
-    return
+$scriptRoot = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
+if ([string]::IsNullOrWhiteSpace($DataDir)) {
+    $DataDir = Join-Path $scriptRoot '..\..\数据'
 }
-if ($InstallStartup) {
+$projectDir = [IO.Path]::GetFullPath((Join-Path $scriptRoot '..'))
+$dataPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DataDir)
+
+if ($UninstallStartup -or $InstallStartup) {
+    $startupDir = [Environment]::GetFolderPath('Startup')
+    if ([string]::IsNullOrWhiteSpace($startupDir)) {
+        throw '无法获取当前用户的 Windows 启动目录。'
+    }
+    $shortcutPath = Join-Path $startupDir '送货单发票同步服务.lnk'
+
+    if ($UninstallStartup) {
+        if (Test-Path -LiteralPath $shortcutPath) { Remove-Item -LiteralPath $shortcutPath }
+        Write-Host '已取消登录 Windows 时启动同步服务。'
+        return
+    }
+
+    $scriptPath = if ($PSCommandPath) { $PSCommandPath } else { $MyInvocation.MyCommand.Path }
     $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcutPath)
-    $shortcut.TargetPath = Join-Path $PSHOME 'powershell.exe'
-    $shortcut.Arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -DataDir "{1}" -Port {2}' -f $PSCommandPath, (Join-Path $dataPath '.'), $Port
+    $shortcut.TargetPath = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+    $shortcut.Arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -DataDir "{1}" -Port {2}' -f $scriptPath, (Join-Path $dataPath '.'), $Port
     $shortcut.WorkingDirectory = $projectDir
     $shortcut.WindowStyle = 7
     $shortcut.Save()

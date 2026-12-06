@@ -1,8 +1,12 @@
+import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
 import * as fs from 'node:fs'
 import http from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { pathToFileURL } from 'node:url'
 import { afterEach, expect, it, vi } from 'vitest'
 import { HttpStorageAdapter } from '../../src/storage/http'
 
@@ -13,9 +17,13 @@ const { createSyncServer }: { createSyncServer: (options: Options) => http.Serve
 
 const servers = new Set<http.Server>()
 const roots: string[] = []
-function workspace() {
-  const root = fs.mkdtempSync(path.join(fs.realpathSync(tmpdir()), 'shd-sync-test-'))
+function tempRoot(parent = fs.realpathSync(tmpdir())) {
+  const root = fs.mkdtempSync(path.join(parent, 'shd-sync-test-'))
   roots.push(root)
+  return root
+}
+function workspace() {
+  const root = tempRoot()
   const dirs = { dataDir: path.join(root, '数据'), distDir: path.join(root, 'dist') }
   for (const dir of Object.values(dirs)) fs.mkdirSync(dir)
   fs.writeFileSync(path.join(dirs.distDir, 'index.html'), '<html>同步应用</html>')
@@ -55,6 +63,83 @@ function fnv(bytes: Buffer) {
   return bytes.reduce((v, b) => BigInt.asUintN(64, (v ^ BigInt(b)) * 1099511628211n), 14695981039346656037n)
     .toString(16).padStart(16, '0')
 }
+
+const startupScript = new URL('../../scripts/start-sync-server.ps1', import.meta.url)
+
+it('启动脚本保留 UTF-8 BOM，参数默认值不读取 $PSScriptRoot', () => {
+  const bytes = fs.readFileSync(startupScript)
+  expect(bytes.subarray(0, 3)).toEqual(Buffer.from([0xEF, 0xBB, 0xBF]))
+  const paramBlock = bytes.toString('utf8').match(/^param\([\s\S]*?^\)/m)?.[0]
+  expect(paramBlock).toBeDefined()
+  expect(paramBlock).not.toMatch(/\$PSScriptRoot\b/i)
+})
+
+it.skipIf(process.platform !== 'win32').each([
+  { mode: '显式指定 -DataDir', explicit: true },
+  { mode: '省略 -DataDir', explicit: false },
+])('Windows PowerShell 5.1 启动同步服务（$mode）', { timeout: 20_000 }, async ({ explicit }) => {
+  const temp = new URL('../../.tmp/', import.meta.url)
+  fs.mkdirSync(temp, { recursive: true })
+  const root = tempRoot(fs.realpathSync(temp))
+  const project = path.join(root, 'source-stable')
+  const script = path.join(project, 'scripts', 'start-sync-server.ps1')
+  const dataDir = path.join(root, explicit ? '指定数据目录' : '数据')
+  // Keep the real script and server entry point in an isolated project with a prebuilt index.
+  fs.mkdirSync(path.dirname(script), { recursive: true })
+  fs.mkdirSync(path.join(project, 'dist'))
+  fs.copyFileSync(startupScript, script)
+  fs.cpSync(new URL('../../server/', import.meta.url), path.join(project, 'server'), { recursive: true })
+  fs.copyFileSync(new URL('../../package.json', import.meta.url), path.join(project, 'package.json'))
+  fs.writeFileSync(path.join(project, 'dist', 'index.html'), '<meta name="storage-api-base" content="/api/v1">')
+  // Let the server close its data lock before PowerShell exits and the fixture is removed.
+  const shutdownModule = path.join(root, 'shutdown.mjs')
+  fs.writeFileSync(shutdownModule, `
+process.stdin.once('end', () => {
+  if (!process.emit('SIGTERM')) process.exit(0)
+})
+process.stdin.resume()
+setTimeout(() => process.exit(1), 15_000).unref()
+`)
+
+  const reservation = http.createServer()
+  const url = new URL(await listen(reservation))
+  await close(reservation)
+  const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+    explicit ? '.\\scripts\\start-sync-server.ps1' : script,
+    ...(explicit ? ['-DataDir', dataDir] : []),
+    '-Port', url.port,
+  ], {
+    cwd: explicit ? project : root,
+    env: { ...process.env, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import=${pathToFileURL(shutdownModule)}` },
+    windowsHide: true,
+  })
+  let output = ''
+  let spawnError: Error | undefined
+  child.once('error', (error) => { spawnError = error })
+  for (const stream of [child.stdout, child.stderr]) {
+    stream.setEncoding('utf8').on('data', chunk => { output += chunk })
+  }
+
+  try {
+    const deadline = Date.now() + 10_000
+    while (!output.includes(url.origin) && !spawnError && child.exitCode === null && child.signalCode === null && Date.now() < deadline) {
+      await delay(50)
+    }
+    if (spawnError) throw spawnError
+    expect(output).toContain(url.origin)
+    const response = await fetch(new URL('/api/v1/health', url), { signal: AbortSignal.timeout(2_000) })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ ok: true })
+    expect(fs.existsSync(path.join(dataDir, '同步服务配置.json'))).toBe(true)
+  } finally {
+    if (child.pid && child.exitCode === null && child.signalCode === null) {
+      const closed = once(child, 'close', { signal: AbortSignal.timeout(5_000) })
+      child.stdin.end()
+      const [code] = await closed
+      expect(code, output).toBe(0)
+    }
+  }
+})
 
 it('从 404 迁移真实适配器，备份和清单均可按 Rust 格式逐字节读取，重启后可写', async () => {
   const app = await boot()
