@@ -1,5 +1,6 @@
 import type { Supplier, SupplierName, SupplierPurchase, SupplierPayment } from './supplier-types.ts';
 import type { DeliveryNote } from '../types/domain.ts';
+import { normalizeCompanyEntity } from './entity-resolver.ts';
 import { appStorage } from './app-storage.ts';
 // 分供方（供应商）资料库：公司全称、简称/别名、税号、开户行、银行账号、联系人等。
 // 本地持久化（桌面版使用便携数据目录）；提供 名称归一化 + 模糊匹配，
@@ -57,7 +58,16 @@ export function loadSuppliers(): Supplier[] {
 
 export const supplierStore = reactive({ list: loadSuppliers() });
 export function saveSuppliers(list: Supplier[]) {
-  const next = [...(list || [])];
+  const previousNames = new Map(supplierStore.list.map(row => [row.id, row.name]));
+  const renamed = new Map<string, string>();
+  for (const row of list) {
+    const previous = previousNames.get(row.id);
+    if (previous && previous !== row.name) renamed.set(previous, row.name);
+  }
+  const next = list.map(row => {
+    const parent = row.parentSupplier && renamed.get(row.parentSupplier);
+    return parent ? { ...row, parentSupplier: parent } : row;
+  });
   storageSet(JSON.stringify(next));
   supplierStore.list = next;
 }
@@ -65,11 +75,7 @@ export function saveSuppliers(list: Supplier[]) {
 // —— 名称归一化：全半角(NFKC)、去所有空白、去尾部 (1)/（2）序号、去常见公司后缀 ——
 // 「兆鑫建 材」->「兆鑫建材」；「佛山市智道建筑材料有限公司(1)」->「佛山市智道建筑材料有限公司」
 export function normalizeCompanyName(s: unknown) {
-  return String(s || "")
-    .normalize("NFKC")
-    .replace(/\s+/g, "")
-    .replace(/[（(]\s*\d+\s*[）)]\s*$/g, "")
-    .toLowerCase();
+  return normalizeCompanyEntity(s);
 }
 
 // 比对用的“核心名”：在归一化之上再去掉 省市区前缀常见字 和 公司后缀，

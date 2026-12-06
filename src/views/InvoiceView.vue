@@ -5,6 +5,7 @@ import { receiptType } from '../lib/invoice-intake.ts'
 import type { CurrentInvoice, InvoiceSourceWorkbook } from '../lib/invoice-ui-types.ts'
 import { errorText } from '../lib/invoice-ui-types.ts'
 import { invoiceStore, invoiceActions, invoiceSummary, sortedInvoices, buyerOptions, docTypeOptions, selectInvoice } from "../invoiceStore.ts";
+import { resolveArchiveName } from '../lib/expense-directory.ts';
 import { matchesBuyerCheck } from '../lib/invoice-buyer-check.ts';
 import { workspaceInvoiceStatus } from '../lib/invoice-workspace-status.ts';
 import { matchInvoiceFiles } from '../lib/invoiceFileMatcher.ts';
@@ -140,7 +141,7 @@ const filtered = computed(() => sortedInvoices().filter(({ inv }) => {
   const entry = inv.history?.entry;
   const tag = inv.expenseTagSet ? inv.expenseTag : entry?.expenseTagSet ? entry.expenseTag : (inv.expenseTag || entry?.expenseTag || inferExpenseTag(inv));
   const query = appliedQuery.value.trim().toLowerCase();
-  const matches = !query || [inv.name, inv.fields.number, inv.fields.seller, inv.fields.buyer, inv.fields.type].some(value => String(value || "").toLowerCase().includes(query));
+  const matches = !query || [inv.name, inv.fields.number, inv.fields.seller, inv.fields.buyer, resolveArchiveName('buyers', inv.fields.buyer || ''), inv.fields.type].some(value => String(value || "").toLowerCase().includes(query));
   const date = String(inv.fields.date || "").slice(0, 10);
   const matchesDate = (!startDate.value || (date && date >= startDate.value)) && (!endDate.value || (date && date <= endDate.value));
   return matches && matchesDate && (expenseTagFilter.value === "all" || tag === expenseTagFilter.value) && (reimbursementFilter.value === "all" || (reimbursementFilter.value === "reimbursed" ? entry?.reimbursement === "已报销" : entry?.reimbursement !== "已报销"));
@@ -163,6 +164,7 @@ const segmentCounts = computed(() => workspaceItems.value.reduce<Record<string,n
 }, { all: workspaceItems.value.length }));
 const sorted = computed(() => workspaceItems.value.filter(({ status }) => listFilter.value === 'all' || status.group === listFilter.value));
 const activeItem = computed(() => sorted.value.find(item => item.inv.id === invoiceStore.selectedId));
+const suggestedAllocation = computed(() => activeItem.value && invoiceActions.suggestedAllocation(activeItem.value.inv));
 watch(sorted, items => {
   if (items.length && !items.some(item => item.inv.id === invoiceStore.selectedId)) selectInvoice(items[0]!.inv.id);
 }, { immediate: true });
@@ -320,6 +322,7 @@ function invertSelect() {
           </div>
         </div>
         <InvoiceIntakeReview v-if="activeItem" :key="activeItem.inv.id" :invoice="activeItem.inv" @classify="classifyInvoice" @open-payment="openPayment" @match-payment="reviewPaymentFiles" />
+        <button v-if="activeItem && suggestedAllocation" type="button" class="ui-btn-sm self-start" @click="invoiceActions.adoptSuggestedAllocation(activeItem.inv)">采用归属建议 · {{ suggestedAllocation.project }} / {{ suggestedAllocation.allocation || '指定工地' }}</button>
         <InvoiceRow v-if="activeItem" :key="activeItem.inv.id" :item="activeItem" :paper-reason="paperTotals[activeItem.inv.id]?.reason" :reimbursement-selected="reimbursementSelection.includes(activeItem.inv.id)" @select-reimbursement="selectReimbursement" />
         <div v-else class="work-empty">选择票据后可对照原件核对</div>
       </section>

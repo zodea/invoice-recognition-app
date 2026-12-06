@@ -6,11 +6,25 @@ import type {ArchiveGroup,ArchiveStats} from './expense-presentation';
 import type {DirectoryKind} from '../lib/expense-types';
 defineSlots<{actions?():import('vue').VNode[]}>();
 const props=defineProps<{title:string;groups:ArchiveGroup[];stats:ArchiveStats}>();
-const emit = defineEmits<{add:[kind:DirectoryKind,value:string];remove:[kind:DirectoryKind,value:string]}>();
+const emit = defineEmits<{add:[kind:DirectoryKind,value:string];remove:[kind:DirectoryKind,value:string];rename:[kind:DirectoryKind,oldValue:string,newValue:string]}>();
 const kind = ref<DirectoryKind>(props.groups[0]?.kind ?? 'people');
 const query = ref('');
 const { applied: appliedQuery } = useDebouncedFilter(query);
 const name = ref('');
+const editingKey = ref<{ kind: DirectoryKind; value: string } | null>(null);
+const editingValue = ref('');
+function startRename(kind: DirectoryKind, value: string) {
+  editingKey.value = { kind, value };
+  editingValue.value = value;
+}
+function saveRename() {
+  const edited = editingKey.value;
+  const value = editingValue.value.trim();
+  if (!edited || !value || value === edited.value) return;
+  emit('rename', edited.kind, edited.value, value);
+  editingKey.value = null;
+}
+const vFocus = { mounted(input: HTMLInputElement) { input.focus(); input.select(); } };
 const filtered = computed(() => {
   const key = appliedQuery.value.trim().normalize('NFKC').toLowerCase();
   return props.groups.map(group => ({ ...group, names: group.names.filter(value => value.normalize('NFKC').toLowerCase().includes(key)) }));
@@ -39,10 +53,18 @@ function add() {
         <h4 v-if="groups.length > 1 && group.names.length" class="pt-2 text-xs font-medium text-ink-soft">{{ group.label }}</h4>
         <ul>
           <li v-for="value in group.names" :key="value" class="flex min-w-0 items-center gap-2 border-b border-line-subtle py-1.5">
-            <MiddleEllipsis :text="value" class="min-w-0 flex-1" />
-            <span v-if="stats[group.kind]" class="ui-badge-neutral ui-money">{{ stats[group.kind]?.get(value)?.count || 0 }} 条</span>
-            <span v-if="group.kind === 'projects'" class="ui-money text-xs text-ink-secondary">¥{{ stats.projects?.get(value)?.total || '0.00' }}</span>
-            <button type="button" class="ui-btn-ghost h-7 text-xs text-danger" :aria-label="'删除档案 ' + value" @click="emit('remove', group.kind, value)">删除</button>
+            <form v-if="editingKey?.kind === group.kind && editingKey.value === value" class="flex w-full items-center gap-1" @submit.prevent="saveRename" @keydown.esc.prevent="editingKey = null">
+              <input v-focus v-model="editingValue" class="ui-input min-w-0 flex-1" :aria-label="'重命名 ' + value" required />
+              <button type="submit" class="ui-btn-primary h-7 text-xs" :disabled="!editingValue.trim() || editingValue.trim() === value">保存</button>
+              <button type="button" class="ui-btn-ghost h-7 text-xs" @click="editingKey = null">取消</button>
+            </form>
+            <template v-else>
+              <MiddleEllipsis :text="value" class="min-w-0 flex-1" />
+              <span v-if="stats[group.kind]" class="ui-badge-neutral ui-money">{{ stats[group.kind]?.get(value)?.count || 0 }} 条</span>
+              <span v-if="group.kind === 'projects'" class="ui-money text-xs text-ink-secondary">¥{{ stats.projects?.get(value)?.total || '0.00' }}</span>
+              <button type="button" class="ui-btn-ghost h-7 text-xs" :aria-label="'重命名档案 ' + value" @click="startRename(group.kind, value)">重命名</button>
+              <button type="button" class="ui-btn-ghost h-7 text-xs text-danger" :aria-label="'删除档案 ' + value" @click="emit('remove', group.kind, value)">删除</button>
+            </template>
           </li>
         </ul>
       </template>

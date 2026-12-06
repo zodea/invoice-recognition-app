@@ -1,3 +1,4 @@
+import { reactive } from 'vue';
 import type { PaymentRow, PaymentLine, PaymentCandidate } from './payment-types.ts'
 import type { InvoiceFields, SupplierIdentity, InputAmount } from '../types/domain.ts'
 
@@ -6,7 +7,11 @@ interface Draft extends Partial<PaymentRow> {kind:string; amount?:InputAmount; e
 interface EvidenceChoice {index:number;kind:string;omit?:number[];reason?:string}
 interface ReviewItem {record:PaymentRow; existing?:unknown; canImport?:boolean; blocked?:boolean; duplicate?:boolean}
 interface EvidenceOptions {record:PaymentRow;candidates?:{file:File|PaymentCandidate;hint?:string}[];choices?:EvidenceChoice[];allFiles?:PaymentCandidate[];claimedByIndex?:Map<number,string>;savedHashes?:Set<string>;showUnassigned?:boolean}
-interface FilterOptions {month?:string; filter?:string; reimbursementFilter?:string; projectFilter?:string; query?:string}
+interface FilterOptions {
+  month?: string; filter?: string; reimbursementFilter?: string; projectFilter?: string; query?: string;
+  resolveProject?: (name: string) => string;
+  excludeLinkedFromUnreimbursed?: boolean;
+}
 import { appStorage } from './app-storage.ts';
 import { countPaymentExpense, isInflowPayment, isPendingInvoicePayment, needsPaymentEvidence } from './payment-store.ts';
 import { reconcileEvidenceTransactions } from './payment-transactions.ts';
@@ -32,6 +37,8 @@ export function loadBookkeepingPrefs():Preferences {
   return { recentProjects: [], lastPayer: '', lastPaymentMethod: '微信', sidebarCollapsed: false };
 }
 
+export const bookkeepingPrefs = reactive(loadBookkeepingPrefs());
+
 export function saveBookkeepingPrefs(next:Partial<Preferences>) {
   const clean = {
     recentProjects: Array.isArray(next.recentProjects) ? [...new Set(next.recentProjects.filter(Boolean))].slice(0, 2) : [],
@@ -40,6 +47,7 @@ export function saveBookkeepingPrefs(next:Partial<Preferences>) {
     sidebarCollapsed: Boolean(next.sidebarCollapsed),
   };
   appStorage.setItem(PREFS_KEY, JSON.stringify(clean));
+  Object.assign(bookkeepingPrefs, clean);
   return clean;
 }
 
@@ -356,16 +364,22 @@ export function recordMatchesMonth(record:PaymentRow, month = '') {
   return range.includes(month);
 }
 
+function isUnreimbursedOutflow(row: PaymentRow, excludeLinked = false) {
+  return !isInflowPayment(row) && row.reimbursement !== '已报销' && !(excludeLinked && row.linkedLedgerKey);
+}
+
 export function filterBookkeepingRecords<T extends PaymentRow>(records:T[] = [], filters:FilterOptions = {}) {
   const { month = '', filter = 'all', reimbursementFilter = 'all', projectFilter = '', query = '' } = filters;
+  const resolveProject = filters.resolveProject ?? (name => name);
+  const selectedProject = projectFilter && resolveProject(projectFilter);
   const q = String(query || '').trim().toLowerCase();
   return (records || []).filter(r => {
     if (!r || r.duplicateOf || r.supplementOnly || r.recordType === '合计') return false;
     if (month && !recordMatchesMonth(r, month)) return false;
-    if (projectFilter && recordDisplayProject(r) !== projectFilter) return false;
+    if (projectFilter && resolveProject(recordDisplayProject(r)) !== selectedProject) return false;
     if (reimbursementFilter !== 'all') {
       if (reimbursementFilter === 'reimbursed' && r.reimbursement !== '已报销') return false;
-      if (reimbursementFilter === 'unreimbursed' && (isInflowPayment(r) || r.reimbursement === '已报销')) return false;
+      if (reimbursementFilter === 'unreimbursed' && !isUnreimbursedOutflow(r, filters.excludeLinkedFromUnreimbursed)) return false;
       if (reimbursementFilter === 'unchecked' && r.reimbursement !== '未核对') return false;
     }
     if (filter === 'pending_invoice' && !isPendingInvoicePayment(r)) return false;
@@ -374,7 +388,7 @@ export function filterBookkeepingRecords<T extends PaymentRow>(records:T[] = [],
     if (filter === 'inflow' && !isInflowPayment(r)) return false;
     if (q) {
       const lineText = (r.lines || []).map(l => l?.purpose || '').join(' ');
-      const hay = [r.seller, r.payer, r.project, r.purpose, r.buyer, effectivePaymentMethod(r), r.note, lineText]
+      const hay = [r.seller, r.payer, r.project, r.project && filters.resolveProject?.(r.project), r.purpose, r.buyer, effectivePaymentMethod(r), r.note, lineText]
         .filter(Boolean)
         .join(' ')
         .toLowerCase();
@@ -384,7 +398,7 @@ export function filterBookkeepingRecords<T extends PaymentRow>(records:T[] = [],
   });
 }
 
-export function computeBookkeepingSummary(records:PaymentRow[] = [], options:{month?:string} = {}) {
+export function computeBookkeepingSummary(records:PaymentRow[] = [], options:{month?:string; excludeTransferred?:boolean; excludeLinkedFromUnreimbursed?:boolean} = {}) {
   const { month = '' } = options;
   let siteOutCents = 0;
   let personalOutCents = 0;
@@ -395,6 +409,7 @@ export function computeBookkeepingSummary(records:PaymentRow[] = [], options:{mo
 
   for (const r of records || []) {
     if (!r || r.duplicateOf || r.supplementOnly || r.recordType === '合计') continue;
+    if (options.excludeTransferred && r.transferredPaymentId) continue;
     if (isPendingInvoicePayment(r)) pendingInvoiceCount++;
     if (needsPaymentEvidence(r)) missingEvidenceCount++;
 
@@ -403,12 +418,12 @@ export function computeBookkeepingSummary(records:PaymentRow[] = [], options:{mo
     const category = entryCategoryOf(r);
     if (category === 'inflow') {
       inflowCents += cents;
-    } else if (category === 'personal_expense') {
-      personalOutCents += cents;
-      if (r.reimbursement !== '已报销') unreimbursedOutCents += cents;
     } else {
-      siteOutCents += cents;
-      if (r.reimbursement !== '已报销') unreimbursedOutCents += cents;
+      if (category === 'personal_expense') personalOutCents += cents;
+      else siteOutCents += cents;
+      if (isUnreimbursedOutflow(r, options.excludeLinkedFromUnreimbursed)) {
+        unreimbursedOutCents += cents;
+      }
     }
   }
 

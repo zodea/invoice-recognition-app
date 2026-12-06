@@ -74,12 +74,13 @@ function openDetail(s:Supplier) {
 
 function collectNow() {
   const done = invoiceStore.invoices.filter((i) => i.status === "done");
-  if (!done.length) {
-    toastWarn("发票页还没有已识别的发票，先去「发票批量打印」识别。");
+  const invoices = [...done, ...Object.values(invoiceStore.ledger).map(fields => ({ fields }))];
+  if (!invoices.length) {
+    toastWarn("当前工作区和历史台账均无可收集的发票。");
     return;
   }
   const next=JSON.parse(JSON.stringify(db.list));
-  const r = collectFromInvoices(next, done);
+  const r = collectFromInvoices(next, invoices);
   saveSuppliers(next);
   if (r.added || r.updated) toast(`从发票收集完成：新增 ${r.added} 家，补充 ${r.updated} 家。`);
   else toastInfo("没有新的销售方可收集。");
@@ -136,7 +137,7 @@ async function onImportPick([file]:File[]) {
         <select v-model="typeFilter" class="ui-input supplier-type-filter" aria-label="分供方类型筛选"><option value="">全部类型</option><option v-for="type in SUPPLIER_TYPES" :key="type">{{ type }}</option></select>
         <input v-model="query" class="ui-input w-52" placeholder="搜索 名称/别名/税号/联系人" />
         <button class="ui-btn-primary" @click="startAdd">+ 新增分供方</button>
-        <button class="ui-btn" @click="collectNow">从已识别发票收集</button>
+        <button class="ui-btn" @click="collectNow">从工作区和台账收集</button>
         <button class="ui-btn" @click="downloadTemplate">下载模板</button>
         <ImportFileDialog label="导入 Excel" compact @files="onImportPick" />
         <button class="ui-btn" :disabled="!db.list.length" @click="exportExcel">导出 Excel</button>

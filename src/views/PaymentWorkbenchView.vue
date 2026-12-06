@@ -9,7 +9,8 @@ import BookkeepingDetailDrawer from '../components/bookkeeping/BookkeepingDetail
 import PaymentImportWorkbench from '../components/bookkeeping/PaymentImportWorkbench.vue';
 import { useConfirmation } from '../composables/useConfirmation.ts';
 import { useDebouncedFilter } from '../composables/useDebouncedFilter.ts';
-import { directory } from '../lib/expense-directory.ts';
+import { summarizePaymentWorkbench } from '../lib/ledger-metrics.ts';
+import { directory, resolveArchiveName } from '../lib/expense-directory.ts';
 import { fileHash } from '../lib/file-utils.ts';
 import { formatMoney } from '../lib/format.ts';
 import { flushLocalData } from '../lib/local-data.ts';
@@ -24,7 +25,6 @@ import { exportPaymentList } from '../lib/payment-list-export.ts';
 import { paymentStore, savePayments } from '../lib/payment-store.ts';
 import {
   checkReimbursementEligibility,
-  computeBookkeepingSummary,
   effectivePaymentMethod,
   filterBookkeepingRecords,
   isInflowPayment,
@@ -68,13 +68,13 @@ const activeRecord = computed(
 );
 
 const summary = computed(() =>
-  computeBookkeepingSummary(paymentStore.rows, { month: selectedMonth.value })
+  summarizePaymentWorkbench(paymentStore.rows, selectedMonth.value)
 );
 
 const projectOptions = computed(() => [
   ...new Set([
     ...directory.projects,
-    ...paymentStore.rows.map(r => recordDisplayProject(r)).filter(Boolean),
+    ...paymentStore.rows.map(r => resolveArchiveName('projects', recordDisplayProject(r))).filter(Boolean),
   ]),
 ]);
 
@@ -82,7 +82,9 @@ const filteredRecords = computed(() =>
   filterBookkeepingRecords(paymentStore.rows, {
     month: selectedMonth.value,
     filter: statusFilter.value,
+    resolveProject: name => resolveArchiveName('projects', name),
     reimbursementFilter: reimbursementFilter.value,
+    excludeLinkedFromUnreimbursed: true,
     projectFilter: projectFilter.value,
     query: appliedSearch.value,
   })

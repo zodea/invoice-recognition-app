@@ -1,3 +1,4 @@
+import { normalizeEntityName as archiveKey, resolveArchiveAlias } from './entity-resolver.ts';
 import { appStorage } from './app-storage.ts';
 import { reactive } from 'vue';
 import { normalizeCompanyName, matchSupplierExact, supplierStore } from './supplier-directory.ts';
@@ -32,20 +33,12 @@ export function purgeDeletedArchives(items: Pick<DeletedArchive, 'kind'|'value'>
 }
 export function isAllocationRuleActive(rule: AllocationRule) { return directory.buyers.includes(rule.buyer) && directory.projects.includes(rule.project); }
 export function suggestAllocation(seller: string,buyer='') {
- const rules=directory.rules.filter(r=>isAllocationRuleActive(r) && (normalizeCompanyName(r.seller)===normalizeCompanyName(seller) || (matchSupplierExact(supplierStore.list,r.seller)?.supplier.id && matchSupplierExact(supplierStore.list,r.seller)?.supplier.id===matchSupplierExact(supplierStore.list,seller)?.supplier.id)) && (!buyer || normalizeCompanyName(r.buyer)===normalizeCompanyName(buyer)));
+ const rules=directory.rules.filter(r=>isAllocationRuleActive(r) && (normalizeCompanyName(r.seller)===normalizeCompanyName(seller) || (matchSupplierExact(supplierStore.list,r.seller)?.supplier.id && matchSupplierExact(supplierStore.list,r.seller)?.supplier.id===matchSupplierExact(supplierStore.list,seller)?.supplier.id)) && (!buyer || normalizeCompanyName(r.buyer)===normalizeCompanyName(resolveArchiveName('buyers', buyer))));
  return rules.length===1 ? rules[0] : null;
 }
 
-const archiveKey = (value: unknown) => String(value || '').trim().normalize('NFKC').replace(/\s+/gu, '').toLowerCase();
-
 export function resolveArchiveName(kind: DirectoryKind, value: string) {
-  const normalized = archiveKey(value);
-  if (!normalized) return value;
-  const names = directory[kind] || [];
-  const standard = names.find(name => archiveKey(name) === normalized);
-  if (standard) return standard;
-  const alias = directory.aliases.find(item => item.kind === kind && archiveKey(item.name) === normalized);
-  return alias && names.includes(alias.target) ? alias.target : value;
+  return resolveArchiveAlias(kind, value, directory);
 }
 
 export function addArchiveAlias(alias: ArchiveAlias) {

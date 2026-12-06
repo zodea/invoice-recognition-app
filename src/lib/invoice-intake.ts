@@ -1,3 +1,5 @@
+import type { ArchiveAlias } from './expense-types.ts';
+import { resolveArchiveAlias } from './entity-resolver.ts';
 import type { InvoiceFact, InvoiceDocument, Ledger } from './invoice-domain.ts'
 import { createBuyerChecker, normalizeBuyerName, buyerCheckLabels } from './invoice-buyer-check.ts';
 import { standaloneDocumentType } from './document-kind.ts';
@@ -12,7 +14,7 @@ export function receiptType(fields: InvoiceFact = {}) {
 export function intakeFingerprint(inv: InvoiceDocument) {
   return JSON.stringify([inv.fields, inv.assignmentDraft || null, inv.expenseTag || '', !!inv.expenseTagSet]);
 }
-export function intakeDecision(inv: InvoiceDocument, buyers: readonly string[], ledger: Ledger = {}) {
+export function intakeDecision(inv: InvoiceDocument, buyers: readonly string[], ledger: Ledger = {}, aliases: readonly ArchiveAlias[] = []) {
   if (inv.linkedLedgerKey) return { state: 'linked', label: '已关联主发票', reason: '作为附件保留，不重复计入费用。' };
   if (inv.supplementHash) return {state:'attachment-saved',label:'附件已保存，待匹配',reason:'原件已独立保存；主票到齐后自动匹配，附件不计入费用。'};
   if (inv.paymentId) return { state: 'payment-saved', label: '已转付款凭证', reason: '请到付款凭证核对原件和费用归属。' };
@@ -26,22 +28,25 @@ export function intakeDecision(inv: InvoiceDocument, buyers: readonly string[], 
     if (errors.length) return { state:'review',label:'工地分摊待核对',reason:errors.join('；') };
   }
   if (inv.otherReceiptConfirmed || receiptType(inv.fields)) return { state: 'receipt', label: '其他票据', reason: '保存到付款凭证，不进入历史进项台账。' };
-  const match = createBuyerChecker(buyers)(inv.fields);
+  const match = createBuyerChecker(buyers, aliases)(inv.fields);
   if (match !== 'matched') return { state: 'review', label: '需要核对', reason: buyerCheckLabels[match]+'，请核对购买方或标记为其他票据。' };
   const problems = invoiceProblems(inv.fields);
   if (problems.length) return { state: 'review', label: '需要核对', reason: problems.join('；') };
   const previous = ledger[ledgerKey(inv)];
-  if (previous && (historyStatus(ledger, inv).needsReview || (['buyer','seller'] as const).some(key => previous[key] && normalizeBuyerName(previous[key]) !== normalizeBuyerName(inv.fields[key])))) {
+  const buyerKey = (value?: string) => normalizeBuyerName(resolveArchiveAlias('buyers', value || '', { buyers, aliases }));
+  if (previous && (historyStatus(ledger, inv).needsReview ||
+    (previous.buyer && buyerKey(previous.buyer) !== buyerKey(inv.fields.buyer)) ||
+    (previous.seller && normalizeBuyerName(previous.seller) !== normalizeBuyerName(inv.fields.seller)))) {
     return { state: 'review', label: '同号信息冲突', reason: '同号码历史发票的日期、金额、代码或买卖方不一致，请在历史台账对照原件，不能直接覆盖。' };
   }
   if (!inv.manualEditPending && inv.savedFingerprint === intakeFingerprint(inv) && previous) return { state: 'saved', label: '已保存到台账', reason: '原件已关联。' };
   return { state: 'ready', label: '可直接入账', reason: '购买方已在档案中，号码、日期和金额检查通过，可保存到历史进项台账。' };
 }
-export function canEnterLedger(inv: InvoiceDocument, buyers: readonly string[], ledger: Ledger = {}) {
-  return ['ready', 'saved'].includes(intakeDecision(inv, buyers, ledger).state);
+export function canEnterLedger(inv: InvoiceDocument, buyers: readonly string[], ledger: Ledger = {}, aliases: readonly ArchiveAlias[] = []) {
+  return ['ready', 'saved'].includes(intakeDecision(inv, buyers, ledger, aliases).state);
 }
-export function planRecognizedInvoice(ledger: Ledger, inv: InvoiceDocument, buyers: readonly string[]) {
-  const decision = intakeDecision(inv, buyers, ledger);
+export function planRecognizedInvoice(ledger: Ledger, inv: InvoiceDocument, buyers: readonly string[], aliases: readonly ArchiveAlias[] = []) {
+  const decision = intakeDecision(inv, buyers, ledger, aliases);
   if (!['ready','saved'].includes(decision.state)) throw new Error(decision.reason);
   const fields = inv.fields, key = ledgerKey(inv), previous = ledger[key];
   const base = { ...fields, key, number: String(fields.number).replace(/\s/g, ''), service: fields.service || fields.category || '', firstSeen: new Date().toISOString().slice(0,10), verified: false, printed: false, batches: [], reimbursement: '未核对' };

@@ -6,7 +6,7 @@ import type { MaybeRefOrGetter } from 'vue'
 import type { InvoiceFact } from '../lib/invoice-domain'
 
 export function useBuyerCheck(entries: MaybeRefOrGetter<readonly InvoiceFact[]>) {
-  const checker = computed(() => createBuyerChecker(directory.buyers));
+  const checker = computed(() => createBuyerChecker(directory.buyers, directory.aliases));
   const configured = computed(() => directory.buyers.some(name => String(name).trim()));
   const counts = computed(() => {
     const result = { missing: 0, unmatched: 0 };

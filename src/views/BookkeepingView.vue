@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, shallowRef, watch } from 'vue';
+import { computed, shallowRef, watch } from 'vue';
 import PaymentPeriodFilter from '../components/bookkeeping/PaymentPeriodFilter.vue'
 import ConfirmAction from '../components/ConfirmAction.vue';
 import BookkeepingDetailDrawer from '../components/bookkeeping/BookkeepingDetailDrawer.vue';
@@ -13,7 +13,8 @@ import {
   saveDailyJournal,
   transferJournalRecordsToPayments,
 } from '../lib/daily-journal-store.ts';
-import { directory } from '../lib/expense-directory.ts';
+import { summarizeDailyJournal } from '../lib/ledger-metrics.ts';
+import { directory, resolveArchiveName } from '../lib/expense-directory.ts';
 import { fileHash } from '../lib/file-utils.ts';
 import { formatMoney } from '../lib/format.ts';
 import { flushLocalData } from '../lib/local-data.ts';
@@ -28,11 +29,10 @@ import { exportPaymentList } from '../lib/payment-list-export.ts';
 import { paymentStore, savePayments } from '../lib/payment-store.ts';
 import {
   buildDailyBookkeepingRecord,
-  computeBookkeepingSummary,
   filterBookkeepingRecords,
   groupRecordsByDate,
   isInflowPayment,
-  loadBookkeepingPrefs,
+  bookkeepingPrefs as prefs,
   paginateRecords,
   recentProjectsList,
   saveBookkeepingPrefs,
@@ -45,7 +45,6 @@ defineEmits<{openPaymentsTab:[]}>();
 
 const { confirmation, requestConfirmation, answerConfirmation } = useConfirmation();
 
-const prefs = reactive(loadBookkeepingPrefs());
 const statusFilter = shallowRef('all');
 
 function currentMonthIso() {
@@ -95,13 +94,14 @@ const monthLabel = computed(() => {
 });
 
 const summary = computed(() =>
-  computeBookkeepingSummary(dailyJournalStore.rows, { month: selectedMonth.value })
+  summarizeDailyJournal(dailyJournalStore.rows, selectedMonth.value)
 );
 
 const filteredList = computed(() =>
   filterBookkeepingRecords(dailyJournalStore.rows, {
     month: selectedMonth.value,
     filter: statusFilter.value,
+    resolveProject: name => resolveArchiveName('projects', name),
     query: appliedSearch.value,
   })
 );
@@ -117,8 +117,7 @@ const untransferredExpenseRows = computed(() =>
 );
 
 function persistPrefsPatch(patch:Parameters<typeof saveBookkeepingPrefs>[0]) {
-  const next = saveBookkeepingPrefs({ ...prefs, ...patch });
-  Object.assign(prefs, next);
+  saveBookkeepingPrefs({ ...prefs, ...patch });
 }
 
 async function handleQuickSubmit({ draft, evidenceCandidate, onSuccess }:QuickEntrySubmission) {

@@ -3,12 +3,13 @@ import { reactive, watch } from "vue";
 import { recognizePages } from "./lib/ocr";
 import { parseDoc } from "./lib/parse";
 import { buildTree, buildTreeFromStore, flattenForApply } from "./lib/delivery-tree";
-import { loadSuppliers, matchSupplierExact as matchSupplier, normalizeCompanyName } from "./lib/supplier-directory.ts";
+import { supplierStore, matchSupplierExact as matchSupplier, normalizeCompanyName } from "./lib/supplier-directory.ts";
 import { vlConfigured, vlParseDocument } from "./lib/ocr-vl";
 import { parseVlToDocs } from "./lib/vl-parse";
 import { rotateImageUrl } from './lib/image-utils.ts';
 import { toastWarn } from "./lib/toast";
 
+import { renameArchiveEntry } from './lib/archive-cascade.ts';
 import { directory, saveDirectory, deleteArchive } from './lib/expense-directory.ts';
 import type { DeliveryItem, DeliveryNote } from './types/domain'
 import type { DeliveryTree } from './lib/delivery-tree'
@@ -60,7 +61,11 @@ watch(()=>[...directory.projects], projects=>{
  store.partitions=store.partitions.filter(p=>!p.archiveManaged||projects.includes(p.name)||store.files.some(f=>f.partitionId===p.id));
  if(!store.partitions.length)store.partitions=[{id:'p_default',name:'默认项目'}];
 },{immediate:true,flush:'sync'});
-watch(()=>store.partitions, value=>{try{appStorage.setItem('deliveryPartitions.v1',JSON.stringify(value));}catch(error){toastWarn('工地保存失败：'+(error instanceof Error ? error.message : String(error)));}},{deep:true});
+watch(() => JSON.stringify(store.partitions), value => {
+  try {
+    if (value !== appStorage.getItem('deliveryPartitions.v1')) appStorage.setItem('deliveryPartitions.v1', value);
+  } catch (error) { toastWarn('工地保存失败：' + (error instanceof Error ? error.message : String(error))); }
+});
 
 // 汇总当前所有"需要人解决的问题"，问题弹窗和工具栏角标共用。
 export function collectProblems() {
@@ -77,7 +82,7 @@ function sameCompany(a: string, b: string) {
   const nb = normalizeCompanyName(b);
   if (!na || !nb) return false;
   if (na === nb) return true;
-  const suppliers = loadSuppliers();
+  const suppliers = supplierStore.list;
   const ha = matchSupplier(suppliers, a);
   const hb = matchSupplier(suppliers, b);
   return Boolean(ha && hb && ha.supplier.id === hb.supplier.id);
@@ -144,7 +149,17 @@ export const actions = {
   },
   renamePartition(id: string, name: string) {
     const p = store.partitions.find((x) => x.id === id);
-    if (p && name && name.trim()) {const old=p.name,nm=name.trim();if(store.partitions.some(x=>x!==p&&x.name===nm))return; p.name=nm;if(directory.projects.includes(old))saveDirectory({...directory,projects:directory.projects.map(v=>v===old?nm:v)});else rememberProject(nm);}
+    const next = name.trim();
+    if (!p || !next || p.name === next) return;
+    try {
+      if (directory.projects.includes(p.name)) {
+        renameArchiveEntry('projects', p.name, next);
+      } else if (!store.partitions.some(part => part.name === next)) {
+        const old = p.name;
+        p.name = next;
+        try { rememberProject(next); } catch (error) { p.name = old; throw error; }
+      }
+    } catch (error) { toastWarn(error instanceof Error ? error.message : String(error)); }
   },
   removePartition(id: string) {
     if (store.partitions.length <= 1) return false; // 至少保留一个
@@ -171,7 +186,7 @@ export const actions = {
 
   // —— 整理树（导入向导 / 重新整理；确认才生效）——
   stageEntries(entries: DropEntry[]) {
-    store.staging = { tree: buildTree(entries, loadSuppliers()), mode: "import" };
+    store.staging = { tree: buildTree(entries, supplierStore.list), mode: "import" };
     return store.staging.tree;
   },
   stageFromStore() {

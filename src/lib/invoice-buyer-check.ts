@@ -1,3 +1,5 @@
+import type { ArchiveAlias } from './expense-types.ts';
+import { normalizeEntityName, resolveArchiveAlias } from './entity-resolver.ts';
 import { standaloneDocumentType } from './document-kind.ts';
 
 export const buyerCheckLabels = {
@@ -9,15 +11,15 @@ export const buyerCheckLabels = {
 };
 
 export function normalizeBuyerName(value: unknown) {
-  return String(value || '').normalize('NFKC').replace(/\s+/gu, '').toLowerCase();
+  return normalizeEntityName(value);
 }
 
-export function createBuyerChecker(buyers: readonly string[] = []) {
+export function createBuyerChecker(buyers: readonly string[] = [], aliases: readonly ArchiveAlias[] = []) {
   const names = new Set(buyers.map(normalizeBuyerName).filter(Boolean));
   return (entry: import('./invoice-domain.ts').InvoiceFact = {}) => {
     if (standaloneDocumentType(entry)) return 'exempt';
     if (!names.size) return 'unconfigured';
-    const buyer = normalizeBuyerName(entry.buyer);
+    const buyer = normalizeBuyerName(resolveArchiveAlias('buyers', entry.buyer || '', { buyers, aliases }));
     if (!buyer) return 'missing';
     return names.has(buyer) ? 'matched' : 'unmatched';
   };

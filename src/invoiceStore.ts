@@ -1,6 +1,7 @@
 import { planPaymentAttachments } from './lib/payment-batch-matching.ts';
 import { linkPaymentFile } from './lib/payment-attachments.ts';
 import { parsePaymentEvidence, parsePaymentTransactions } from './lib/payment-evidence.ts';
+import { cleanupDeletedLedgerReferences } from './lib/archive-cascade.ts';
 import { appStorage } from './lib/app-storage.ts';
 import { intakeDecision, intakeFingerprint, canEnterLedger, planRecognizedInvoice, receiptType } from './lib/invoice-intake.ts';
 import { transferReceipt } from './lib/receipt-transfer.ts';
@@ -8,10 +9,10 @@ import { fileHash, isPdf } from './lib/file-utils.ts';
 import { paymentStore, savePayments } from './lib/payment-store.ts';
 import { getLedgerAttachment, saveLedgerAttachment, saveLedgerAttachmentIfMissing, appendInvoiceSupplement } from './lib/ledger-attachments.ts';
 import { withProjectAllocation, isMultiProject, projectAllocationState } from './lib/invoice-allocation.ts';
-import { directory, saveDirectory } from './lib/expense-directory.ts';
+import { directory, saveDirectory, resolveArchiveName, suggestAllocation } from './lib/expense-directory.ts';
 import { planTrashPurge, persistTrashPurge, readTrashCleanupQueue, cleanupPurgedAttachments } from './lib/ledger-trash-purge.ts';
 import { deleteUnusedLedgerAttachments } from './lib/ledger-attachments.ts';
-import { loadLedgerTrash, readLedgerTrashForChange, moveLedgerToTrash, restoreLedgerFromTrash, persistLedgerTransition } from './lib/ledger-trash.ts';
+import { ledgerTrashKey, loadLedgerTrash, readLedgerTrashForChange, moveLedgerToTrash, restoreLedgerFromTrash, persistLedgerTransition } from './lib/ledger-trash.ts';
 import { normalizeBuyerName } from './lib/invoice-buyer-check.ts';
 import { invoiceProblems } from "./lib/invoice-review.ts";
 import { reactive, markRaw } from "vue";
@@ -36,7 +37,6 @@ import { matchSupplementHash } from './composables/supplement-dialog.ts'
 import { dismissToast, toastInfo, toastUndo } from './lib/toast.ts';
 
 import type { InvoiceDocument, InvoiceFact, Ledger, SupplementInput, SupplementPorts, ExcelRow, BatchReference } from './lib/invoice-domain.ts'
-import type { PaymentRow } from './lib/payment-types.ts'
 import type { ocrTextRegions } from './lib/recognition-regions.ts'
 type TextRegion = ReturnType<typeof ocrTextRegions>[number]
 type PageImage = { dataUrl: string, width?: number, height?: number, pageIndex?: number }
@@ -346,7 +346,7 @@ async function collectRecognizedSupplements() {
 let matchQueue: Promise<void | MatchResult> = Promise.resolve();
 function syncMatchedAttachments() {
   const pending = matchQueue.catch(() => {}).then(async () => {
-    const result = await syncLedgerMatches(invoiceStore.ledger, invoiceStore.invoices.filter(inv => canEnterLedger(inv, directory.buyers, invoiceStore.ledger)));
+    const result = await syncLedgerMatches(invoiceStore.ledger, invoiceStore.invoices.filter(inv => canEnterLedger(inv, directory.buyers, invoiceStore.ledger, directory.aliases)));
     invoiceStore.attachmentSync = result;
     invoiceStore.attachmentVersion++;
     return result;
@@ -703,7 +703,7 @@ export const invoiceActions = {
       inv.status = "done";
       // 自动分类只更新本批草稿，不借助标签写入台账。
       if (!inv.expenseTagSet) inv.expenseTag = inferExpenseTag(inv);
-      if (!canEnterLedger(inv, directory.buyers, invoiceStore.ledger)) inv.include = false;
+      if (!canEnterLedger(inv, directory.buyers, invoiceStore.ledger, directory.aliases)) inv.include = false;
       // 批量识别时跳过逐张去重（O(n²)，整批结束后统一跑一次即可），大幅提速
       if (skipDedupe) {
         invoiceStore.msg = "识别完成，请核对。";
@@ -767,7 +767,19 @@ export const invoiceActions = {
     const match=uniqueSupplementMatch(doc,supplementMatchLedger());
     return match && !invoiceStore.ledger[match.entry.key] ? match.entry.number : '';
   },
-  intakeDecision(inv: CurrentInvoice) { return intakeDecision(inv, directory.buyers, invoiceStore.ledger); },
+  suggestedAllocation(inv: CurrentInvoice) {
+    const assigned = [inv.fields, inv.assignmentDraft, invoiceStore.ledger[ledgerKey(inv)]];
+    if (inv.status !== 'done' || inv.paymentId || inv.linkedLedgerKey || inv.otherReceiptConfirmed || receiptType(inv.fields) ||
+        supplementType(inv.fields) || assigned.some(row => row?.project || row?.allocation || row?.projectAllocations?.length)) return null;
+    return suggestAllocation(inv.fields.seller || '', inv.fields.buyer);
+  },
+  adoptSuggestedAllocation(inv: CurrentInvoice) {
+    const rule = invoiceActions.suggestedAllocation(inv);
+    if (!rule) return;
+    inv.assignmentDraft = { ...inv.assignmentDraft, project: rule.project, allocation: rule.allocation || '指定工地' };
+    inv.manualEditPending = true;
+  },
+  intakeDecision(inv: CurrentInvoice) { return intakeDecision(inv, directory.buyers, invoiceStore.ledger, directory.aliases); },
   applyAssignmentImport(review: Parameters<typeof applyAssignmentReview>[0],selected: string[],newProjects: string[]=[]){
     if(invoiceStore.savingIntake)throw new Error('正在保存，请稍候');
     const selectedIds=new Set(selected);
@@ -778,9 +790,9 @@ export const invoiceActions = {
     const result=applyAssignmentReview(review,selected,invoiceStore.ledger,paymentStore.rows,{...directory,projects});
     if(additions.length)saveDirectory({...directory,projects});
     try {
-    persistAssignmentImport(result,{previousLedger:invoiceStore.ledger,previousPayments:paymentStore.rows,writeBackup:(data: unknown)=>appStorage.setItem('expenseAssignmentBackup.v1',JSON.stringify(data)),writeLedger:saveLedger,writePayments:(rows: PaymentRow[])=>appStorage.setItem('paymentRecords.v1',JSON.stringify(rows))});
+    persistAssignmentImport(result,{previousLedger:invoiceStore.ledger,previousPayments:paymentStore.rows,writeBackup:(data: unknown)=>appStorage.setItem('expenseAssignmentBackup.v1',JSON.stringify(data)),writeLedger:saveLedger,writePayments:savePayments});
     } catch(error) { if(additions.length)saveDirectory({...directory,projects:previousProjects});throw error; }
-    invoiceStore.ledger=result.ledger;paymentStore.rows=result.payments;refreshHistory();return result;
+    invoiceStore.ledger=result.ledger;refreshHistory();return result;
   },
   markDraftEdited(inv: CurrentInvoice){inv.manualEditPending=true;},
   async saveSupplement({invoice,file,fields,name,rawText,paymentId}: SupplementSelection={}) {
@@ -807,14 +819,14 @@ export const invoiceActions = {
     const errors = [];
     try {
       for (const inv of [...invoices]) {
-        if (inv.removed || intakeDecision(inv, directory.buyers, invoiceStore.ledger).state !== 'ready') continue;
+        if (inv.removed || intakeDecision(inv, directory.buyers, invoiceStore.ledger, directory.aliases).state !== 'ready') continue;
         try {
           if (!inv.blob) throw new Error('缺少原件');
           const before = intakeFingerprint(inv);
-          const plan = planRecognizedInvoice(invoiceStore.ledger, inv, directory.buyers);
+          const plan = planRecognizedInvoice(invoiceStore.ledger, inv, directory.buyers, directory.aliases);
           await saveLedgerAttachmentIfMissing(plan.key, inv.blob);
           if (inv.removed || before !== intakeFingerprint(inv)) throw new Error('保存期间票面有变化，请重新保存');
-          const latest = planRecognizedInvoice(invoiceStore.ledger, inv, directory.buyers);
+          const latest = planRecognizedInvoice(invoiceStore.ledger, inv, directory.buyers, directory.aliases);
           saveLedger(latest.ledger); invoiceStore.ledger = latest.ledger;
           inv.savedFingerprint = before; inv.manualEditPending=false;saved++;
         } catch (error) { failed++; errors.push(inv.name+'：'+(error instanceof Error ? error.message : String(error))); }
@@ -823,13 +835,13 @@ export const invoiceActions = {
       const attachments=await collectRecognizedSupplements();
       errors.push(...attachments.errors);
       failed += attachments.errors.length + attachments.failed;
-      return { saved, failed, errors, pending: invoiceStore.invoices.filter(inv => ['review','receipt','supplement','unrecognized','ready'].includes(intakeDecision(inv,directory.buyers,invoiceStore.ledger).state)).length };
+      return { saved, failed, errors, pending: invoiceStore.invoices.filter(inv => ['review','receipt','supplement','unrecognized','ready'].includes(intakeDecision(inv,directory.buyers,invoiceStore.ledger,directory.aliases).state)).length };
     } finally { invoiceStore.savingIntake = false; }
   },
   async transferOtherReceipt(inv: CurrentInvoice) {
     if (invoiceStore.savingIntake) throw new Error('正在保存，请稍候');
     if (inv.paymentMatchNote) throw new Error(inv.paymentMatchNote);
-    if (intakeDecision(inv, directory.buyers, invoiceStore.ledger).state !== 'receipt') throw new Error('请先确认标记为其他票据');
+    if (intakeDecision(inv, directory.buyers, invoiceStore.ledger, directory.aliases).state !== 'receipt') throw new Error('请先确认标记为其他票据');
     if (inv.fields?.number && invoiceStore.ledger[String(inv.fields.number).replace(/\s/g,'')]) throw new Error('同号码已存在于历史台账，请先核对并移入回收站，再转存为其他票据，避免重复计费。');
     invoiceStore.savingIntake = true;
     try {
@@ -854,15 +866,28 @@ export const invoiceActions = {
     } finally { invoiceStore.ledgerTrash = loadLedgerTrash(); invoiceStore.purgingTrash = false; }
   },
   deleteLedgerEntries(keys: string[]) {
+    const previousTrashRaw = appStorage.getItem(ledgerTrashKey);
     const previousTrash = readLedgerTrashForChange();
     const plan = moveLedgerToTrash(invoiceStore.ledger, previousTrash, keys);
     if (!plan.changed) return { ...plan, warning: '' };
     try {
       const result = persistLedgerTransition(plan, previousTrash, saveLedger);
+      const removed = plan.trash.slice(0, plan.changed);
+      try {
+        const { unlinkedPayments, unlinkedJournals } = cleanupDeletedLedgerReferences(removed.map(record => record.key));
+        if (unlinkedPayments || unlinkedJournals) {
+          result.warning += `已自动解除 ${unlinkedPayments} 笔付款、${unlinkedJournals} 笔速记的失效发票绑定。`;
+        }
+      } catch (error) {
+        saveLedger(invoiceStore.ledger);
+        if (previousTrashRaw === null) appStorage.removeItem(ledgerTrashKey);
+        else appStorage.setItem(ledgerTrashKey, previousTrashRaw);
+        throw error;
+      }
       invoiceStore.ledger = result.ledger;
       refreshHistory();
-      const ids = plan.trash.slice(0, plan.changed).map(record => record.id);
-      toastUndo(`已将 ${result.changed} 张发票移入回收站。`, () => {
+      const ids = removed.map(record => record.id);
+      toastUndo(`已将 ${result.changed} 张发票移入回收站。` + result.warning, () => {
         if (invoiceStore.purgingTrash) throw new Error('正在整理回收站，请稍后从回收站恢复。');
         const restored = invoiceActions.restoreLedgerEntries(ids);
         toastInfo(`已恢复 ${restored.changed} 张。` + (restored.conflicts ? `另有 ${restored.conflicts} 张同号码记录，请在回收站核对。` : '') + (restored.warning || ''));
@@ -1050,8 +1075,8 @@ export const invoiceActions = {
 };
 
 export function assertLedgerEligible(invoices: readonly CurrentInvoice[]) {
-  const bad = invoices.find(inv => !canEnterLedger(inv, directory.buyers, invoiceStore.ledger));
-  if (bad) throw new Error(intakeDecision(bad, directory.buyers, invoiceStore.ledger).reason);
+  const bad = invoices.find(inv => !canEnterLedger(inv, directory.buyers, invoiceStore.ledger, directory.aliases));
+  if (bad) throw new Error(intakeDecision(bad, directory.buyers, invoiceStore.ledger, directory.aliases).reason);
 }
 
 export function invoiceSummary() {
@@ -1085,7 +1110,7 @@ export function docTypeOptions() {
 export function passesInvoiceFilters(inv: CurrentInvoice) {
   const buyer = (inv.fields.buyer || "").trim() || UNSET_LABEL;
   const docType = (inv.fields.docType || inv.fields.type || "").trim() || UNSET_LABEL;
-  return (invoiceStore.buyerFilter === "全部" || normalizeBuyerName(buyer) === normalizeBuyerName(invoiceStore.buyerFilter))
+  return (invoiceStore.buyerFilter === "全部" || normalizeBuyerName(resolveArchiveName('buyers', buyer)) === normalizeBuyerName(resolveArchiveName('buyers', invoiceStore.buyerFilter)))
     && (invoiceStore.docTypeFilter === "全部" || docType === invoiceStore.docTypeFilter);
 }
 

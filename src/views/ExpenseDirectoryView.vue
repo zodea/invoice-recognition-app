@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import UiTabs from '../components/ui/UiTabs.vue'
+import { renameArchiveEntry } from '../lib/archive-cascade.ts';
+import { collectExpenseSummarySources } from '../lib/ledger-metrics.ts';
 import { notifyArchiveRemoval } from '../lib/archive-feedback.ts';
 import { computed, ref } from 'vue';
 import { useConfirmation } from '../composables/useConfirmation.ts';
 import { directory, saveDirectory, deleteArchive, resolveArchiveName } from '../lib/expense-directory.ts';
 import { invoiceStore } from '../invoiceStore.ts';
-import { dailyJournalStore, countJournalExpense } from '../lib/daily-journal-store.ts';
-import { paymentStore, countPaymentExpense } from '../lib/payment-store.ts';
+import { dailyJournalStore } from '../lib/daily-journal-store.ts';
+import { paymentStore } from '../lib/payment-store.ts';
 import { expenseSummary } from '../lib/expense-summary.ts';
 import { formatMoney } from '../lib/format.ts';
 import { toast, toastError, toastWarn } from '../lib/toast.ts';
@@ -40,19 +42,29 @@ async function remove(kind:DirectoryKind, value:string) {
   try { deleteArchive(kind, value); notifyArchiveRemoval(kind, value); }
   catch (error) { toastError('删除失败：' + (error instanceof Error ? error.message : String(error))); }
 }
-const sources = computed(() => [
-  ...Object.entries(invoiceStore.ledger).map(([key, entry]) => ({ kind: 'invoice' as const, key, entry })),
-  ...paymentStore.rows.filter(countPaymentExpense).map(entry => ({ kind: 'payment' as const, key: entry.id, entry })),
-  ...dailyJournalStore.rows.filter(countJournalExpense).map(entry => ({ kind: 'journal' as const, key: entry.id, entry })),
-]);
+async function rename(kind: DirectoryKind, oldValue: string, newValue: string) {
+  const impact = kind === 'projects' ? '相关发票、付款、速记、分供方记录和送货分区将同步更新。' : '相关发票、付款、速记和档案规则将同步更新。';
+  if (!await requestConfirmation('重命名' + archiveKinds[kind], `将“${oldValue}”改为“${newValue}”？${impact}`, '确认重命名')) return;
+  try {
+    const counts = renameArchiveEntry(kind, oldValue, newValue);
+    if (kind === 'projects' && projectFilter.value === oldValue) projectFilter.value = newValue;
+    if (kind === 'allocations' && allocationFilter.value === oldValue) allocationFilter.value = newValue;
+    toast(`已重命名，同步更新 ${counts.updatedInvoices} 张发票、${counts.updatedPayments} 笔付款、${counts.updatedJournals} 笔速记、${counts.updatedSuppliers} 家分供方。`);
+  } catch (error) { toastError('重命名失败：' + (error instanceof Error ? error.message : String(error))); }
+}
+const sources = computed(() => collectExpenseSummarySources(invoiceStore.ledger, paymentStore.rows, dailyJournalStore.rows));
+const resolvers = {
+  resolveBuyer: (name: string) => resolveArchiveName('buyers', name),
+  resolveProject: (name: string) => resolveArchiveName('projects', name),
+};
 const entries = computed(() => sources.value.map(row => row.entry));
-const groups = computed(() => expenseSummary(entries.value, false, { groupBy: 'both' }));
+const groups = computed(() => expenseSummary(entries.value, false, { ...resolvers, groupBy: 'both' }));
 function optionsFor(key:'project'|'allocation', configured:string[]) {
   return [...new Set([...configured, ...groups.value.map(row => row[key])])].sort((a, b) => a.localeCompare(b, 'zh-CN'));
 }
 const projectOptions = computed(() => optionsFor('project', directory.projects));
 const allocationOptions = computed(() => optionsFor('allocation', directory.allocations));
-const summaryOptions = computed(() => ({ groupBy: groupBy.value, projectFilter: projectFilter.value, allocationFilter: allocationFilter.value }));
+const summaryOptions = computed(() => ({ ...resolvers, groupBy: groupBy.value, projectFilter: projectFilter.value, allocationFilter: allocationFilter.value }));
 const summary = computed(() => expenseSummary(entries.value, bySeller.value, summaryOptions.value));
 function outsideArchive(key:string, value:string) {
   if (key === 'buyer' && value !== '未归属公司') return !directory.buyers.includes(resolveArchiveName('buyers', value));
@@ -83,12 +95,12 @@ const stats=computed<ArchiveStats>(() => {
     const total = previous.cents + cents;
     map.set(key, { count: previous.count + count, cents: total, total: formatMoney(total / 100) });
   };
-  for (const entry of Object.values(invoiceStore.ledger)) addStats(buyers, resolveArchiveName('buyers', entry.buyer ?? ''), 1);
   for (const entry of entries.value) {
-    const rows = expenseSummary([entry], false, { groupBy: 'both' });
+    const rows = expenseSummary([entry], false, { ...resolvers, groupBy: 'both' });
+    if (rows.length) addStats(buyers, rows[0]!.buyer, 1);
     const totalsByProject = new Map();
     for (const row of rows) {
-      const name = resolveArchiveName('projects', row.project);
+      const name = row.project;
       totalsByProject.set(name, (totalsByProject.get(name) || 0) + row.cents);
     }
     for (const [name, cents] of totalsByProject) addStats(projects, name, 1, cents);
@@ -156,10 +168,10 @@ const stats=computed<ArchiveStats>(() => {
         </template>
         <template v-else>
           <div class="grid grid-cols-1 gap-3 lg:grid-cols-3">
-            <ExpenseArchiveCard title="购买方公司" :groups="buyerGroup" :stats="stats" @add="add" @remove="remove">
+            <ExpenseArchiveCard title="购买方公司" :groups="buyerGroup" :stats="stats" @add="add" @remove="remove" @rename="rename">
               <template #actions><button type="button" class="ui-btn-sm" :disabled="!directory.buyers.length" @click="emit('inspect-buyers')">排查台账购买方</button></template>
             </ExpenseArchiveCard>
-            <ExpenseArchiveCard title="使用工地与归属" :groups="siteGroups" :stats="stats" @add="add" @remove="remove" />
+            <ExpenseArchiveCard title="使用工地与归属" :groups="siteGroups" :stats="stats" @add="add" @remove="remove" @rename="rename" />
             <ExpenseAliasCard :stats="stats" />
           </div>
         </template>
