@@ -13,11 +13,12 @@ import { projectNames, isMultiProject, projectAllocationState, projectExpenseRow
 const { confirmation, requestConfirmation, answerConfirmation } = useConfirmation();
 import { readTrashCleanupQueue } from '../lib/ledger-trash-purge.ts';
 import { buyerCheckLabels, matchesBuyerCheck, normalizeBuyerName } from '../lib/invoice-buyer-check.ts';
-import { deductionDisplay } from "../lib/invoice-status-display";
+import { computeEffectiveLedgerTotals, invoiceRedCategory, isExcludedFromEffectiveTotals, matchesRedFilter } from "../lib/invoice-red-flush.ts";
+import { deductionDisplay, invoiceStatusTags } from "../lib/invoice-status-display";
 import { invoiceExpenseColumns } from "../lib/expense-columns";
 import { invoiceProblems } from "../lib/invoice-review";
 import { invoiceActions, invoiceStore } from "../invoiceStore.ts";
-import { deductionStatus, redInvoiceStatus } from "../lib/invoice-ledger-state.ts";
+import { deductionStatus } from "../lib/invoice-ledger-state.ts";
 import { planLedgerMatches } from "../lib/ledger-matching";
 
 const props = withDefaults(defineProps<{initialBuyerCheck?:string}>(),{initialBuyerCheck:'all'});
@@ -63,7 +64,18 @@ async function purgeEntries(ids:string[]) {
 const editInitially = ref(false);
 const projectRows = (entry:KeyedInvoice) => isMultiProject(entry) ? projectExpenseRows(entry) : allocationKind(entry) === '指定工地' ? projectExpenseRows(entry) : [];
 const projectOptions = computed(() => [...new Set([...directory.projects, ...entries.value.flatMap(entry => projectRows(entry).map(row => resolveArchiveName('projects', row.project ?? '')))].filter(Boolean))]);
-const filteredProjectTotal = computed(() => filtered.value.reduce((sum, entry) => sum + projectRows(entry).filter(row => resolveArchiveName('projects', row.project ?? '') === filters.value.project).reduce((subtotal,row) => subtotal + Math.round(Number(row.total ?? 0) * 100),0),0) / 100);
+const filteredProjectTotal = computed(() => {
+  const project = filters.value.project;
+  if (!project) return 0;
+  let cents = 0;
+  for (const entry of filtered.value) {
+    if (isExcludedFromEffectiveTotals(entry, visibleLedger.value).excluded) continue;
+    for (const row of projectRows(entry)) {
+      if (resolveArchiveName('projects', row.project ?? '') === project) cents += Math.round(Number(row.total ?? 0) * 100);
+    }
+  }
+  return cents / 100;
+});
 const supplementCounts = ref<Record<string,number>>({}), tripCounts = ref<Record<string,number>>({}), initialSupplement = ref('');
 const reviewKeys = ref<string[]>([]), reviewingSelection = ref(false), batch = ref<{action:string;entries:KeyedInvoice[]}|null>(null);
 const attachmentsReady = ref(false);
@@ -84,6 +96,15 @@ function openDetail(entry:KeyedInvoice, attachment = '', edit = false, fromSelec
 function moveDetail(offset:number) {
   initialSupplement.value = '';
   selectedKey.value = reviewKeys.value[reviewIndex.value + offset] ?? selectedKey.value;
+}
+function selectCounterpart(key: string) {
+  if (!reviewKeys.value.includes(key)) {
+    reviewKeys.value = [...reviewKeys.value, key];
+    reviewingSelection.value = false;
+  }
+  editInitially.value = false;
+  initialSupplement.value = '';
+  selectedKey.value = key;
 }
 function reviewSelection() {
   if (checkedEntries.value.length) openDetail(checkedEntries.value[0]!, '', false, true);
@@ -107,11 +128,11 @@ const eligibleCount = computed(() => matchPlan.value.matches.filter(({ key }) =>
 const presets:import('../lib/invoice-ui-types.ts').LedgerPreset[] = [
   { key: 'all', label: '全部', test: () => true },
   { key: 'unreimbursed', label: '未报销', test: entry => entry.reimbursement !== '已报销' },
-  { key: 'deduction', label: '待抵扣', test: entry => deductionStatus(entry) === '未勾选' && !redInvoiceStatus(entry) },
+  { key: 'deduction', label: '待抵扣', test: entry => deductionStatus(entry) === '未勾选' && invoiceRedCategory(entry) === 'normal' },
   { key: 'trip', label: '含行程单', test: entry => (tripCounts.value[entry.key] ?? 0) > 0 },
   { key: 'missing', label: '缺原件', test: entry => attachmentsReady.value && !attachmentKeys.value.has(entry.key) },
   { key: 'buyer', label: '购方异常', test: entry => matchesBuyerCheck(buyerChecker.value(entry), 'issues') },
-  { key: 'red', label: '红字票', test: entry => Boolean(redInvoiceStatus(entry)) },
+  { key: 'red', label: '红字票', test: entry => matchesRedFilter(invoiceRedCategory(entry), 'red') },
 ];
 const buyerOptions = computed(() => [...new Set([...directory.buyers, ...entries.value.map(entry => resolveArchiveName('buyers', entry.buyer ?? ''))].filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN')));
 const invalidRange = computed(() => {
@@ -155,8 +176,7 @@ const baseResults = computed(() => {
     if (selection === 'unselected' && official !== '未勾选') return false;
     if (selection === 'unknown' && official !== '未知') return false;
     if (reimbursement !== 'all' && (e.reimbursement || '未核对') !== reimbursement) return false;
-    if (red === 'red' && !redInvoiceStatus(e)) return false;
-    if (red === 'normal' && redInvoiceStatus(e)) return false;
+    if (red !== 'all' && !matchesRedFilter(invoiceRedCategory(e), red)) return false;
     if (attachment === 'yes' && !attachmentKeys.value.has(e.key)) return false;
     if (attachment === 'no' && (!attachmentsReady.value || attachmentKeys.value.has(e.key))) return false;
     return true;
@@ -173,10 +193,7 @@ const filtered = computed(() => {
     return String(a[key] || "").localeCompare(String(b[key] || ""), "zh-CN") * direction;
   });
 });
-const totals = computed(() => filtered.value.reduce<import('../lib/invoice-ui-types.ts').LedgerTotals>((a, e) => {
-  for (const k of ["amount", "tax", "total", "validTax"] as const) if (e[k] !== "" && e[k] != null) { a[k] += Number(e[k]) || 0; a[`${k}Count`]++; }
-  return a;
-}, { amount: 0, tax: 0, total: 0, validTax: 0, amountCount: 0, taxCount: 0, totalCount: 0, validTaxCount: 0 }));
+const totals = computed(() => computeEffectiveLedgerTotals(filtered.value, visibleLedger.value));
 const pageCount = computed(() => Math.max(1, Math.ceil(filtered.value.length / pageSize.value)));
 const paged = computed(() => filtered.value.slice((Math.min(page.value, pageCount.value) - 1) * pageSize.value, Math.min(page.value, pageCount.value) * pageSize.value));
 const allPageChecked = computed(() => paged.value.length > 0 && paged.value.every(e => checkedKeys.value.includes(e.key)));
@@ -266,13 +283,13 @@ onMounted(refreshAttachments);
             <th scope="col">购买方</th><th scope="col">复核状态</th><th scope="col">报销状态</th><th scope="col">发票状态</th><th scope="col">抵扣 / 勾选时间</th><th scope="col">原件</th><th scope="col">附件</th><th scope="col" class="sticky-action">操作</th>
           </tr></thead>
           <tbody>
-            <tr v-for="e in paged" :key="e.key" :class="{ active: selectedKey === e.key }">
+            <tr v-for="e in paged" :key="e.key" :class="{ active: selectedKey === e.key, 'muted-invoice': ['flushed_full','abnormal'].includes(invoiceRedCategory(e)) }">
               <td class="ledger-select"><input v-model="checkedKeys" type="checkbox" :disabled="filtersPending" :value="e.key" :aria-label="'选择发票 '+e.number" /></td>
               <td v-for="[key] in invoiceExpenseColumns" :key="key" :class="{numeric:key==='total',number:key==='number'}"><InvoiceTypeTags v-if="key==='type'" :entry="e" /><span v-else-if="key==='project' && isMultiProject(e)" class="multi-project-cell"><MiddleEllipsis :text="projectNames(e) || '尚未指定工地'" :tail="4" class="ledger-short-text" /><small :class="projectAllocationState(e).complete ? 'allocation-complete' : 'allocation-incomplete'">{{ projectAllocationState(e).label }} · {{ (e.projectAllocations || []).length }} 个工地</small></span><MiddleEllipsis v-else-if="['seller','project','payer','number'].includes(key)" :text="String(e[key] || '—')" :tail="key === 'seller' ? 5 : 6" :class="key==='seller'?'ledger-company-text':'ledger-short-text'" /><template v-else>{{ key==='total'?money(e[key]):e[key]||'—' }}</template></td>
               <td><MiddleEllipsis :text="e.buyer || '—'" :tail="5" class="ledger-company-text" /><small v-if="['missing','unmatched'].includes(buyerChecker(e))" class="buyer-issue">{{ buyerCheckLabels[buyerChecker(e)] }}</small></td>
               <td><span class="status-pill" :class="invoiceProblems(e).length?'warning':'neutral'">{{ invoiceProblems(e).length?'待补全':e.reviewedAt?'已复核':'待复核' }}</span></td>
               <td><span class="status-pill" :class="e.reimbursement==='已报销'?'success':'neutral'">{{ e.reimbursement||'未核对' }}</span></td>
-              <td><InvoiceStatusTags :entry="e" /></td>
+              <td><UiTag v-for="tag in invoiceStatusTags(e, true)" :key="tag.label" :tone="tag.tone">{{ tag.label }}</UiTag><span v-if="!e.invoiceStatus && invoiceRedCategory(e) === 'normal'">—</span></td>
               <td :title="deductionDisplay(e).title"><span v-if="deductionDisplay(e).hasTime">{{ deductionDisplay(e).label }}</span><UiTag v-else :tone="deductionDisplay(e).label==='已抵扣'?'green':'neutral'">{{ deductionDisplay(e).label }}</UiTag></td>
               <td>{{ attachmentKeys.has(e.key)?'已关联':'未关联' }}</td>
               <td><button v-if="supplementCounts[e.key]" type="button" class="detail-link" :aria-label="'查看 '+e.number+' 的附件'" @click="openDetail(e,'first')">附件 {{ supplementCounts[e.key] }} 份</button><span v-else>无附件</span></td>
@@ -302,7 +319,7 @@ onMounted(refreshAttachments);
         <UiModal.Content class="ui-dialog ledger-detail-dialog z-51 flex flex-col overflow-hidden w-[92vw] max-w-[1120px] h-[86vh]">
           <UiModal.Title class="sr-only">发票详情</UiModal.Title>
           <InvoiceLedgerDetail v-if="selected" :key="selectedKey" :entry="selected" :initial-supplement="initialSupplement"
-            :edit-initially="editInitially" :version="attachmentVersion" @close="selectedKey = ''" @attachment-change="refreshAttachments">
+            @select-entry="selectCounterpart" :edit-initially="editInitially" :version="attachmentVersion" @close="selectedKey = ''" @attachment-change="refreshAttachments">
             <template #navigation>
               <nav class="flex flex-wrap items-center gap-2" aria-label="浏览发票">
                 <button class="ui-btn-sm" :disabled="reviewIndex <= 0" @click="moveDetail(-1)">上一张</button>
@@ -337,6 +354,8 @@ onMounted(refreshAttachments);
 .allocation-incomplete,.ledger-table .buyer-issue { color:#92400e; }
 .multi-project-cell { display:flex; flex-direction:column; }
 .ledger-table .numeric,.ledger-table .number { font-variant-numeric:tabular-nums; }
+.muted-invoice { color:#64748b; }
+.muted-invoice .numeric { text-decoration:line-through; }
 .ledger-table .numeric { text-align:right; }
 .detail-link { padding:3px 5px; color:#1867c0; white-space:nowrap; }
 .detail-link.text-danger { color:#b91c1c; }

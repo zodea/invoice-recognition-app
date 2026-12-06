@@ -53,7 +53,7 @@ function chooseDates({ months, offset }:{months:number;offset:number}) {
               <label class="ui-label">查询金额口径<select v-model="filters.amountField" class="ui-input"><option value="total">价税合计</option><option value="amount">不含税金额</option><option value="tax">税额</option></select></label>
               <label class="ui-label">抵税状态<select v-model="filters.selection" class="ui-input"><option value="all">全部</option><option value="selected">已抵税</option><option value="unselected">未勾选</option><option value="unknown">未知</option></select></label>
               <label class="ui-label">报销核对<select v-model="filters.reimbursement" class="ui-input"><option value="all">全部</option><option>未核对</option><option>已报销</option><option>未报销</option></select></label>
-              <label class="ui-label">红字状态<select v-model="filters.red" class="ui-input"><option value="all">全部</option><option value="red">红字 / 冲红</option><option value="normal">无红字标记</option></select></label>
+              <label class="ui-label">红字状态<select v-model="filters.red" class="ui-input"><option value="all">全部</option><option value="normal">正常有效蓝票</option><option value="red_credit">红字冲红票（负数）</option><option value="flushed">已被红冲蓝票（全额/部分）</option><option value="abnormal">红字锁定 / 作废异常</option></select></label>
               <label class="ui-label">原件<select v-model="filters.attachment" class="ui-input"><option value="all">全部</option><option value="yes">已关联</option><option value="no">未关联</option></select></label>
             </div>
             <InvoiceBuyerCheck compact v-model="filters.buyerCheck" :configured="buyersConfigured" :counts="buyerCounts" @scan="emit('scan')" />

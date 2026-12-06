@@ -12,8 +12,10 @@ import { isMultiProject, projectNames, projectExpenseRows, projectAllocationStat
 import { useExpenseOptions } from "../composables/useExpenseOptions";
 const expenseChoices = useExpenseOptions();
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
-import { invoiceActions } from "../invoiceStore.ts";
-import { deductionStatus, missingReimbursementFields, redInvoiceStatus } from "../lib/invoice-ledger-state.ts";
+import { extractRedFlushRefs, findRedBlueCounterparts } from '../lib/invoice-red-flush.ts';
+import { invoiceStatusTags } from '../lib/invoice-status-display.ts';
+import { invoiceActions, invoiceStore } from "../invoiceStore.ts";
+import { deductionStatus, missingReimbursementFields } from "../lib/invoice-ledger-state.ts";
 import { getLedgerAttachment, saveLedgerAttachment } from "../lib/ledger-attachments";
 import { rotateImageUrl } from '../lib/image-utils.ts';
 import { isPdf } from '../lib/file-utils.ts';
@@ -22,7 +24,9 @@ import { invoiceProblems } from "../lib/invoice-review";
 const editing = ref(false);
 const allocationOpen = ref(false);
 const props = withDefaults(defineProps<{entry:KeyedInvoice;version?:number;editInitially?:boolean;initialSupplement?:string}>(),{version:0,initialSupplement:''});
-const emit = defineEmits<{close:[];'attachment-change':[]}>();
+const emit = defineEmits<{close:[];'attachment-change':[];'select-entry':[key:string]}>();
+const counterparts = computed(() => findRedBlueCounterparts(props.entry, invoiceStore.ledger));
+const remarkRefs = computed(() => extractRedFlushRefs(props.entry.remark || ''));
 watch(() => props.entry.key, () => { editing.value = props.editInitially; }, { immediate: true });
 
 const attachment = ref<import('../lib/legacy-ledger-attachments.ts').Supplement|import('../lib/legacy-ledger-attachments.ts').Attachment|null>(null);
@@ -218,7 +222,7 @@ function update(key:keyof InvoiceFact, event:Event) {
 
       </section>
       <aside class="detail-scroll" aria-label="票面和报销信息" tabindex="0">
-        <div class="detail-status"><span :class="{ deducted: deductionStatus(entry) === '已抵税' }">抵税：{{ deductionStatus(entry) }}</span><span>报销：{{ entry.reimbursement || '未核对' }}</span><span v-if="redInvoiceStatus(entry)" class="red-tag">{{ redInvoiceStatus(entry) }}</span></div>
+        <div class="detail-status"><span :class="{ deducted: deductionStatus(entry) === '已抵税' }">抵税：{{ deductionStatus(entry) }}</span><span>报销：{{ entry.reimbursement || '未核对' }}</span><UiTag v-for="tag in invoiceStatusTags(entry, true)" :key="tag.label" :tone="tag.tone">{{ tag.label }}</UiTag></div>
 
         <p v-if="invoiceProblems(entry).length" class="form-notice">待复核：{{ invoiceProblems(entry).join("、") }}</p><InvoiceReviewEditor v-if="editing" :entry="entry" @close="editing=false" /><p v-if="entry.reviewedAt">已人工复核</p><p v-if="entry.reimbursementPeriod">报销期间：{{ entry.reimbursementPeriod }}（具体日期以原记录为准）</p><h3>票面信息</h3>
         <dl class="detail-grid">
@@ -230,6 +234,16 @@ function update(key:keyof InvoiceFact, event:Event) {
           <div><dt>价税合计</dt><dd>{{ money(entry.total) }}</dd></div><div><dt>有效抵扣税额</dt><dd>{{ money(entry.validTax) }}</dd></div>
           <div><dt>票种标签</dt><dd>{{ entry.typeLabel || '—' }}</dd></div><div><dt>勾选时间</dt><dd>{{ entry.selectionTime || '—' }}</dd></div>
           <div><dt>官方勾选状态</dt><dd>{{ entry.officialSelection || '—' }}</dd></div><div><dt>发票状态</dt><dd>{{ entry.invoiceStatus || '—' }}</dd></div>
+          <div v-if="entry.invoiceSource"><dt>发票来源</dt><dd>{{ entry.invoiceSource }}</dd></div>
+          <div v-if="entry.redLockFlag"><dt>红字锁定标志</dt><dd>{{ entry.redLockFlag }}</dd></div>
+          <div v-if="entry.redConfirmNo || remarkRefs.redConfirmNo"><dt>红字确认单号</dt><dd>{{ entry.redConfirmNo || remarkRefs.redConfirmNo }}</dd></div>
+          <div v-if="counterparts.blueTarget || entry.redOffsetTargetNumber || remarkRefs.redOffsetTargetNumber" class="wide">
+            <dt>对应蓝字原票</dt><dd><button v-if="counterparts.blueTarget" class="ui-btn-sm" @click="emit('select-entry', counterparts.blueTarget.key)">{{ counterparts.blueTarget.number || counterparts.blueTarget.key }}</button>
+            <span v-else>{{ entry.redOffsetTargetNumber || remarkRefs.redOffsetTargetNumber }}（台账未收录）</span></dd>
+          </div>
+          <div v-if="counterparts.redOffsets.length" class="wide"><dt>关联红字冲红票</dt><dd class="flex flex-wrap gap-1">
+            <button v-for="red in counterparts.redOffsets" :key="red.key" class="ui-btn-sm" @click="emit('select-entry', red.key)">{{ red.number || red.key }}</button>
+          </dd></div>
           <div><dt>红字蓝字 / 正数</dt><dd>{{ entry.redBlue || '—' }}</dd></div>
         </dl>
         <template v-if="entry.details?.length">

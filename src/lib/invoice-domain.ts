@@ -8,7 +8,8 @@ type MetadataField = 'docType' | 'taxKind' | 'type' | 'typeLabel' | 'dateText' |
   'tags' | 'payer' | 'inputType' | 'invoiceStatus' | 'officialSelection' | 'selectionTime' | 'verifiedAt' |
   'printedAt' | 'firstSeen' | 'reviewedAt' | 'lastUsed' | 'redBlue' | 'reimbursementDate' |
   'reimbursementPeriod' | 'specification' | 'unit' | 'rate' | 'relatedInvoiceNumber' | 'invoiceNumber' |
-  'sourcePath' | 'key' | 'buyerTaxId' | 'sellerTaxId' | 'assignmentNote'
+  'sourcePath' | 'key' | 'buyerTaxId' | 'sellerTaxId' | 'assignmentNote' |
+  'invoiceSource' | 'redLockFlag' | 'redOffsetTargetNumber' | 'redConfirmNo'
 export interface InvoiceFact extends Partial<InvoiceFields>, Partial<Record<MetadataField,string>> {
   rotation?: number
   verified?: boolean

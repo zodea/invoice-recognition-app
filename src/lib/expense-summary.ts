@@ -1,15 +1,16 @@
 import { allocationKind } from './payment-allocation.ts';
 import { isMultiProject, projectExpenseRows } from './invoice-allocation.ts';
 
-import type { InvoiceFact } from './invoice-domain.ts';
+import { isExcludedFromEffectiveTotals } from './invoice-red-flush.ts';
+import type { InvoiceFact, Ledger } from './invoice-domain.ts';
 import type { AllocationInput } from './payment-allocation.ts';
-export function expenseSummary(entries: (InvoiceFact & AllocationInput & {supplementOnly?:boolean})[], bySeller = false, options: {groupBy?:string, projectFilter?:string, allocationFilter?:string, resolveBuyer?: (name: string) => string, resolveProject?: (name: string) => string} = {}) {
+export function expenseSummary(entries: (InvoiceFact & AllocationInput & {supplementOnly?:boolean})[], bySeller = false, options: {effectiveLedger?:Ledger, groupBy?:string, projectFilter?:string, allocationFilter?:string, resolveBuyer?: (name: string) => string, resolveProject?: (name: string) => string} = {}) {
   const { groupBy = 'combined', projectFilter = '', allocationFilter = '' } = options;
   const resolveProject = (name: string) => name && name !== '待分配' ? options.resolveProject?.(name) ?? name : name;
   const selectedProject = resolveProject(projectFilter);
   const map = new Map<string,{buyer:string,project:string,allocation:string,seller:string,cents:number,reimbursedCents:number,count:number}>();
   for (const entry of entries) {
-    if (entry.supplementOnly) continue;
+    if (entry.supplementOnly || (options.effectiveLedger && isExcludedFromEffectiveTotals(entry, options.effectiveLedger).excluded)) continue;
     const allocation = allocationKind(entry);
     const multi = isMultiProject(entry);
     const parts = multi ? projectExpenseRows(entry) : [{ project: entry.project, total: Number(entry.total) || 0 }];

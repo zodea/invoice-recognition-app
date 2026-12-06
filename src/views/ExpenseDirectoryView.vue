@@ -53,6 +53,7 @@ async function rename(kind: DirectoryKind, oldValue: string, newValue: string) {
   } catch (error) { toastError('重命名失败：' + (error instanceof Error ? error.message : String(error))); }
 }
 const sources = computed(() => collectExpenseSummarySources(invoiceStore.ledger, paymentStore.rows, dailyJournalStore.rows));
+const excludedInvoiceCount = computed(() => Object.keys(invoiceStore.ledger).length - sources.value.filter(row => row.kind === 'invoice').length);
 const resolvers = {
   resolveBuyer: (name: string) => resolveArchiveName('buyers', name),
   resolveProject: (name: string) => resolveArchiveName('projects', name),
@@ -131,6 +132,7 @@ const stats=computed<ArchiveStats>(() => {
           <section class="ui-panel overflow-hidden" aria-label="费用汇总">
             <header class="ui-section-header flex-wrap">
               <h2 class="text-sm font-semibold">费用汇总清单</h2>
+              <span v-if="excludedInvoiceCount" class="ui-badge-neutral">已剔除红冲及作废异常发票 {{ excludedInvoiceCount }} 张</span>
               <ExpenseAssignmentImport label="批量导入归属调整" compact />
             </header>
             <div class="flex flex-wrap items-center gap-2 border-b border-line px-3 py-2">

@@ -1,4 +1,5 @@
 import type { BatchReference, InvoiceFact, InvoiceDocument, FieldsInput, Ledger, ExcelRow } from './invoice-domain.ts'
+import { invoiceRedCategory } from './invoice-red-flush.ts';
 import { appStorage } from './app-storage.ts';
 import { isMultiProject, projectAllocationState } from './invoice-allocation.ts';
 import { allocationKind } from './payment-allocation.ts';
@@ -132,7 +133,15 @@ function resolvedLedgerType(f: InvoiceFact) {
   return f.type || f.taxKind || f.docType || "";
 }
 
-function entryFromInvoice(inv: InvoiceDocument, day: string) {
+function redMetadata(f: InvoiceFact, previous: InvoiceFact = {}) {
+  const metadata: InvoiceFact = {};
+  for (const key of ['remark','redBlue','invoiceStatus','redOffsetTargetNumber','redConfirmNo','redLockFlag','invoiceSource'] as const) {
+    if (f[key] && !previous[key] && !previous.reviewedAt) metadata[key] = f[key];
+  }
+  return metadata;
+}
+
+function entryFromInvoice(inv: InvoiceDocument, day: string, previous?: InvoiceFact) {
   const f = fields(inv);
   const key = ledgerKey(inv);
   return {
@@ -149,6 +158,7 @@ function entryFromInvoice(inv: InvoiceDocument, day: string) {
     type: resolvedLedgerType(f),
     taxKind: f.taxKind || "",
     service: f.category || f.service || "",
+    ...redMetadata(f, previous),
     firstSeen: day,
   };
 }
@@ -194,12 +204,10 @@ export function shouldDefaultExcludeByHistory(ledger: Ledger, inv: InvoiceDocume
 
 // 红字发票与原蓝票被冲红是不同状态，仅依据来源字段或负数金额标识。
 export function redInvoiceStatus(entry: InvoiceFact) {
-  const status = String(entry?.invoiceStatus || "");
-  if (/部分.*冲红|部分.*红冲/.test(status)) return "部分冲红";
-  if (/冲红|红冲/.test(status)) return "已冲红";
-  const value = String(entry?.redBlue || "").trim();
-  if (/红字|负数/.test(value) || value === "否" || [entry?.amount, entry?.total, entry?.tax].some(v => v !== "" && v != null && Number(v) < 0)) return "红字发票";
-  return "";
+  const category = invoiceRedCategory(entry);
+  if (category === 'flushed_partial') return '部分冲红';
+  if (category === 'flushed_full') return '已冲红';
+  return category === 'red_credit' ? '红字发票' : '';
 }
 
 // 把本批发票记入台账（标记“已用/已报销”），返回 { ledger, added, repeated }
@@ -230,7 +238,7 @@ export function recordInvoices(ledger: Ledger, invoices: InvoiceDocument[], batc
     entry.seller = entry.seller || f.seller || "";
     entry.buyer = entry.buyer || f.buyer || "";
     if (!entry.total) entry.total = round2(f.total);
-    next[key] = entry;
+    next[key] = { ...entry, ...redMetadata(f, prev) };
   }
   return { ledger: next, added, repeated };
 }
@@ -241,8 +249,8 @@ export function markPrintedInvoices(ledger: Ledger, invoices: InvoiceDocument[],
   const batchDate = batch.date || today();
   let added = 0, updated = 0;
   for (const inv of invoices || []) {
-    const base = entryFromInvoice(inv, batchDate);
-    const prev = next[base.key];
+    const prev = next[ledgerKey(inv)];
+    const base = entryFromInvoice(inv, batchDate, prev);
     const entry = {
       ...(prev || {}),
       ...base,

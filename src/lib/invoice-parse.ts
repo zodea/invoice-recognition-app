@@ -1,3 +1,5 @@
+import { extractRedFlushRefs } from './invoice-red-flush.ts';
+import type { InvoiceFact } from './invoice-domain.ts';
 import { parsePaymentEvidence } from './payment-evidence.ts';
 // 从发票文本（电子发票抽到的文字，或扫描件 OCR 的文字）里尽力抽取关键字段。
 // 中国增值税发票/数电票字段：发票号码、开票日期、购/销方、金额、税额、价税合计。
@@ -128,7 +130,7 @@ export function parseInvoice(rawText: string) {
   }
   text = text.replace(/([（(])[ \t]*(小写|大写)[ \t]*([）)])/g, '$1$2$3');
   const compactText = text.replace(/\s+/g, '');
-  const f:Required<Pick<import('./invoice-domain.ts').InvoiceFact, 'code'|'number'|'date'|'dateText'|'buyer'|'seller'|'amount'|'tax'|'total'|'rate'|'type'|'taxKind'|'docType'|'remark'|'service'|'category'>> = { code: "", number: "", date: "", dateText: "", buyer: "", seller: "", amount: "", tax: "", total: "", rate: "", type: "", taxKind: "", docType: "", remark: "", service: "", category: "" };
+  const f:InvoiceFact & Required<Pick<InvoiceFact, 'code'|'number'|'date'|'dateText'|'buyer'|'seller'|'amount'|'tax'|'total'|'rate'|'type'|'taxKind'|'docType'|'remark'|'service'|'category'>> = { code: "", number: "", date: "", dateText: "", buyer: "", seller: "", amount: "", tax: "", total: "", rate: "", type: "", taxKind: "", docType: "", remark: "", service: "", category: "" };
 
   // 单据大类（发票 / 行程单 / 货物运输凭证 / 未识别），按原始文本判定一次
   f.docType = classifyDocType(rawText);
@@ -141,9 +143,11 @@ export function parseInvoice(rawText: string) {
   Object.assign(f, detectInvoiceType(text, compactText, f.docType));
 
   // 发票号码（数电 20 位；旧版 8 位）
-  const num = text.match(/发\s*票\s*号\s*码[:：]?\s*([0-9]{8,25})/) ||
-    text.match(/票\s*据\s*号\s*码[:：]?\s*([0-9]{8,25})/);
-  const compactNumber = compactText.match(/发票号码[:：]?(\d{20})(?!\d)/);
+  // 蓝票引用也含“发票号码”，不可用它填充红票自身的号码。
+  const numberText = text.replace(/(?:被红冲蓝字|被冲红蓝字|对应正数发票)[^\n]{0,20}?号码\s*:?\s*[\d ]+/g, '');
+  const num = numberText.match(/发\s*票\s*号\s*码[:：]?\s*([0-9]{8,25})/) ||
+    numberText.match(/票\s*据\s*号\s*码[:：]?\s*([0-9]{8,25})/);
+  const compactNumber = numberText.replace(/\s+/g, "").match(/发票号码[:：]?(\d{20})(?!\d)/);
   if (compactNumber && f.docType !== '医疗票据') f.number = compactNumber[1]!;
   else if (num) f.number = num[1]!;
   // 医疗票据 OCR 常将“票据”误读为“桑据/垂据/栗据/承接”。仅在医疗票据标题下容错。
@@ -151,18 +155,18 @@ export function parseInvoice(rawText: string) {
     const receipt = text.match(/(?:^|\n)\s*(?:[桑垂栗景]据|承接)\s*号\s*码\s*[:：]\s*([0-9]{8,12})(?![0-9])/);
     if (receipt) f.number = receipt[1]!;
   }
-  const code = text.match(/发\s*票\s*代\s*码[:：]?\s*([0-9]{10,12})/);
+  const code = numberText.match(/发\s*票\s*代\s*码[:：]?\s*([0-9]{10,12})/);
   if (code) f.code = code[1]!;
   // 没匹配到“发票号码”标签时，兜底找一串 20 位数字
   if (!f.number && f.docType !== "医疗票据") {
-    const bare = text.match(/\b([0-9]{20})\b/);
+    const bare = numberText.match(/\b([0-9]{20})\b/);
     if (bare) f.number = bare[1]!;
   }
   // 字符间含空格的版式（每个数字单独定位，抽出来是「2 6 3 3 …」）：去空格后再取。
   // 只吃同一行的数字+空格（不跨行），避免把后面别行的数字并进来。
   if (!f.number) {
     const sp =
-      text.match(/发\s*票\s*号\s*码[:：]?[^\S\n]*([0-9](?:[0-9 ]*[0-9])?)/) ||
+      numberText.match(/发\s*票\s*号\s*码[:：]?[^\S\n]*([0-9](?:[0-9 ]*[0-9])?)/) ||
       text.match(/票\s*据\s*号\s*码[:：]?[^\S\n]*([0-9](?:[0-9 ]*[0-9])?)/);
     if (sp) {
       const digits = sp[1]!.replace(/ /g, "");
@@ -299,28 +303,27 @@ export function parseInvoice(rawText: string) {
     const grouped = text.match(/小写[)）]?\s*[:：]?\s*[¥￥]?\s*(\d{1,3}(?:\.\d{3})+\.\d{2})(?![\d.])/);
     if (grouped) f.total = toNumber(grouped[1]!.replace(/\.(?=\d{3}(?:\.|$))/g, ""));
   }
+  // 将币符两侧的负号整理为同一形式，字段捕获始终包含符号。
+  const moneyText = text.replace(/-[ \t]*([¥￥])/g, '$1-').replace(/-[ \t]+(?=\d)/g, '-');
   const total =
-    text.match(/价税合计[\s\S]{0,40}?[（(]?小写[）)]?\s*[¥￥]?\s*([0-9,]+\.[0-9]{2})(?![\d.])/) ||
-    text.match(/[（(]小写[）)]\s*[¥￥]?\s*([0-9,]+\.[0-9]{2})(?![\d.])/) ||
-    text.match(/价税合计[\s\S]{0,20}?[¥￥]\s*([0-9,]+\.[0-9]{2})(?![\d.])/);
+    moneyText.match(/价税合计[\s\S]{0,40}?[（(]?小写[）)]?\s*[:：]?\s*[¥￥]?\s*(-?[0-9,]+\.[0-9]{2})(?![\d.])/) ||
+    moneyText.match(/小写[)）]?\s*[:：]?\s*[¥￥]?\s*(-?[0-9,]+\.[0-9]{2})(?![\d.])/) ||
+    moneyText.match(/价税合计\s*[:：]?\s*(-?[0-9,]+\.[0-9]{2})(?![\d.])/) ||
+    moneyText.match(/价税合计[\s\S]{0,20}?[¥￥]\s*(-?[0-9,]+\.[0-9]{2})(?![\d.])/);
   if (total && f.total === "") f.total = toNumber(total[1]);
-  if (f.total === "") {
-    const m = text.match(/小写[)）]?\s*[:：]?\s*[¥￥]?\s*([0-9,]+\.[0-9]{2})(?![\d.])/);
-    if (m) f.total = toNumber(m[1]);
-  }
 
   // 部分增值税专用发票把每个字符单独定位，抽出来成「¥ 2 0 . 5 2」。上面的连续数字正则抽不到，
   // 这里加“字符间含空格”的兜底（仅限金额/逗号/小数点，不跨行，避免误并相邻列）。
   const despace = (s: string | undefined) => (s ?? "").replace(/[\s,]/g, "");
   if (f.total === "") {
-    const m = text.match(/小写[)）]?\s*[¥￥]\s*([0-9][0-9 ,]*\.[0-9 ]*[0-9])(?![\d.])/);
+    const m = moneyText.match(/小写[)）]?\s*[¥￥]\s*(-?[0-9][0-9 ,]*\.[0-9 ]*[0-9])(?![\d.])/);
     if (m) f.total = toNumber(despace(m[1]));
   }
 
   // 合计 金额 + 税额（常见一行：合计 ¥金额 ¥税额）
   const sum =
-    text.match(/合\s*计\s*[¥￥]\s*([0-9,]+\.[0-9]{2})\s*[¥￥]\s*([0-9,]+\.[0-9]{2})/) ||
-    text.match(/合\s*计\s*[¥￥]\s*([0-9][0-9 ,]*\.[0-9 ]*[0-9])\s*[¥￥]\s*([0-9][0-9 ,]*\.[0-9 ]*[0-9])/);
+    moneyText.match(/合\s*计\s*[:：]?\s*[¥￥]?\s*([+-]?[0-9,]+\.[0-9]{2})(?:\s*[¥￥]\s*|\s+)([+-]?[0-9,]+\.[0-9]{2})/) ||
+    moneyText.match(/合\s*计\s*[¥￥]\s*(-?[0-9][0-9 ,]*\.[0-9 ]*[0-9])\s*[¥￥]\s*(-?[0-9][0-9 ,]*\.[0-9 ]*[0-9])/);
   if (sum) {
     f.amount = toNumber(despace(sum[1]));
     f.tax = toNumber(despace(sum[2]));
@@ -334,9 +337,13 @@ export function parseInvoice(rawText: string) {
   }
   // 单独的税额
   if (f.tax === "") {
-    const taxM = text.match(/税\s*额[\s\S]{0,10}?[¥￥]\s*([0-9,]+\.[0-9]{2})/) ||
-      text.match(/税\s*额[:：]?\s*([0-9,]+\.[0-9]{2})/);
+    const taxM = moneyText.match(/税\s*额\s*[:：]?\s*[¥￥]?\s*(-?[0-9,]+\.[0-9]{2})/) ||
+      moneyText.match(/税\s*额[\s\S]{0,10}?[¥￥]\s*(-?[0-9,]+\.[0-9]{2})/);
     if (taxM) f.tax = toNumber(taxM[1]);
+  }
+  if (f.amount === "") {
+    const amount = moneyText.match(/(?:^|\n)\s*(?:不含税)?金额\s*[:：]?\s*[¥￥]?\s*(-?[0-9,]+\.[0-9]{2})(?![\d.])/);
+    if (amount) f.amount = toNumber(amount[1]);
   }
   // 金额 = 价税合计 - 税额（兜底）
   if (f.amount === "" && f.total !== "" && f.tax !== "") {
@@ -413,6 +420,15 @@ export function parseInvoice(rawText: string) {
     if (!f.service || !/[一-龥]/.test(f.service)) f.service = f.category;
   }
 
+  Object.assign(f, extractRedFlushRefs(text));
+  for (const field of ['amount', 'tax', 'total'] as const) {
+    if (Number(f[field]) < 0) {
+      f[field] = Number(f[field]).toFixed(2);
+      f.redBlue = '红字';
+    }
+  }
+  if (f.redOffsetTargetNumber || /被红冲蓝字|被冲红蓝字|红字发票信息确认单|负数发票/.test(compactText) ||
+    /红字发票/.test(compactText.split('备注', 1)[0]!)) f.redBlue = '红字';
   return f;
 }
 

@@ -46,6 +46,21 @@ function save(){try{const r=invoiceActions.saveReviewedInvoice(props.entry.key,d
       <InvoiceMoneyField v-model="draft.tax" label="税额" />
       <InvoiceMoneyField v-model="draft.total" label="价税合计" />
     </div>
+    <fieldset class="min-w-0">
+      <legend class="mb-1 text-sm font-semibold">发票状态与红冲信息</legend>
+      <div class="grid grid-cols-2 gap-2">
+        <label class="ui-label">发票状态<input v-model.trim="draft.invoiceStatus" class="ui-input" list="review-invoice-status" /></label>
+        <datalist id="review-invoice-status"><option v-for="status in ['正常','已红冲-全额','已红冲-部分','已作废','异常','失控']" :key="status" :value="status" /></datalist>
+        <label class="ui-label">红蓝字标识<select v-model="draft.redBlue" class="ui-input" @change="checked = false">
+          <option value="">未标明</option><option>蓝字</option><option>红字</option>
+          <option v-if="entry.redBlue && !['蓝字','红字'].includes(entry.redBlue)">{{ entry.redBlue }}</option>
+        </select></label>
+        <label class="ui-label">红字锁定标志<input v-model.trim="draft.redLockFlag" class="ui-input" list="review-lock-status" /></label>
+        <datalist id="review-lock-status"><option value="锁定" /><option value="未锁定" /></datalist>
+        <label class="ui-label">对应蓝字票号<input v-model.trim="draft.redOffsetTargetNumber" class="ui-input ui-money" inputmode="numeric" /></label>
+        <label class="ui-label">红字确认单号<input v-model.trim="draft.redConfirmNo" class="ui-input" /></label>
+      </div>
+    </fieldset>
     <p v-if="isMultiProject(entry)">多工地分配：{{ projectNames(entry) || '待分配' }}（请在工地分配中调整）</p>
     <template v-else>
       <label ref="allocationField" class="ui-label">费用归属<ExpenseAllocationSelect v-model="draft.allocation" v-model:project="draft.project" v-model:buyer="draft.buyer" @change="checked = false" /></label>

@@ -1099,7 +1099,8 @@ export const invoiceActions = {
   saveReviewedInvoice(key: string, changes: InvoiceFact) {
     const prev = invoiceStore.ledger[key];
     if (!prev) return {ok:false, message:"记录不存在"};
-    const allowed = ["paymentDate","service","remark","allocation","date","buyer","seller","type","amount","tax","total","project","purpose","payer","reimburser","expenseOwner","assignmentNote"] as const;
+    const allowed = ["paymentDate","service","remark","allocation","date","buyer","seller","type","amount","tax","total","project","purpose","payer","reimburser","expenseOwner","assignmentNote",
+      "invoiceStatus","redBlue","redLockFlag","redOffsetTargetNumber","redConfirmNo"] as const;
     const editableKeys = new Set<string>(allowed);
     const entry = {...prev, ...Object.fromEntries(Object.entries(changes).filter(([k])=>editableKeys.has(k)))};
     const typeChanged = Object.hasOwn(changes, 'type');

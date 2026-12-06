@@ -1,6 +1,7 @@
 import type { InvoiceDocument, Ledger, ExcelRow } from './invoice-domain.ts'
 import type { InvoiceFact } from './invoice-domain.ts'
 type ImportedEntry=ReturnType<typeof parseInputInvoiceRows>[number]
+import { extractRedFlushRefs, redCategoryLabel } from './invoice-red-flush.ts';
 import * as XLSX from 'xlsx/xlsx.mjs';
 import { isMultiProject, projectAllocationState, projectNames, projectExpenseRows } from './invoice-allocation.ts';
 import { allocationKind } from './payment-allocation.ts';
@@ -50,6 +51,9 @@ const COLUMN_ALIASES = {
   total: ["价税合计", "合计金额"],
   redBlue: ["红字蓝字", "是否正数发票"],
   invoiceStatus: ["发票状态", "状态"],
+  invoiceSource: ["发票来源"],
+  redLockFlag: ["红字锁定标志", "红字锁定"],
+  remark: ["备注"],
 };
 
 function findHeader(rows: ExcelRow[]):{rowIndex:number;map:Record<string,number>} {
@@ -123,7 +127,12 @@ export function parseInputInvoiceRows(rows: ExcelRow[], { sourceName = "进项�
     const buyerCell = pick(row, map, "buyer");
     const buyerTaxId = taxId(pick(row, map, "buyerTaxId")) || taxId(buyerCell);
     const inferredBuyer = !buyerTaxId || buyerTaxId === taxpayer.id ? taxpayer.name : "";
+    const remark = cellText(pick(row, map, "remark"));
     entries.push({
+      remark,
+      ...extractRedFlushRefs(remark),
+      invoiceSource: cellText(pick(row, map, "invoiceSource")),
+      redLockFlag: cellText(pick(row, map, "redLockFlag")),
       key: number,
       number,
       code: cellText(pick(row, map, "code")),
@@ -181,6 +190,12 @@ function mergeInputEntries(ledger: Ledger, imported: ImportedEntry[]) {
       verifiedAt: prev?.verifiedAt || item.verifiedAt,
       printedAt: prev?.printedAt || item.printedAt,
     };
+    // 重导明细（可能只含折扣行）时，已有基础表的整票金额仍是权威值。
+    if ('details' in item && prev?.importSources?.some(source => source.name?.endsWith('发票基础信息'))) {
+      for (const field of ['amount','tax','total', ...detailMetadata] as const) {
+        if (prev[field] != null && prev[field] !== '') Object.assign(entry, { [field]: prev[field] });
+      }
+    }
     // 勾选表可没有含税金额。仅用同一来源的票面金额和税额补空值。
     if (!prev?.reviewedAt && (entry.total === "" || entry.total == null) && item.amount !== "" && item.tax !== "") {
       entry.total = round2(Number(item.amount) + Number(item.tax));
@@ -192,8 +207,14 @@ function mergeInputEntries(ledger: Ledger, imported: ImportedEntry[]) {
 }
 
 export function importInputInvoiceRows(ledger: Ledger, rows: ExcelRow[], opts: {sourceName?:string;importedAt?:string} = {}) {
-  return mergeInputEntries(ledger, parseInputInvoiceRows(rows, opts));
+  const parsed = parseInputInvoiceRows(rows, opts);
+  const repeated = new Set(parsed.map(entry => entry.key)).size < parsed.length;
+  const detailRows = opts.sourceName?.endsWith("信息汇总表") || (repeated && (findHeader(rows).map.service != null ||
+    parsed.some(e => /^(是|蓝字|正数)$/.test(e.redBlue) && (Number(e.amount) < 0 || Number(e.total) < 0))));
+  return mergeInputEntries(ledger, detailRows ? groupInvoiceDetails(parsed) : parsed);
 }
+
+const detailMetadata = ['redBlue', 'invoiceStatus', 'invoiceSource', 'redLockFlag', 'remark', 'redOffsetTargetNumber', 'redConfirmNo'] as const;
 
 // 明细工作表的金额属于每行商品；同一号码聚合为一张票并保留各行。
 function groupInvoiceDetails(entries: ImportedEntry[]) {
@@ -206,8 +227,12 @@ function groupInvoiceDetails(entries: ImportedEntry[]) {
     const first = items[0]!;
     const sum = (field:"amount"|"tax"|"total") => items.every(e => e[field] !== "" && e[field] != null)
       ? round2(items.reduce((value, e) => value + Number(e[field]), 0)) : "";
+    const metadata = { ...first };
+    for (const field of detailMetadata) {
+      metadata[field] = items.find(item => item[field])?.[field] || "";
+    }
     return {
-      ...first,
+      ...metadata,
       amount: sum("amount"), tax: sum("tax"), total: sum("total"),
       service: items.map(e => e.service).filter(Boolean).join("；"),
       details: items.map(e => ({ service: e.service, specification: e.specification, unit: e.unit, quantity: e.quantity, unitPrice: e.unitPrice, amount: e.amount, tax: e.tax, total: e.total, rate: e.rate })),
@@ -241,7 +266,12 @@ export function importInputInvoiceWorkbookBytes(ledger: Ledger, bytes: ArrayBuff
     const groups = groupInvoiceDetails(parseInputInvoiceRows(detailRows, { ...opts, sourceName: `${opts.sourceName || "进项发票导入"}:信息汇总表` }));
     for (const group of groups) {
       if (baseKeys.has(group.key)) {
-        next[group.key] = { ...next[group.key], details: group.details, service: group.service || next[group.key]?.service || "" };
+        const base = next[group.key]!;
+        const entry = { ...base, details: group.details, service: group.service || base.service || "" };
+        for (const field of detailMetadata) {
+          if (!entry[field] && group[field]) entry[field] = group[field];
+        }
+        next[group.key] = entry;
       } else {
         const r = mergeInputEntries(next, [group]);
         next = r.ledger; imported += r.imported; added += r.added; updated += r.updated;
@@ -256,6 +286,7 @@ export function buildHistoryReportBytes(ledger: Ledger) {
   const wb = XLSX.utils.book_new();
   const header = ["发票号码", "开票日期", "销售方", "购买方", "不含税金额", "税率", "税额", "价税合计", "发票种类", "进项类型", "货物/劳务/服务", "发票状态", "抵税状态", "认证日期", "是否已打印", "打印日期", "使用批次数", "最近使用", "是否重复使用", "导入来源", "使用批次", "官方勾选状态", "报销状态", "工地", "支付方式", "标签", "有效抵扣税额", "票种标签", "勾选时间", "红字蓝字", "红冲标记", "报销人", "用途"];
   header.push("付款账户 / 付款人", "报销日期", "费用标签", "报销期间", "费用归属", "复核时间", "工地分配状态");
+  header.push("红冲类别", "对应蓝字票号", "红字确认单号", "红字锁定标志", "发票来源");
   const rows:ExcelRow[] = [header];
   const entries = Object.values(ledger || {}).sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
   let total = 0, verifiedCount = 0, printedCount = 0, repeatCount = 0;
@@ -266,6 +297,7 @@ export function buildHistoryReportBytes(ledger: Ledger) {
     if (e.printed) printedCount++;
     if (repeat) repeatCount++;
     total += Number(e.total) || 0;
+    const refs = extractRedFlushRefs(e.remark || "");
     rows.push([
       e.number || e.key || "", e.date || "", e.seller || "", e.buyer || "",
       e.amount === "" || e.amount == null ? "" : Number(e.amount),
@@ -280,6 +312,7 @@ export function buildHistoryReportBytes(ledger: Ledger) {
       (e.batches || []).map((b) => b.name || b.date).filter(Boolean).join("；"),
       e.officialSelection || "", e.reimbursement || "未核对", projectNames(e), e.payment || "", e.tags || "",
       e.validTax === "" || e.validTax == null ? "" : Number(e.validTax), e.typeLabel || "", e.selectionTime || "", e.redBlue || "", redInvoiceStatus(e), e.reimburser || "", e.purpose || "", e.payer || "", e.reimbursementDate || "", e.expenseTag || "", e.reimbursementPeriod || "", allocationKind(e), e.reviewedAt || "", isMultiProject(e) ? projectAllocationState(e).label : "",
+      redCategoryLabel(e), e.redOffsetTargetNumber || refs.redOffsetTargetNumber, e.redConfirmNo || refs.redConfirmNo, e.redLockFlag || "", e.invoiceSource || "",
     ]);
   }
   rows.push([]);
