@@ -69,6 +69,54 @@ export function classifyDocType(rawText: string) {
   return "未识别";
 }
 
+const invoiceTypePatterns: [RegExp, string][] = [
+  [/(?:电子发票|数电发票?)\s*[(（]\s*增值税专用发票\s*[)）]/, "电子发票（增值税专用发票）"],
+  [/(?:电子发票|数电发票?)\s*[(（]\s*(?:增值税)?普通发票\s*[)）]/, "电子发票（普通发票）"],
+  [/增值税电子专用发票/, "增值税电子专用发票"],
+  [/增值税电子普通发票/, "增值税电子普通发票"],
+  [/增值税专用发票/, "增值税专用发票"],
+  [/增值税普通发票/, "增值税普通发票"],
+  [/航空运输电子客票行程单/, "航空运输电子客票行程单"],
+  [/铁路电子客票/, "铁路电子客票"],
+  [/电子发票|数电发票?/, "电子发票"],
+  [/专用发票/, "专用发票"],
+  [/普通发票/, "普通发票"],
+  [/数电/, "数电"],
+];
+
+function taxKindOf(parts: string[]) {
+  if (parts.some(part => /专用发票|增值税专票/.test(part))) return "专用发票";
+  if (parts.some(part => /普通发票|增值税普票/.test(part))) return "普通发票";
+  return "";
+}
+
+function detectInvoiceType(text: string, compactText: string, docType: string) {
+  if (docType === "医疗票据") return { type: "医疗票据", taxKind: "" };
+  const full = [text, compactText];
+  const sections = [full];
+  const remarkIndex = text.search(/备\s*注/);
+  let headerTaxKind = "";
+  if (remarkIndex >= 0) {
+    const header = text.slice(0, remarkIndex);
+    const titleParts = [header, header.replace(/\s+/g, "")];
+    sections.unshift(titleParts);
+    headerTaxKind = taxKindOf(titleParts);
+  }
+  const taxKind = headerTaxKind || taxKindOf(full);
+  // 优先取备注前的票面标题，同一优先级同时检查原文和去空白文本。
+  for (const parts of sections) {
+    const match = invoiceTypePatterns.find(([pattern]) => parts.some(part => pattern.test(part)));
+    if (!match) continue;
+    const type = match[1];
+    if (type === "电子发票" || type === "数电") {
+      if (taxKind === "专用发票") return { type: "电子发票（增值税专用发票）", taxKind };
+      if (taxKind === "普通发票") return { type: "电子发票（普通发票）", taxKind };
+    }
+    return { type, taxKind: taxKindOf([type]) || taxKind };
+  }
+  return { type: "", taxKind };
+}
+
 export function parseInvoice(rawText: string) {
   // NFKC 归一：全角→半角、兼容字符（兼容冒号/￥/数字、康熙部首⼴→广 等）统一，
   // 显著提升“开票日期/价税合计/名称”等字段的命中率（如麦当劳那张日期原本抽不到）。
@@ -90,15 +138,7 @@ export function parseInvoice(rawText: string) {
     return f;
   }
 
-  // 发票类型
-  const tMatch = text.match(/(电子发票|增值税电子专用发票|增值税电子普通发票|增值税专用发票|增值税普通发票|普通发票|专用发票|数电)/);
-  if (tMatch) f.type = tMatch[1]!;
-  if (f.docType === "医疗票据") f.type = "医疗票据";
-
-  // 专票/普票判定（分目录“发票类型”用）：很多票 type 抽成笼统“电子发票”，
-  // 但括注/全称里有“专用发票/普通发票”，据此给出更准的专票/普票分类。
-  if (/专用发票/.test(text)) f.taxKind = "专用发票";
-  else if (/普通发票/.test(text)) f.taxKind = "普通发票";
+  Object.assign(f, detectInvoiceType(text, compactText, f.docType));
 
   // 发票号码（数电 20 位；旧版 8 位）
   const num = text.match(/发\s*票\s*号\s*码[:：]?\s*([0-9]{8,25})/) ||

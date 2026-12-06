@@ -124,6 +124,14 @@ export function money(value: unknown) {
   return Number.isFinite(n) ? round2(n) : "";
 }
 
+function resolvedLedgerType(f: InvoiceFact) {
+  if (f.type === "电子发票" || f.type === "数电") {
+    if (f.taxKind === "专用发票") return "电子发票（增值税专用发票）";
+    if (f.taxKind === "普通发票") return "电子发票（普通发票）";
+  }
+  return f.type || f.taxKind || f.docType || "";
+}
+
 function entryFromInvoice(inv: InvoiceDocument, day: string) {
   const f = fields(inv);
   const key = ledgerKey(inv);
@@ -138,7 +146,8 @@ function entryFromInvoice(inv: InvoiceDocument, day: string) {
     tax: money(f.tax),
     total: money(f.total),
     rate: f.rate || "",
-    type: f.taxKind || f.type || f.docType || "",
+    type: resolvedLedgerType(f),
+    taxKind: f.taxKind || "",
     service: f.category || f.service || "",
     firstSeen: day,
   };
@@ -207,7 +216,7 @@ export function recordInvoices(ledger: Ledger, invoices: InvoiceDocument[], batc
     const prev = next[key];
     const entry = prev
       ? { ...prev, batches: [...(prev.batches || [])] }
-      : { key, number: f.number || "", date: f.date || f.dateText || "", seller: f.seller || "", buyer: f.buyer || "", total: round2(f.total), type: f.taxKind || f.type || f.docType || "", verified: false, printed: false, firstSeen: batchDate, batches: [] };
+      : { key, number: f.number || "", date: f.date || f.dateText || "", seller: f.seller || "", buyer: f.buyer || "", total: round2(f.total), type: resolvedLedgerType(f), taxKind: f.taxKind || "", verified: false, printed: false, firstSeen: batchDate, batches: [] };
     if (prev) repeated++; else added++;
     // 同一批次不重复登记
     if (!entry.batches.some((b) => b.name === batchName && b.date === batchDate)) {
@@ -237,7 +246,7 @@ export function markPrintedInvoices(ledger: Ledger, invoices: InvoiceDocument[],
     const entry = {
       ...(prev || {}),
       ...base,
-      ...(prev?.reviewedAt ? Object.fromEntries((["buyer","seller","date","type","amount","tax","total"] as const).map(k=>[k,prev[k]])) : {}),
+      ...(prev?.reviewedAt ? Object.fromEntries((["buyer","seller","date","type","taxKind","amount","tax","total"] as const).map(k=>[k,prev[k]])) : {}),
       verified: !!prev?.verified,
       verifiedAt: prev?.verifiedAt || "",
       printed: true,

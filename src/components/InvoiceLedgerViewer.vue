@@ -138,10 +138,12 @@ const baseResults = computed(() => {
     if ((startDate && (!date || date < startDate)) || (endDate && (!date || date > endDate))) return false;
     if (q) {
       const details = Array.isArray(e.details) ? e.details.map(line => line.service) : [];
+      const allocations = e.projectAllocations || [];
       const text = [
         e.number, e.seller, e.buyer, e.type, e.reimburser, projectNames(e), e.purpose, e.tags,
         resolveArchiveName('buyers', e.buyer ?? ''), resolveArchiveName('projects', e.project ?? ''),
-        e.service, e.remark, e.assignmentNote, ...details,
+        e.allocation, ...allocations.map(row => resolveArchiveName('projects', row.project ?? '')),
+        ...allocations.map(row => row.remark), e.service, e.remark, e.assignmentNote, ...details,
       ].join(' ').toLowerCase();
       if (!q.split(/\s+/).every(word => text.includes(word))) return false;
     }
@@ -163,6 +165,7 @@ const filtered = computed(() => {
   const direction = sortDir.value === "asc" ? 1 : -1;
   return list.slice().sort((a, b) => {
     const key = sortKey.value;
+    if (key === "project") return projectNames(a).localeCompare(projectNames(b), "zh-CN") * direction;
     if (["amount", "tax", "total"].includes(key)) return ((Number(a[key]) || 0) - (Number(b[key]) || 0)) * direction;
     return String(a[key] || "").localeCompare(String(b[key] || ""), "zh-CN") * direction;
   });

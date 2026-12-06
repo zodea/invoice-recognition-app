@@ -899,6 +899,11 @@ export const invoiceActions = {
     const allowed = ["paymentDate","service","remark","allocation","date","buyer","seller","type","amount","tax","total","project","purpose","payer","reimburser","expenseOwner","assignmentNote"] as const;
     const editableKeys = new Set<string>(allowed);
     const entry = {...prev, ...Object.fromEntries(Object.entries(changes).filter(([k])=>editableKeys.has(k)))};
+    const typeChanged = Object.hasOwn(changes, 'type');
+    if (typeChanged) {
+      const type = String(entry.type || '');
+      entry.taxKind = /专用/.test(type) ? '专用发票' : /普通/.test(type) ? '普通发票' : '';
+    }
     if (isMultiProject(prev)) {
       entry.allocation = prev.allocation;
       entry.project = '';
@@ -909,7 +914,11 @@ export const invoiceActions = {
     entry.reviewedAt = new Date().toISOString();
     const next = {...invoiceStore.ledger, [key]:entry};
     saveLedger(next); invoiceStore.ledger = next;
-    for (const inv of invoiceStore.invoices) if (inv.fields?.number === entry.number) Object.assign(inv.fields, Object.fromEntries(allowed.filter(k=>entry[k]!=null).map(k=>[k,entry[k]])));
+    const reviewedFields = Object.fromEntries(allowed.filter(k => entry[k] != null).map(k => [k, entry[k]]));
+    if (typeChanged) reviewedFields.taxKind = entry.taxKind;
+    for (const inv of invoiceStore.invoices) {
+      if (inv.fields?.number === entry.number) Object.assign(inv.fields, reviewedFields);
+    }
     refreshHistory(); return {ok:true};
   },
   applyExpensePreview(result: {ledger: Ledger}) {
