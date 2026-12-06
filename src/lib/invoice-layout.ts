@@ -1,7 +1,7 @@
 // 发票批量打印自动排版：把多张发票（PDF 页或图片）拼到 A4 页上，
 // 每页 1/2/4 张，等比缩放、居中、留白。几何来自 print-layout.js，
 // 与左侧预览共用同一套槽位，保证导出 PDF 与预览一致。
-import { A4, planSlots, perPageCount } from "./print-layout.ts";
+import { A4, basePrintRotation, planSlots, perPageCount, resolvePageRotation } from "./print-layout.ts";
 import { isPdf } from './file-utils.ts';
 
 function visiblePageBox(page: import('pdf-lib').PDFPage) {
@@ -13,6 +13,16 @@ function visiblePageBox(page: import('pdf-lib').PDFPage) {
   const top = Math.min(media.y + media.height, crop.y + crop.height);
   return right > left && top > bottom ? { left, bottom, right, top }
     : { left: media.x, bottom: media.y, right: media.x + media.width, top: media.y + media.height };
+}
+
+// 预览使用与嵌入原件相同的可见框，包括尚未生成缩略图的后续页。
+export async function pdfPrintPageDimensions(blob: Blob) {
+  const { PDFDocument } = await import('pdf-lib');
+  const source = await PDFDocument.load(await blob.arrayBuffer());
+  return source.getPages().map(page => {
+    const box = visiblePageBox(page);
+    return { w: box.right - box.left, h: box.top - box.bottom };
+  });
 }
 
 // 把一个尺寸 (w,h) 的页/图，按顺时针 rot 度旋转后等比放进槽位 s，居中。
@@ -38,16 +48,18 @@ function placeRotated(d: {w:number;h:number}, s: {xPt:number;yPt:number;wPt:numb
 
 // invoices: [{ name, blob, rotation }]，已是要打印的子集、且已排好序
 // 返回打印版 PDF 的 Uint8Array
-export async function buildPrintLayout(invoices: {name?:string;blob:Blob;rotation?:number}[], { perPage = 2, margin = 18, gap = 12, onLayout }: {perPage?:number;margin?:number;gap?:number;onLayout?:(layout:{skipped:string[];pages:number})=>void} = {}) {
+interface PrintOriginal { name?: string; blob: Blob; rotation?: number; rotationAuto?: boolean; pageRotations?: Record<number, number> }
+interface PrintOptions { perPage?: number; margin?: number; gap?: number; autoRotate?: boolean; onLayout?: (layout: { skipped: string[]; pages: number }) => void }
+export async function buildPrintLayout(invoices: PrintOriginal[], { perPage = 2, margin = 18, gap = 12, autoRotate = true, onLayout }: PrintOptions = {}) {
   const { PDFDocument, degrees } = await import("pdf-lib");
   const out = await PDFDocument.create();
 
   // 收集所有“可绘制单元”（发票通常 1 页，但也支持多页）。
   // 单份发票嵌入失败不影响整批，跳过并记录。rot 取自该发票的方向设置。
-  const drawables:({w:number;h:number;rot:number}&({type:'page';ep:import('pdf-lib').PDFEmbeddedPage}|{type:'img';img:import('pdf-lib').PDFImage}))[] = [];
+  const drawables:({w:number;h:number;baseRot?:number;pageRot?:number}&({type:'page';ep:import('pdf-lib').PDFEmbeddedPage}|{type:'img';img:import('pdf-lib').PDFImage}))[] = [];
   const skipped = [];
   for (const inv of invoices) {
-    const rot = (((inv.rotation || 0) % 360) + 360) % 360;
+    const baseRot = basePrintRotation(inv);
     try {
       const bytes = new Uint8Array(await inv.blob.arrayBuffer());
       if (isPdf(inv)) {
@@ -56,11 +68,12 @@ export async function buildPrintLayout(invoices: {name?:string;blob:Blob;rotatio
         // 空白 PDF 页允许省略 Contents。补空内容流以保留原页顺序及拼版位置。
         for (const page of sourcePages) if (!page.node.Contents()) page.pushOperators();
         const embeddedPages = await out.embedPages(sourcePages, sourcePages.map(visiblePageBox));
-        for (const ep of embeddedPages) drawables.push({ w: ep.width, h: ep.height, type: "page", ep, rot });
+        for (const [index, ep] of embeddedPages.entries())
+          drawables.push({ w: ep.width, h: ep.height, type: "page", ep, baseRot, pageRot: inv.pageRotations?.[index] });
       } else {
         const t = inv.blob.type || "";
         const img = /png/i.test(t) ? await out.embedPng(bytes) : await out.embedJpg(bytes);
-        drawables.push({ w: img.width, h: img.height, type: "img", img, rot });
+        drawables.push({ w: img.width, h: img.height, type: "img", img, baseRot, pageRot: inv.pageRotations?.[0] });
       }
     } catch (e) {
       skipped.push(inv.name || "(未命名)");
@@ -76,7 +89,9 @@ export async function buildPrintLayout(invoices: {name?:string;blob:Blob;rotatio
   drawables.forEach((d, i) => {
     const slotIdx = i % per;
     if (!page || slotIdx === 0) page = out.addPage([A4.w, A4.h]);
-    const { rotation, ...box } = placeRotated(d, slots[slotIdx]!, d.rot || 0);
+    const slot = slots[slotIdx]!;
+    const effective = resolvePageRotation(d.w, d.h, slot.wPt, slot.hPt, { baseRotation: d.baseRot, pageRotation: d.pageRot, autoRotate });
+    const { rotation, ...box } = placeRotated(d, slot, effective.rotation);
     const opts = { ...box, rotate: degrees(rotation) };
     if (d.type === "page") page.drawPage(d.ep, opts);
     else page.drawImage(d.img, opts);

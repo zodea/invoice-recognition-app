@@ -19,6 +19,8 @@ import { normalizeBuyerName } from './lib/invoice-buyer-check.ts';
 import { invoiceProblems } from "./lib/invoice-review.ts";
 import { reactive, markRaw, watch } from "vue";
 import { rotateImageUrl, imgNaturalSize } from './lib/image-utils.ts';
+import { basePrintRotation, planSlots, resolvePageRotation } from './lib/print-layout.ts';
+import { pdfPrintPageDimensions } from './lib/invoice-layout.ts';
 import { discardFilePreviews } from './lib/preview-cache.ts';
 import * as ocrCache from './lib/ocr-cache.ts';
 import * as ocr from "./lib/ocr";
@@ -48,6 +50,7 @@ interface Recognition {
   firstPageSize?: { width: number; height: number }
 }
 export interface CurrentInvoice extends InvoiceDocument {
+  pageRotations?: Record<number, number>, pageDims?: { w: number; h: number }[],
   blob: File, kind: string, pages: PageImage[], renderedPages: (string | null)[], recognitionRegions: TextRegion[],
   status: string, note: string, error: string, previewStatus: string, rotation: number, pageCount: number,
   rendering: boolean, rotationTouched: boolean, rotationAuto: boolean, textGarbled: boolean, isTextPdf: boolean,
@@ -96,32 +99,42 @@ function revokeRenderedPages(inv: CurrentInvoice) {
     if (typeof u === "string" && u.startsWith("blob:") && !keep.has(u)) URL.revokeObjectURL(u);
   }
 }
-// PDF 统一渲染原页面，保证高清预览与识别框使用相同的页面坐标；图片保留原始像素。
-async function produceRenderedPages(inv: CurrentInvoice, rotation: number) {
+const dimensionJobs = new WeakMap<CurrentInvoice, Promise<void>>();
+function ensurePageDimensions(inv: CurrentInvoice) {
+  if (inv.pageDims?.length === inv.pageCount) return;
+  let job = dimensionJobs.get(inv);
+  if (!job) {
+    const sizes = inv.kind === 'pdf' ? pdfPrintPageDimensions(inv.blob)
+      : Promise.all(inv.pages.map(p => p.width && p.height ? { w: p.width, h: p.height } : imgNaturalSize(p.dataUrl)));
+    job = sizes.then(dims => { if (!inv.removed) inv.pageDims = dims; })
+      .finally(() => dimensionJobs.delete(inv));
+    dimensionJobs.set(inv, job);
+  }
+  return job;
+}
+
+function printPageOrientation(inv: CurrentInvoice, page: number, slot: ReturnType<typeof planSlots>[number]) {
+  const dims = inv.pageDims?.[page];
+  const image = inv.kind === 'image' ? inv.pages[page] : undefined;
+  return resolvePageRotation(dims?.w ?? image?.width ?? 0, dims?.h ?? image?.height ?? 0, slot.wPt, slot.hPt, {
+    baseRotation: basePrintRotation(inv), pageRotation: inv.pageRotations?.[page], autoRotate: invoiceStore.autoRotatePrint,
+  });
+}
+
+// 原件预览保留整票方向及识别框坐标，打印方向单独按槽位计算。
+async function produceRenderedPages(inv: CurrentInvoice) {
+  await ensurePageDimensions(inv)?.catch(() => {}); // 原件尺寸无法读取时仍尝试显示预览。
+  const first = inv.pageDims?.[0];
+  if (!inv.rotationTouched && !inv.rotation && first && first.w > 0 && first.h / first.w >= 1.55) {
+    inv.rotation = 90;
+    inv.rotationAuto = true;
+  }
+  const rotation = inv.rotation;
   if (inv.kind === "image") {
     return await Promise.all(inv.pages.map((p) => rotateImageUrl(p.dataUrl, rotation)));
   }
   const { renderPdfPages } = await import('./lib/pdftext.ts');
   return await renderPdfPages(inv.blob, { signal: documentJobs.get(inv)?.signal, scale: adaptivePreviewScale(), maxPixels: 360000, rotation, maxPages: inv.isTextPdf ? 10 : 60 });
-}
-// 取首页宽高（图片/扫描件用已知页尺寸；电子票用首张渲染图尺寸）。
-async function firstPageSize(inv: CurrentInvoice) {
-  if (inv.pages[0]?.width && inv.pages[0]?.height) return { w: inv.pages[0].width, h: inv.pages[0].height };
-  const url = inv.renderedPages?.[0];
-  if (!url) return null;
-  return await imgNaturalSize(url);
-}
-// 仅“内容很多导致页面异常竖长”时才需要自动旋转：竖向且高宽比超过 A4(1.41) 明显（≥1.55）。
-// 普通横向电子发票、A4 竖向扫描件都不旋转——避免“所有的都旋转”。
-const AUTO_ROTATE_TALL_RATIO = 1.55;
-function needsAutoRotate(size: {w: number, h: number} | null) {
-  return size && size.w > 0 && size.h > 0 && size.h / size.w >= AUTO_ROTATE_TALL_RATIO;
-}
-function applyAutoRotation(inv: CurrentInvoice, size?: {width?: number; height?: number}) {
-  if (!inv.rotationTouched && inv.rotation === 0 && size?.width && size.height && needsAutoRotate({w:size.width, h:size.height})) {
-    inv.rotation = 90;
-    inv.rotationAuto = true;
-  }
 }
 async function renderInvoicePreview(inv: CurrentInvoice) {
   try {
@@ -131,19 +144,9 @@ async function renderInvoicePreview(inv: CurrentInvoice) {
       previewRenderQueue.push(inv);
       return;
     }
-    const page = inv.pages[0];
-    const knownSize = page?.width && page.height ? page : pdfProbes.get(inv)?.firstPageSize ?? inv.lastRecognition?.firstPageSize;
-    applyAutoRotation(inv, knownSize);
     revokeRenderedPages(inv);
     inv.previewStatus = "running";
-    inv.renderedPages = await produceRenderedPages(inv, inv.rotation);
-    // 自动旋转：用户未手动调过、当前 0 度、且页面异常竖长（内容很多）→ 旋 90° 再渲一次
-    if (!knownSize && !inv.rotationTouched && inv.rotation === 0 && needsAutoRotate(await firstPageSize(inv))) {
-      inv.rotation = 90;
-      inv.rotationAuto = true;
-      revokeRenderedPages(inv);
-      inv.renderedPages = await produceRenderedPages(inv, 90);
-    }
+    inv.renderedPages = await produceRenderedPages(inv);
     inv.previewStatus = inv.renderedPages.length ? "done" : "idle";
   } catch {
     inv.renderedPages = [];
@@ -174,17 +177,17 @@ async function processPreviewQueue() {
 
 function applyPdfProbe(inv: CurrentInvoice, probe: PdfProbe, readable: boolean) {
   inv.pageCount = probe.numPages || 1;
+  if (!inv.pageDims?.length && probe.firstPageSize) inv.pageDims = [{ w: probe.firstPageSize.width, h: probe.firstPageSize.height }];
   inv.textGarbled = !readable && probe.text.replace(/\s/g, '').length >= 40;
   inv.isTextPdf = readable || inv.textGarbled;
-  applyAutoRotation(inv, probe.firstPageSize);
 }
 async function preparePdf(inv: CurrentInvoice, cached: Recognition | null) {
   try {
     if (cached?.pageCount) {
       inv.pageCount = cached.pageCount;
+      if (cached.firstPageSize) inv.pageDims = [{ w: cached.firstPageSize.width, h: cached.firstPageSize.height }];
       inv.isTextPdf = !!cached.isTextPdf;
       inv.textGarbled = !!cached.textGarbled;
-      applyAutoRotation(inv, cached.firstPageSize);
       return;
     }
     const [{ extractPdfText }, { isProbablyInvoiceText }] = await Promise.all([import('./lib/pdftext.ts'), import('./lib/invoice-parse.ts')]);
@@ -264,6 +267,7 @@ export const invoiceStore = reactive({
   recognitionProgress: null as {label: string, done?: number, total?: number} | null,
   msg: "",
   perPage: 2, // 每页打印张数 1/2/4
+  autoRotatePrint: appStorage.getItem('invoiceAutoRotatePrint') !== 'false',
   selectedId: "", // 左右联动选中的发票 id
   buyerFilter: "全部",
   docTypeFilter: "全部",
@@ -281,6 +285,7 @@ export const invoiceStore = reactive({
 watch(() => invoiceStore.busy, busy => {
   if (!busy && previewRenderQueue.length) void processPreviewQueue();
 });
+watch(() => invoiceStore.autoRotatePrint, value => appStorage.setItem('invoiceAutoRotatePrint', String(value)));
 
 function supplementMatchLedger(ledger: Ledger = invoiceStore.ledger) {
   const candidates: Ledger = { ...ledger };
@@ -737,14 +742,21 @@ export const invoiceActions = {
     return n;
   },
 
-  // 手动调整方向：dir=1 右旋(顺时针)/dir=-1 左旋(逆时针)，每次 90°，立即重渲预览（打印同样按 rotation）
+  async rotateInvoicePage(inv: CurrentInvoice, pageIndex: number, dir = 1) {
+    if (inv.removed || !Number.isInteger(pageIndex) || pageIndex < 0 || pageIndex >= inv.pageCount) return;
+    if (!inv.pageDims?.[pageIndex]) await ensurePageDimensions(inv)?.catch(() => {});
+    // 同一排版的槽位大小相同。
+    const current = printPageOrientation(inv, pageIndex, planSlots(invoiceStore.perPage)[0]!).rotation;
+    inv.pageRotations = { ...inv.pageRotations, [pageIndex]: ((current + dir * 90) % 360 + 360) % 360 };
+  },
   async rotateInvoice(inv: CurrentInvoice, dir = 1) {
     inv.rotation = (((inv.rotation || 0) + dir * 90) % 360 + 360) % 360;
     inv.rotationTouched = true;
+    inv.rotationAuto = false;
     try {
       revokeRenderedPages(inv);
       inv.previewStatus = "running";
-      inv.renderedPages = await produceRenderedPages(inv, inv.rotation);
+      inv.renderedPages = await produceRenderedPages(inv);
       inv.previewStatus = inv.renderedPages.length ? "done" : "idle";
     } catch {
       inv.previewStatus = "error";
@@ -1347,6 +1359,7 @@ export function orderedForPrint() {
 // 把发票展开成“打印单元”（每页一个槽位），顺序与导出 PDF 完全一致。
 export function printUnits() {
   const units = [];
+  const slots = planSlots(invoiceStore.perPage);
   for (const { inv, seq, needsReview } of orderedForPrint()) {
     const imgs = inv.renderedPages && inv.renderedPages.length ? inv.renderedPages : null;
     const pc = inv.pageCount || (imgs ? imgs.length : 0) || inv.pages.length || 1;
@@ -1356,6 +1369,7 @@ export function printUnits() {
         inv,
         seq,
         page: k,
+        ...printPageOrientation(inv, k, slots[units.length % slots.length]!),
         pageCount: pc,
         needsReview,
         // 真实渲染页图（与导出打印 PDF 一致）；尚未渲染好/失败则为 null，预览回退信息卡片

@@ -23,12 +23,14 @@ import {
 import { pickPaymentExportWriter } from '../lib/payment-evidence-export.ts';
 import { exportPaymentList } from '../lib/payment-list-export.ts';
 import { paymentStore, savePayments } from '../lib/payment-store.ts';
+import { hasPaymentInvoiceLink } from '../lib/payment-invoice-links.ts';
 import {
   checkReimbursementEligibility,
   effectivePaymentMethod,
   filterBookkeepingRecords,
   isInflowPayment,
   paginateRecords,
+  paymentSettlementStatus,
   planBatchReimbursement,
   recordDisplayProject,
   recordStatusCapsule,
@@ -106,17 +108,23 @@ const pageRows = computed(() => paged.value.items);
 const flatPageSheetRows = computed(() =>
   pageRows.value.flatMap(r => {
     const lines = r.lines?.length ? r.lines : [{ purpose: r.purpose || '', lineAmount: r.total }];
+    const settlement = paymentSettlementStatus(r);
+    const voucher = settlement
+      ? (r.evidenceHash || r.evidenceName || r.evidenceConfirmed ? {label:'已有凭证',tone:'ok'} : {label:'暂无凭证',tone:'neutral'})
+      : recordStatusCapsule(r);
     return lines.map((line, idx) => ({
       rowKey: `${r.id}|${idx}`,
       isFirst: idx === 0,
       record: r,
+      voucher,
+      settlement,
       line,
     }));
   })
 );
 
 const pageSelectableIds = computed(() =>
-  pageRows.value.filter(r => !isInflowPayment(r) && !r.linkedLedgerKey).map(r => r.id)
+  pageRows.value.filter(r => !isInflowPayment(r) && !hasPaymentInvoiceLink(r)).map(r => r.id)
 );
 
 const isCurrentPageAllSelected = computed(
@@ -186,8 +194,12 @@ function openRecordDrawer(record:PaymentRow) {
   drawerOpen.value = true;
 }
 
-function saveDrawerRecord(updated:PaymentRow) {
-  savePayments(paymentStore.rows.map(r => (r.id === updated.id ? { ...updated } : r)));
+function saveDrawerRecord(updated:PaymentRow, onError: (message:string) => void) {
+  try {
+    savePayments(paymentStore.rows.map(r => (r.id === updated.id ? { ...updated } : r)));
+  } catch (error) {
+    onError('保存失败：' + (error instanceof Error ? error.message : String(error)));
+  }
 }
 
 async function deleteDrawerRecord(record:PaymentRow) {
@@ -208,6 +220,7 @@ async function handleImportCommit(entries:PaymentBatchEntry[]) {
   if (savingImport.value) return;
   savingImport.value = true;
   try {
+    const keepDrafts = importStudioRef.value?.hasRemainingDrafts(new Set(entries.map(e => e.record.id)));
     const next = new Map(paymentStore.rows.map(r => [r.id, r]));
     let additions = 0;
     const jobs = [];
@@ -227,7 +240,7 @@ async function handleImportCommit(entries:PaymentBatchEntry[]) {
       next.set(
         record.id,
         plan.length
-          ? { ...row, evidenceSelection: merge(row.evidenceSelection), pendingCopies: merge(row.pendingCopies) }
+          ? { ...row, evidenceConfirmed: prior?.evidenceConfirmed ?? false, evidenceSelection: merge(row.evidenceSelection), pendingCopies: merge(row.pendingCopies) }
           : row
       );
       if (!prior) additions++;
@@ -243,7 +256,8 @@ async function handleImportCommit(entries:PaymentBatchEntry[]) {
         const hasVoucher = job.kind === '付款凭证' || Boolean(changes.evidenceHash);
         savePayments(
           paymentStore.rows.map(r =>
-            r.id === job.id ? { ...r, ...changes, evidenceConfirmed: hasVoucher ? true : r.evidenceConfirmed } : r
+            r.id === job.id ? { ...r, ...changes, pendingCopies: r.pendingCopies?.filter(p => p.hash !== job.candidate.hash),
+              evidenceConfirmed: hasVoucher ? true : r.evidenceConfirmed } : r
           )
         );
       } catch {
@@ -251,10 +265,13 @@ async function handleImportCommit(entries:PaymentBatchEntry[]) {
       }
     }
     await flushLocalData();
-    importStudioRef.value?.reset();
-    stageTab.value = 'ledger';
+    if (!keepDrafts && !failed) {
+      importStudioRef.value?.reset();
+      stageTab.value = 'ledger';
+    }
     toast(
-      `入库完成：新增 ${additions} 笔，关联 ${jobs.length - failed} 份凭证${failed ? `（${failed} 份待补存）` : ''}，已切回付款台账`
+      `入库完成：新增 ${additions} 笔，关联 ${jobs.length - failed} 份凭证。` +
+      (failed ? `${failed} 份原件待补存，可再次确认入库。` : keepDrafts ? '其余凭证草稿可继续核对。' : '已切回付款台账。')
     );
   } catch (err) {
     toastError(err instanceof Error ? err.message : String(err));
@@ -401,7 +418,7 @@ defineExpose({ openExternalFilesOrRecord });
               <th class="col-nowrap text-right">明细金额</th>
               <th class="col-nowrap text-right">实付合计</th>
               <th class="col-nowrap">凭证状态</th>
-              <th class="col-nowrap">报销状态</th>
+              <th class="col-nowrap">报销 / 支付状态</th>
             </tr>
           </thead>
           <tbody>
@@ -418,7 +435,7 @@ defineExpose({ openExternalFilesOrRecord });
                   v-model="selectedIds"
                   type="checkbox"
                   :value="row.record.id"
-                  :disabled="isInflowPayment(row.record) || !!row.record.linkedLedgerKey"
+                  :disabled="isInflowPayment(row.record) || hasPaymentInvoiceLink(row.record)"
                   aria-label="勾选此笔款项"
                 />
               </td>
@@ -452,15 +469,16 @@ defineExpose({ openExternalFilesOrRecord });
               </td>
               <td class="col-nowrap">
                 <span
-                  v-if="row.isFirst && recordStatusCapsule(row.record)"
+                  v-if="row.isFirst && row.voucher"
                   class="pw-capsule"
-                  :class="'tone-' + recordStatusCapsule(row.record)?.tone"
+                  :class="'tone-' + row.voucher.tone"
                 >
-                  {{ recordStatusCapsule(row.record)?.label }}
+                  {{ row.voucher.label }}
                 </span>
               </td>
               <td class="col-nowrap">
-                <template v-if="row.isFirst">
+                <span v-if="row.isFirst && row.settlement" class="pw-capsule" :class="'tone-' + row.settlement.tone">{{ row.settlement.label }}</span>
+                <template v-else-if="row.isFirst">
                   <span
                     class="pw-capsule"
                     :class="row.record.reimbursement === '已报销' ? 'tone-ok' : 'tone-neutral'"

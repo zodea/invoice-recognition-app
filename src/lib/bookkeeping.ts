@@ -13,7 +13,8 @@ interface FilterOptions {
   excludeLinkedFromUnreimbursed?: boolean;
 }
 import { appStorage } from './app-storage.ts';
-import { hasPaymentInvoiceLink, replaceLinksForPayment } from './payment-invoice-links.ts';
+import { hasPaymentInvoiceLink, paymentInvoiceLinkStore, paymentReconciliationStats, replaceLinksForPayment, type PaymentInvoiceLink } from './payment-invoice-links.ts';
+import type { Ledger } from './invoice-domain.ts';
 import { countPaymentExpense, isInflowPayment, isPendingInvoicePayment, needsPaymentEvidence } from './payment-store.ts';
 import { reconcileEvidenceTransactions } from './payment-transactions.ts';
 import { matchSupplierExact, normalizeCompanyName } from './supplier-directory.ts';
@@ -140,6 +141,20 @@ export function formatLinesSummary(lines:PaymentLine[] = [], fallbackPurpose = '
   return `${name}${spec}${suffix}`;
 }
 
+export function paymentSettlementStatus(record: PaymentRow, links: PaymentInvoiceLink[] = paymentInvoiceLinkStore.rows, ledger: Ledger = {}) {
+  if (record.supplementOnly || record.transferredPaymentId) return null;
+  if (links === paymentInvoiceLinkStore.rows && !hasPaymentInvoiceLink(record)) return null;
+  const stats = paymentReconciliationStats(record, links, ledger);
+  if (!stats.linkedInvoicesCount) return null;
+  // 迁移前的单键记录可能只有回单。显式分配存在时，一律以实际核销金额为准。
+  const legacyReceipt = record.linkedLedgerKey && (record.evidenceConfirmed || record.evidenceHash || record.evidenceName)
+    && !links.some(link => link.paymentId === record.id);
+  if ((stats.allocatedTotal > 0 && stats.remainingPayment <= 0.01) || legacyReceipt)
+    return { key: 'paid', label: '已支付', tone: 'ok' };
+  if (stats.allocatedTotal > 0) return { key: 'partial', label: '部分支付', tone: 'brand' };
+  return { key: 'linked_unpaid', label: '已联待核销', tone: 'warn' };
+}
+
 export function recordStatusCapsule(record:PaymentRow) {
   if (!record) return null;
   if (record.transferredPaymentId) {
@@ -148,6 +163,8 @@ export function recordStatusCapsule(record:PaymentRow) {
   if (isInflowPayment(record)) {
     return { key: 'inflow', label: record.inflowKind || '资金流入', tone: 'ok' };
   }
+  const settlement = paymentSettlementStatus(record);
+  if (settlement) return settlement;
   const invState = invoiceStateOf(record);
   if (invState === 'pending_invoice') {
     return { key: 'pending_invoice', label: '待收发票', tone: 'warn' };
@@ -173,7 +190,7 @@ export function checkReimbursementEligibility(record:PaymentRow) {
     return { ok: false, missingFields: ['direction'], reason: '备用金或回款记录无需报销' };
   }
   if (hasPaymentInvoiceLink(record)) {
-    return { ok: false, missingFields: ['linkedLedgerKey'], reason: '已关联主发票，请在发票台账侧处理报销' };
+    return { ok: false, missingFields: [], reason: '这笔付款已关联发票，支付状态随核销金额自动更新。' };
   }
   const missingNames = [];
   const missingFields = [];

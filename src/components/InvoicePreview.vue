@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, nextTick, onDeactivated, ref, useTemplateRef, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onDeactivated, ref, shallowReactive, useTemplateRef, watch } from "vue";
 import { Menu as UiMenu } from '@vuetify/v0';
 import { useEventListener } from '@vueuse/core';
 import { invoiceStore, invoiceActions, printUnits, selectInvoice } from "../invoiceStore.ts";
 import { A4_RATIO, perPageCount, planSlots } from "../lib/print-layout";
+import { rotateImageUrl } from '../lib/image-utils.ts';
+import DocumentImage from './DocumentImage.vue';
 
 const units = computed(() => printUnits());
 const slots = computed(() => planSlots(invoiceStore.perPage));
@@ -41,20 +43,47 @@ function slotStyle(slot:ReturnType<typeof planSlots>[number]){
 }
 
 /* ---------- 左栏内放大：复用已渲染图秒开 + 指针拖动平移 + 后台缓存高清 + 左右旋 ---------- */
-const zoomUnit = ref<ReturnType<typeof printUnits>[number]|null>(null);
+type PrintUnit = ReturnType<typeof printUnits>[number];
+const zoomTarget = ref<{ invId: string; page: number } | null>(null);
+const zoomUnit = computed(() => zoomTarget.value && units.value.find(u =>
+  u.invId === zoomTarget.value!.invId && u.page === zoomTarget.value!.page));
 const zoomPct = ref(100);
 const pane = useTemplateRef<HTMLElement>('pane');
 const exitButton = useTemplateRef<HTMLButtonElement>('exitButton');
 
-const zoomSrc = computed(() => {
-  const u = zoomUnit.value;
-  if (!u) return null;
-  return u.inv.renderedPages?.[u.page] || u.image;
-});
+// 只为当前显示的槽位生成旋转位图；方向变化时立即作废旧请求并回收对象 URL。
+const rotated = shallowReactive(new Map<string, { url?: string }>());
+function rotationKey(u: PrintUnit) { return JSON.stringify([u.image, u.rotation, u.inv.rotation]); }
+function releaseBitmap(key: string) {
+  const url = rotated.get(key)?.url;
+  if (url) URL.revokeObjectURL(url);
+  rotated.delete(key);
+}
+watch(() => zoomUnit.value ? [zoomUnit.value] : visibleSheets.value.flat(), shown => {
+  const needed = new Set<string>();
+  for (const u of shown) {
+    if (!u.image || u.rotation === u.inv.rotation) continue;
+    const key = rotationKey(u);
+    needed.add(key);
+    if (rotated.has(key)) continue;
+    const request = {};
+    rotated.set(key, request);
+    const original = u.image;
+    void rotateImageUrl(original, u.rotation - u.inv.rotation).then(url => {
+      if (url === original) return;
+      if (rotated.get(key) === request) rotated.set(key, { url });
+      else URL.revokeObjectURL(url);
+    }).catch(() => { /* PDF 仍可按页生成高清预览 */ });
+  }
+  for (const key of rotated.keys()) if (!needed.has(key)) releaseBitmap(key);
+}, { immediate: true });
+onBeforeUnmount(() => { for (const key of rotated.keys()) releaseBitmap(key); });
+const pageImage = (u: PrintUnit) => u.rotation === u.inv.rotation ? u.image : rotated.get(rotationKey(u))?.url;
+const zoomSrc = computed(() => zoomUnit.value && pageImage(zoomUnit.value));
 
 async function enterZoom(unit:ReturnType<typeof printUnits>[number]) {
   selectInvoice(unit.invId);
-  zoomUnit.value = unit;
+  zoomTarget.value = { invId: unit.invId, page: unit.page };
   zoomPct.value = 100;
   await nextTick();
   exitButton.value?.focus();
@@ -62,15 +91,15 @@ async function enterZoom(unit:ReturnType<typeof printUnits>[number]) {
 async function rotateZoom(dir:number) {
   const u = zoomUnit.value;
   if (!u) return;
-  await invoiceActions.rotateInvoice(u.inv, dir);
+  await invoiceActions.rotateInvoicePage(u.inv, u.page, dir);
 }
 function rotateSlot(unit:ReturnType<typeof printUnits>[number], dir:number) {
   selectInvoice(unit.invId);
-  invoiceActions.rotateInvoice(unit.inv, dir);
+  void invoiceActions.rotateInvoicePage(unit.inv, unit.page, dir);
 }
 async function exitZoom() {
   const unit = zoomUnit.value;
-  zoomUnit.value = null;
+  zoomTarget.value = null;
   if (!unit) return;
   await nextTick();
   pane.value?.querySelector<HTMLButtonElement>(`[data-print-slot="${unit.seq}-${unit.page}"]`)?.focus();
@@ -87,7 +116,7 @@ function onKey(e:KeyboardEvent) {
   else if (e.key === "ArrowRight") { e.preventDefault(); rotateZoom(1); }
 }
 useEventListener<KeyboardEvent>(() => zoomUnit.value ? window : null, 'keydown', onKey);
-onDeactivated(() => { zoomUnit.value = null; });
+onDeactivated(() => { zoomTarget.value = null; });
 
 // v0 的菜单按键会关闭菜单，但不会触发业务项的 click。让鼠标与键盘走同一入口。
 function chooseMenuItem(event: KeyboardEvent) {
@@ -109,8 +138,8 @@ const menuItemCls = "flex items-center gap-2 px-2.5 py-1.5 text-sm rounded-md cu
     </div>
 
     <!-- 放大模式：固定头部工具栏(缩放滑块/左旋/右旋/退出) + 可拖动大图 -->
-    <UiDocumentViewport v-if="zoomUnit" v-model:zoom="zoomPct" :ready="!!zoomSrc" :minimap-src="zoomSrc"
-      :reset-key="zoomUnit.inv.rotation" class="min-h-[64vh]" label="放大发票预览，拖动平移，Ctrl 加滚轮缩放"
+    <UiDocumentViewport v-if="zoomUnit" v-model:zoom="zoomPct" :ready="!!zoomSrc || zoomUnit.inv.kind === 'pdf'" :minimap-src="zoomSrc"
+      :reset-key="zoomUnit.rotation" class="min-h-[64vh]" label="放大发票预览，拖动平移，Ctrl 加滚轮缩放"
       canvas-class="h-[64vh] rounded-card border border-line bg-surface">
       <template #toolbar>
       <div class="sticky top-9 z-4 flex items-center flex-wrap gap-2 mb-2 py-1.5 bg-[#f8fafc]">
@@ -133,7 +162,7 @@ const menuItemCls = "flex items-center gap-2 px-2.5 py-1.5 text-sm rounded-md cu
           :file="zoomUnit.inv.blob"
           :name="zoomUnit.inv.name"
           :page-number="zoomUnit.page + 1"
-          :rotation="zoomUnit.inv.rotation"
+          :rotation="zoomUnit.rotation"
           :src="zoomSrc"
           class="block w-full max-w-none select-none bg-white"
           draggable="false"
@@ -180,7 +209,10 @@ const menuItemCls = "flex items-center gap-2 px-2.5 py-1.5 text-sm rounded-md cu
                   {{ unit.seq }}<template v-if="unit.pageCount > 1">-{{ unit.page + 1 }}</template>
                 </span>
                 <span v-if="unit.needsReview" class="slot-warning z-3 chip bg-[#fff7ed] text-[#b45309] border border-[#fed7aa] px-1.5 py-0.75">待复核</span>
-                <img v-if="unit.image" loading="lazy" decoding="async" :src="unit.image" class="w-full h-full object-contain block" alt="" />
+                <span v-if="unit.autoRotated" class="ui-badge-neutral self-end justify-self-start m-1 z-3">自动旋转</span>
+                <img v-if="pageImage(unit)" loading="lazy" decoding="async" :src="pageImage(unit) || undefined" class="w-full h-full object-contain block" alt="" />
+                <DocumentImage v-else-if="unit.inv.kind === 'pdf' && unit.inv.pageDims?.[unit.page]" :file="unit.inv.blob" :name="unit.inv.name"
+                  :page-number="unit.page + 1" :rotation="unit.rotation" class="w-full h-full object-contain block" alt="" />
                 <div v-else class="h-full flex flex-col items-start justify-center gap-1.5 px-3.5 pt-5.5 pb-3.5 text-left text-ink">
                   <strong class="text-[13px] leading-snug">{{ unit.inv.fields.seller || "电子发票 PDF" }}</strong>
                   <span class="text-xs text-ink-soft">{{ unit.inv.fields.date || "日期待复核" }}</span>

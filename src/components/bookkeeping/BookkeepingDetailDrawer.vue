@@ -16,6 +16,7 @@ import {
   invoiceStateOf,
   isCashExemptRecord,
   isInflowPayment,
+  paymentSettlementStatus,
   recordDisplayProject,
   recordStatusCapsule,
 } from '../../lib/bookkeeping.ts';
@@ -32,19 +33,20 @@ import {
   paymentReconciliationStats, removePaymentInvoiceLink, updatePaymentInvoiceLink, VARIANCE_REASONS,
   type PaymentInvoiceLink, type VarianceReason,
 } from '../../lib/payment-invoice-links.ts';
-import { toast, toastError, toastWarn } from '../../lib/toast.ts';
+import { toast, toastError } from '../../lib/toast.ts';
 
 import type { PaymentRow, PaymentLine, PaymentEvidenceItem } from '../../lib/payment-types.ts';
 const open = defineModel<boolean>('open',{default:false});
 const props = defineProps<{record?:PaymentRow|null,allowTransferToPayment?:boolean}>();
-const emit = defineEmits<{save:[row:PaymentRow],delete:[row:PaymentRow],transferToPayment:[row:PaymentRow]}>();
+const emit = defineEmits<{save:[row:PaymentRow, onError:(message:string)=>void],delete:[row:PaymentRow],transferToPayment:[row:PaymentRow]}>();
 
 const uploadInputRef = useTemplateRef('uploadInput');
 const editing = shallowRef(false);
+const actionNotice = shallowRef('');
 const fullPreviewOpen = shallowRef(false);
 const linkingPickerOpen = shallowRef(false);
 const invoiceQuery = shallowRef('');
-const allocationPreview = shallowRef<{ id: string; amount: number } | null>(null);
+const allocationPreview = shallowRef<{ id: string; text: string; amount: number | null } | null>(null);
 const uploading = shallowRef(false);
 const attachments = shallowRef<PaymentEvidenceItem[]>([]);
 const previewBlob = shallowRef<File|null>(null);
@@ -120,6 +122,7 @@ watch(
     if (!isOpen || !recId) return;
     if (recId !== prevId || !prevOpen) {
       editing.value = false;
+      actionNotice.value = '';
       fullPreviewOpen.value = false;
       linkingPickerOpen.value = false;
       invoiceQuery.value = '';
@@ -144,12 +147,13 @@ const statusPill = computed(() => (props.record ? recordStatusCapsule(props.reco
 const eligibility = computed(() => (props.record ? checkReimbursementEligibility(props.record) : { ok: true, reason: '', missingFields: [] as string[] }));
 
 const links = computed(() => props.record ? effectiveLinksForPayment(props.record.id, props.record, paymentInvoiceLinkStore.rows, invoiceStore.ledger) : []);
+const settlement = computed(() => props.record && paymentSettlementStatus(props.record, paymentInvoiceLinkStore.rows, invoiceStore.ledger));
 const linkedKeys = computed(() => new Set(links.value.map(link => link.ledgerKey)));
 watch(() => props.record?.invoiceState, state => { draft.invoiceState = state || 'none'; });
 const balance = computed(() => {
   if (!props.record) return null;
   const preview = allocationPreview.value;
-  const rows = preview ? links.value.map(link => link.id === preview.id ? { ...link, allocatedAmount: preview.amount } : link) : links.value;
+  const rows = preview ? links.value.map(link => link.id === preview.id && preview.amount !== null ? { ...link, allocatedAmount: preview.amount } : link) : links.value;
   return paymentReconciliationStats(props.record, rows, invoiceStore.ledger);
 });
 const candidateInvoices = computed(() => {
@@ -173,8 +177,9 @@ function quickLinkInvoice(key: string) {
   } catch (error) { toastError(String(error)); }
 }
 function previewAmount(id: string, event: Event) {
-  const cents = moneyCents((event.target as HTMLInputElement).value);
-  allocationPreview.value = cents === null ? null : { id, amount: cents / 100 };
+  const text = (event.target as HTMLInputElement).value;
+  const cents = moneyCents(text);
+  allocationPreview.value = { id, text, amount: cents === null ? null : cents / 100 };
 }
 function editLink(link: PaymentInvoiceLink, field: 'allocatedAmount' | 'varianceAmount' | 'varianceReason' | 'note', event: Event) {
   const input = event.target as HTMLInputElement;
@@ -196,21 +201,28 @@ function unlink(id: string) {
 
 function toggleReimbursement(nextStatus:string) {
   if (!props.record) return;
+  actionNotice.value = '';
   if (nextStatus === '已报销') {
     const check = checkReimbursementEligibility(props.record);
     if (!check.ok) {
-      toastWarn(check.reason);
+      actionNotice.value = check.reason;
       hydrateDraft(props.record);
       editing.value = true;
       return;
     }
   }
-  emit('save', { ...props.record, reimbursement: nextStatus });
+  saveRecord({ ...props.record, reimbursement: nextStatus });
+}
+
+function saveRecord(record: PaymentRow) {
+  actionNotice.value = '';
+  emit('save', record, message => { actionNotice.value = message; });
+  return !actionNotice.value;
 }
 
 function toggleEvidenceConfirmed(checked:boolean) {
   if (!props.record) return;
-  emit('save', { ...props.record, evidenceConfirmed: checked });
+  saveRecord({ ...props.record, evidenceConfirmed: checked });
 }
 
 function onEditLineChange(line:PaymentLine) {
@@ -234,9 +246,10 @@ function removeDraftLine(idx:number) {
 
 function saveEdits() {
   if (!props.record) return;
+  actionNotice.value = '';
   const amt = Number(draft.total);
   if (!Number.isFinite(amt) || amt <= 0) {
-    toastError('请输入有效的金额');
+    actionNotice.value = '请输入大于零的有效金额';
     return;
   }
   const cleanLines = draft.lines
@@ -250,7 +263,7 @@ function saveEdits() {
     }));
   const resolvedMethod = draft.cashWithoutEvidence ? (draft.paymentMethod || '现金') : draft.paymentMethod;
   if (balance.value && balance.value.allocatedTotal > amt && amt >= 0) {
-    toastWarn('核销实付合计超过付款总额，请先调整分配金额');
+    actionNotice.value = '核销实付合计超过付款总额，请先调整分配金额';
     return;
   }
   const next = {
@@ -263,7 +276,7 @@ function saveEdits() {
     allocation: String(draft.project || '').trim() ? '指定工地' : props.record.allocation,
     buyer: String(draft.buyer || '').trim(),
     total: Math.round(amt * 100) / 100,
-    reimbursement: draft.reimbursement,
+    reimbursement: settlement.value ? props.record.reimbursement : draft.reimbursement,
     invoiceState: links.value.length ? 'linked_invoice' : draft.invoiceState,
     cashWithoutEvidence: draft.cashWithoutEvidence,
     recordType: draft.cashWithoutEvidence ? '现金无凭证' : (props.record.recordType === '现金无凭证' ? '' : props.record.recordType),
@@ -275,15 +288,15 @@ function saveEdits() {
     purpose: cleanLines.map(l => l.purpose).filter(Boolean).join(' / ') || props.record.purpose,
   };
 
-  if (next.reimbursement === '已报销') {
+  if (!settlement.value && next.reimbursement === '已报销') {
     const check = checkReimbursementEligibility(next);
     if (!check.ok) {
-      toastWarn(check.reason);
+      actionNotice.value = check.reason;
       return;
     }
   }
 
-  emit('save', next);
+  if (!saveRecord(next)) return;
   editing.value = false;
   toast('已保存账目修改');
 }
@@ -302,7 +315,7 @@ async function onUploadFile(event:Event) {
     }
     const changes = await linkPaymentFile(props.record, candidate, '付款凭证');
     const updated = { ...props.record, ...changes, evidenceConfirmed: true };
-    emit('save', updated);
+    if (!saveRecord(updated)) return;
     await loadRecordAttachments(updated);
     toast('已上传并关联付款凭证');
   } catch (err) {
@@ -322,7 +335,8 @@ async function onUploadFile(event:Event) {
               <UiModal.Title as="h2" class="drawer-title">账目详情与核对</UiModal.Title>
               <UiModal.Description as="p" class="drawer-sub">
                 <span class="ui-money whitespace-nowrap">{{ record.date || record.dateRange || '日期未填' }}</span>
-                <span class="reimb-capsule" :class="record.reimbursement === '已报销' ? 'is-done' : 'is-pending'">
+                <span v-if="settlement" class="mini-status" :class="'tone-' + settlement.tone">{{ settlement.label }}</span>
+                <span v-else class="reimb-capsule" :class="record.reimbursement === '已报销' ? 'is-done' : 'is-pending'">
                   {{ record.reimbursement || '未报销' }}
                 </span>
               </UiModal.Description>
@@ -336,7 +350,7 @@ async function onUploadFile(event:Event) {
               >
                 转入付款报销台账
               </button>
-              <button type="button" class="ghost-btn" @click="editing ? (editing = false) : (hydrateDraft(record), (editing = true))">
+              <button type="button" class="ghost-btn" @click="actionNotice = ''; editing ? (editing = false) : (hydrateDraft(record), (editing = true))">
                 {{ editing ? '取消编辑' : '编辑' }}
               </button>
               <UiModal.Close class="icon-close" v-bind="{'aria-label':'关闭抽屉'}">
@@ -344,6 +358,7 @@ async function onUploadFile(event:Event) {
               </UiModal.Close>
             </div>
           </header>
+          <p v-if="actionNotice" role="alert" class="m-0 shrink-0 border-b border-danger-line bg-danger-soft px-5 py-2 text-sm text-danger">{{ actionNotice }}</p>
 
           <div class="drawer-body">
             <!-- 抬头概览 -->
@@ -351,7 +366,7 @@ async function onUploadFile(event:Event) {
               <div class="min-w-0">
                 <div class="hero-tags">
                   <span class="site-pill">{{ recordDisplayProject(record) }}</span>
-                  <span v-if="statusPill" class="mini-status" :class="'tone-' + statusPill.tone">{{ statusPill.label }}</span>
+                  <span v-if="statusPill && !settlement" class="mini-status" :class="'tone-' + statusPill.tone">{{ statusPill.label }}</span>
                 </div>
                 <h3 class="hero-seller">{{ record.seller || '未填收款方' }}</h3>
               </div>
@@ -385,7 +400,7 @@ async function onUploadFile(event:Event) {
                 </div>
                 <p class="text-xs">票面 ¥{{ formatMoney(invoiceStore.ledger[link.ledgerKey]?.total) }}</p>
                 <div class="edit-grid">
-                  <label>本次核销实付<input type="number" step="0.01" class="edit-input" :value="link.allocatedAmount" @input="previewAmount(link.id, $event)" @change="editLink(link, 'allocatedAmount', $event)" /></label>
+                  <label>本次核销实付<input type="number" step="0.01" class="edit-input" :value="allocationPreview?.id === link.id ? allocationPreview.text : link.allocatedAmount" @input="previewAmount(link.id, $event)" @change="editLink(link, 'allocatedAmount', $event)" /></label>
                   <label>未红冲差额<input type="number" step="0.01" class="edit-input" :value="link.varianceAmount" placeholder="少付为负，多付为正" @change="editLink(link, 'varianceAmount', $event)" /></label>
                   <label>差额原因<select class="edit-input" :value="link.varianceReason || ''" @change="editLink(link, 'varianceReason', $event)">
                     <option value="">请选择</option><option v-for="reason in VARIANCE_REASONS" :key="reason">{{ reason }}</option>
@@ -415,8 +430,8 @@ async function onUploadFile(event:Event) {
                 <label><span>实付金额</span><input v-model="draft.total" type="number" step="0.01" class="edit-input ui-money" /></label>
                 <label class="col-span-2"><span>收款方</span><input v-model="draft.seller" class="edit-input" /></label>
                 <label>
-                  <span>付款人 <b class="text-rose-600">*</b></span>
-                  <input v-model="draft.payer" list="drawer-payers" placeholder="报销必填" class="edit-input" />
+                  <span>付款人 <b v-if="!settlement" class="text-rose-600">*</b></span>
+                  <input v-model="draft.payer" list="drawer-payers" :placeholder="settlement ? '' : '报销必填'" class="edit-input" />
                   <datalist id="drawer-payers"><option v-for="p in directory.people" :key="p" :value="p" /></datalist>
                 </label>
                 <label>
@@ -426,8 +441,8 @@ async function onUploadFile(event:Event) {
                   </select>
                 </label>
                 <label>
-                  <span>使用工地 <b class="text-rose-600">*</b></span>
-                  <input v-model="draft.project" list="drawer-projects" placeholder="报销必填" class="edit-input" />
+                  <span>使用工地 <b v-if="!settlement" class="text-rose-600">*</b></span>
+                  <input v-model="draft.project" list="drawer-projects" :placeholder="settlement ? '' : '报销必填'" class="edit-input" />
                   <datalist id="drawer-projects"><option v-for="p in directory.projects" :key="p" :value="p" /></datalist>
                 </label>
                 <label>
@@ -441,7 +456,7 @@ async function onUploadFile(event:Event) {
                 <label><span>归属公司</span><input v-model="draft.buyer" class="edit-input" /></label>
                 <label><span>使用班组</span><input v-model="draft.team" class="edit-input" /></label>
                 <label><span>送货单号</span><input v-model="draft.deliveryNumber" class="edit-input ui-money" /></label>
-                <label>
+                <label v-if="!settlement">
                   <span>报销状态</span>
                   <select v-model="draft.reimbursement" class="edit-input">
                     <option>未核对</option><option>未报销</option><option>已报销</option>
@@ -574,7 +589,10 @@ async function onUploadFile(event:Event) {
           </div>
 
           <footer class="drawer-footer">
-            <div v-if="!isInflowPayment(record)" class="flex items-center gap-1.5 text-xs">
+            <div v-if="settlement" class="flex items-center gap-1.5 text-xs">
+              <span>发票核销</span><span class="mini-status" :class="'tone-' + settlement.tone">{{ settlement.label }}</span>
+            </div>
+            <div v-else-if="!isInflowPayment(record)" class="flex items-center gap-1.5 text-xs">
               <span class="text-slate-500">报销状态：</span>
               <button
                 v-for="st in ['未报销', '已报销', '未核对']"

@@ -1,7 +1,11 @@
-import { PDFDocument } from 'pdf-lib'
+import { PDFDocument, PDFPage } from 'pdf-lib'
 import { describe, expect, it, vi } from 'vitest'
-import { buildPrintLayout } from '../../src/lib/invoice-layout.ts'
-import { A4, planSlots } from '../../src/lib/print-layout.ts'
+import { buildPrintLayout, pdfPrintPageDimensions } from '../../src/lib/invoice-layout.ts'
+import { A4, chooseAutoRotation, planSlots, resolvePageRotation } from '../../src/lib/print-layout.ts'
+import { invoiceActions, invoiceStore, printUnits, type CurrentInvoice } from '../../src/invoiceStore.ts'
+// Vitest 的单元测试入口只收集 *.spec.ts。
+import './payment-batch-standalone.test.ts'
+import './bookkeeping-status.test.ts'
 import type { InvoiceDocument, Ledger } from '../../src/lib/invoice-domain.ts'
 import { deductionStatus, historyStatus, ledgerKey, ledgerStats, markPrintedInvoices, markVerified, parseVerifiedNumbers,
   redInvoiceStatus, setInvoiceExpenseTag, shouldDefaultExcludeByHistory, updateCurrentReimbursements } from '../../src/lib/invoice-ledger-state.ts'
@@ -11,6 +15,65 @@ const number = '24310000000000123456'
 const invoice: InvoiceDocument = { id:'a', name:'发票.pdf', status:'done', fields:{ number, date:day, amount:100, tax:6, total:106, seller:'销方', buyer:'购方' } }
 
 describe('A4 拼版与原件 PDF', () => {
+  it('尺寸无效或缩放增益未超过阈值时保留原向，单页零度优先于整票方向', () => {
+    for (const invalid of [0, -1, Infinity, NaN])
+      expect(chooseAutoRotation(20, 70, invalid, 30)).toBe(0)
+    expect(chooseAutoRotation(10, 20, 20, 10, 2)).toBe(0)
+    expect(chooseAutoRotation(10, 20, 20, 10)).toBe(90)
+    expect(resolvePageRotation(10, 20, 20, 10, {baseRotation:-90})).toEqual({rotation:270,autoRotated:false})
+    expect(resolvePageRotation(10, 20, 20, 10, {baseRotation:180,pageRotation:0})).toEqual({rotation:0,autoRotated:false})
+    expect(resolvePageRotation(10, 20, 20, 10, {pageRotation:450})).toEqual({rotation:90,autoRotated:false})
+    expect(resolvePageRotation(10, 20, 20, 10, {autoRotate:false})).toEqual({rotation:0,autoRotated:false})
+  })
+  it('混合方向 PDF 在 1/2/4 联中逐页排版，手动调整从当前方向起算并仅覆盖目标页', async () => {
+    const source = await PDFDocument.create()
+    source.addPage([600, 600]).setCropBox(10, 30, 200, 540)
+    source.addPage([600, 240])
+    const blob = new File([Uint8Array.from(await source.save())], 'mixed.pdf', {type:'application/pdf'})
+    const dims = await pdfPrintPageDimensions(blob)
+    expect(dims).toEqual([{w:200,h:540},{w:600,h:240}])
+    const current: CurrentInvoice = { ...invoice, blob, kind:'pdf', pages:[], renderedPages:[], pageCount:2, pageDims:dims,
+      previewStatus:'done', rotation:90, rotationTouched:false, rotationAuto:true, recognitionRegions:[], isTextPdf:true,
+      rendering:false, textGarbled:false, sha256:'', sha256Short:'', sourcePath:'', rawText:'', systemNote:'', include:true,
+      includeTouched:false, note:'', error:'', history:{}, status:'done' }
+    const originalInvoices = invoiceStore.invoices, previousPerPage = invoiceStore.perPage
+    invoiceStore.invoices = [current]
+    const draw = vi.spyOn(PDFPage.prototype, 'drawPage')
+    try {
+      for (const perPage of [1,2,4]) {
+        invoiceStore.perPage = perPage
+        const expected = perPage === 2 ? [90,0] : [0,90]
+        expect(printUnits().map(u => [u.rotation,u.autoRotated])).toEqual(expected.map(r => [r,r !== 0]))
+        draw.mockClear()
+        await buildPrintLayout([current], {perPage})
+        expect(draw.mock.calls.map(([,opts]) => Math.abs(opts?.rotate?.angle ?? 0))).toEqual(expected)
+      }
+      invoiceStore.perPage = 2
+      await invoiceActions.rotateInvoicePage(invoiceStore.invoices[0]!, 0, -1)
+      expect(printUnits().map(u => [u.rotation,u.autoRotated])).toEqual([[0,false],[0,false]])
+      draw.mockClear()
+      await buildPrintLayout([current], {perPage:2})
+      expect(draw.mock.calls.map(([,opts]) => Math.abs(opts?.rotate?.angle ?? 0))).toEqual([0,0])
+      invoiceStore.perPage = 1
+      expect(printUnits().map(u => u.rotation)).toEqual([0,90])
+      draw.mockClear()
+      await buildPrintLayout([current], {perPage:1,autoRotate:false})
+      expect(draw.mock.calls.map(([,opts]) => Math.abs(opts?.rotate?.angle ?? 0))).toEqual([0,0])
+    } finally {
+      draw.mockRestore()
+      invoiceStore.invoices = originalInvoices
+      invoiceStore.perPage = previousPerPage
+    }
+  })
+  it('图片也使用所在槽位，独立的零度覆盖能保留原向', async () => {
+    const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAAGCAAAAADMTBDuAAAAC0lEQVR4nGNgQAcAABIAAXfx+gAAAAAASUVORK5CYII=', 'base64')
+    const image = {name:'2x6.png',blob:new Blob([bytes],{type:'image/png'})}
+    const draw = vi.spyOn(PDFPage.prototype, 'drawImage')
+    try {
+      await buildPrintLayout([image, {...image,pageRotations:{0:0}}], {perPage:2})
+      expect(draw.mock.calls.map(([,opts]) => Math.abs(opts?.rotate?.angle ?? 0))).toEqual([90,0])
+    } finally { draw.mockRestore() }
+  })
   it.each([1, 2, 4])('每页 %i 张，纸张点坐标与网页百分比对应', perPage => {
     const slots = planSlots(perPage, {margin:22,gap:8})
     expect(slots).toHaveLength(perPage)

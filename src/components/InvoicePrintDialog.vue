@@ -86,7 +86,7 @@ async function makeLayout() {
   busy.value = true;
   msg.value = "正在排版…";
   try {
-    return Uint8Array.from(await buildPrintLayout(included.value, { perPage: invoiceStore.perPage }));
+    return Uint8Array.from(await buildPrintLayout(included.value, { perPage: invoiceStore.perPage, autoRotate: invoiceStore.autoRotatePrint }));
   } catch (e) {
     toastError("排版失败：" + (errorText(e)));
     return null;
@@ -224,7 +224,9 @@ defineExpose({ exportExcel: () => runAction(exportExcel) });
         </section>
         <div class="print-workbench-body">
           <section class="print-workbench-preview bg-bg p-3" aria-label="打印预览">
-            <div class="ui-toolbar mb-3 min-h-11" role="group" aria-label="每页张数"><strong>每页</strong><button v-for="count in [1, 2, 4]" :key="count" class="ui-btn-sm" :class="{ 'bg-brand-soft text-brand': invoiceStore.perPage === count }" :aria-pressed="invoiceStore.perPage === count" @click="invoiceStore.perPage = count">{{ count }} 张</button></div>
+            <div class="ui-toolbar mb-3 min-h-11 flex-wrap" role="group" aria-label="打印排版选项"><strong>每页</strong><button v-for="count in [1, 2, 4]" :key="count" class="ui-btn-sm" :class="{ 'bg-brand-soft text-brand': invoiceStore.perPage === count }" :aria-pressed="invoiceStore.perPage === count" @click="invoiceStore.perPage = count">{{ count }} 张</button>
+              <label><input v-model="invoiceStore.autoRotatePrint" type="checkbox" /> 自适应旋转</label>
+            </div>
             <InvoicePreview />
           </section>
           <section class="flex flex-col gap-3 p-3" aria-label="打印与导出选项">

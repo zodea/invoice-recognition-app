@@ -11,7 +11,13 @@ import { formatMoney as money } from "../lib/format.ts";
 import { isMultiProject, projectNames, projectExpenseRows, projectAllocationState } from '../lib/invoice-allocation.ts';
 import { useExpenseOptions } from "../composables/useExpenseOptions";
 const expenseChoices = useExpenseOptions();
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
+import { UiModal } from './ui/modal';
+import EvidenceDocument from './EvidenceDocument.vue';
+import EvidenceThumbnail from './EvidenceThumbnail.vue';
+import DocumentImage from './DocumentImage.vue';
+import { activePaymentAttachments, paymentAttachmentItems } from '../lib/payment-attachments.ts';
+import type { PaymentEvidenceItem } from '../lib/payment-types.ts';
 import { extractRedFlushRefs, findRedBlueCounterparts } from '../lib/invoice-red-flush.ts';
 import { invoiceStatusTags } from '../lib/invoice-status-display.ts';
 import { invoiceActions, invoiceStore } from "../invoiceStore.ts";
@@ -33,6 +39,41 @@ const emit = defineEmits<{close:[];'attachment-change':[];'select-entry':[key:st
 const counterparts = computed(() => findRedBlueCounterparts(props.entry, invoiceStore.ledger));
 const remarkRefs = computed(() => extractRedFlushRefs(props.entry.remark || ''));
 const paymentStats = computed(() => invoicePaymentStats(props.entry.key, props.entry, paymentInvoiceLinkStore.rows, paymentStore.rows, dailyJournalStore.rows));
+const settlement = computed(() => {
+  const { paidAllocatedTotal, unpaidBalance } = paymentStats.value;
+  if (paidAllocatedTotal <= 0) return { label: '未支付', tone: 'neutral' } as const;
+  return unpaidBalance <= 0.01 ? { label: '已支付', tone: 'ok' } as const : { label: '部分支付', tone: 'brand' } as const;
+});
+type VoucherResult = { receipts: PaymentEvidenceItem[]; error?: string };
+const paymentVoucherMap = shallowRef(new Map<string, VoucherResult>());
+const openVoucher = shallowRef<PaymentEvidenceItem | null>(null);
+const fullPdfUrl = shallowRef('');
+const showFullPdf = shallowRef(false);
+watch(openVoucher, (voucher, _, onCleanup) => {
+  showFullPdf.value = false;
+  fullPdfUrl.value = '';
+  if (!voucher || !isPdf(voucher)) return;
+  const url = URL.createObjectURL(voucher.blob.slice(0, voucher.blob.size, 'application/pdf'));
+  fullPdfUrl.value = url;
+  onCleanup(() => URL.revokeObjectURL(url));
+});
+watch([() => props.entry.key, () => paymentStats.value.links, () => props.version], async ([, links], _, onCleanup) => {
+  let active = true;
+  onCleanup(() => { active = false; });
+  openVoucher.value = null;
+  paymentVoucherMap.value = new Map();
+  const items = await Promise.all(links.map(async ({ paymentId, payment }): Promise<[string, VoucherResult]> => {
+    try {
+      const stored = await getLedgerAttachment('payment:' + paymentId);
+      const attachments = activePaymentAttachments(payment || {}, paymentAttachmentItems(payment || {}, stored));
+      const receipts = attachments.filter(item => item.kind === '付款凭证' || (item.hash && item.hash === payment?.evidenceHash));
+      return [paymentId, { receipts }];
+    } catch (error) {
+      return [paymentId, { receipts: [], error: '回单读取失败：' + errorText(error) }];
+    }
+  }));
+  if (active) paymentVoucherMap.value = new Map(items);
+}, { immediate: true });
 function unlinkPayment(id: string) {
   try { removePaymentInvoiceLink(id); }
   catch (error) { toastError(errorText(error)); }
@@ -255,7 +296,7 @@ function update(key:keyof InvoiceFact, event:Event) {
 
       </section>
       <aside class="detail-scroll" aria-label="票面和报销信息" tabindex="0">
-        <div class="detail-status"><span :class="{ deducted: deductionStatus(entry) === '已抵税' }">抵税：{{ deductionStatus(entry) }}</span><span>报销：{{ entry.reimbursement || '未核对' }}</span><UiTag v-for="tag in invoiceStatusTags(entry, true)" :key="tag.label" :tone="tag.tone">{{ tag.label }}</UiTag></div>
+        <div class="detail-status"><UiTag :tone="settlement.tone">{{ settlement.label }}</UiTag><span :class="{ deducted: deductionStatus(entry) === '已抵税' }">抵税：{{ deductionStatus(entry) }}</span><span>报销：{{ entry.reimbursement || '未核对' }}</span><UiTag v-for="tag in invoiceStatusTags(entry, true)" :key="tag.label" :tone="tag.tone">{{ tag.label }}</UiTag></div>
 
         <p v-if="invoiceProblems(entry).length" class="form-notice">待复核：{{ invoiceProblems(entry).join("、") }}</p><InvoiceReviewEditor v-if="editing" :entry="entry" @close="editing=false" /><p v-if="entry.reviewedAt">已人工复核</p><p v-if="entry.reimbursementPeriod">报销期间：{{ entry.reimbursementPeriod }}（具体日期以原记录为准）</p><h3>票面信息</h3>
         <dl class="detail-grid">
@@ -285,7 +326,7 @@ function update(key:keyof InvoiceFact, event:Event) {
           <div class="detail-total">价税合计 <strong>{{ money(detailTotals.total) }}</strong></div>
         </template>
         <section aria-label="关联付款凭证（M:N）">
-          <h3>关联付款凭证（M:N）</h3>
+          <h3 class="flex items-center gap-2">关联付款凭证（M:N） <UiTag :tone="settlement.tone">{{ settlement.label }}</UiTag></h3>
           <p class="section-note">累计核销实付 ¥{{ money(paymentStats.paidAllocatedTotal) }} / 票面 ¥{{ money(paymentStats.invoiceTotal) }} · 未付余额 ¥{{ money(paymentStats.unpaidBalance) }}</p>
           <article v-for="link in paymentStats.links" :key="link.id" class="border-b border-line py-2 text-xs">
             <div class="flex flex-wrap items-center justify-between gap-2">
@@ -295,6 +336,16 @@ function update(key:keyof InvoiceFact, event:Event) {
             <p>付款人 {{ link.payment?.payer || '未填' }} · 核销实付 ¥{{ money(link.allocatedAmount) }}</p>
             <p v-if="link.varianceAmount || link.varianceReason" class="ui-badge-warn">未红冲差额 ¥{{ money(link.varianceAmount ?? 0) }} {{ link.varianceReason }}</p>
             <p v-if="link.note" class="break-words">备注：{{ link.note }}</p>
+            <div v-for="(voucher, index) in paymentVoucherMap.get(link.paymentId)?.receipts" :key="voucher.hash || index"
+              class="mt-2 flex items-center gap-2">
+              <DocumentImage v-if="isPdf(voucher)" :file="voucher.blob" :name="voucher.name" class="h-13 w-19 rounded border border-line object-contain" alt="回单首页" />
+              <EvidenceThumbnail v-else :file="voucher.blob" />
+              <span class="min-w-0 flex-1 break-all">{{ voucher.name }}</span>
+              <button type="button" class="ui-btn-sm" :aria-label="'查看回单原件 ' + voucher.name" @click="openVoucher = voucher">查看回单原件</button>
+            </div>
+            <p v-if="!paymentVoucherMap.get(link.paymentId)?.receipts.length" class="section-note">
+              {{ paymentVoucherMap.get(link.paymentId)?.error || (paymentVoucherMap.has(link.paymentId) ? '暂无付款回单原件' : '正在读取回单…') }}
+            </p>
           </article>
           <p v-if="!paymentStats.links.length" class="section-note">暂无关联付款</p>
           <div v-if="availableVouchers.length" class="mt-2 flex items-center gap-1">
@@ -334,12 +385,28 @@ function update(key:keyof InvoiceFact, event:Event) {
         </dl>
       </aside>
     </div>
+    <UiModal.Root :model-value="!!openVoucher" @update:model-value="value => { if (!value) openVoucher = null }">
+      <UiModal.Content class="ui-dialog flex h-[85dvh] w-[min(92vw,960px)] flex-col overflow-hidden">
+        <header class="ui-section-header">
+          <div class="min-w-0"><UiModal.Title>付款回单原件</UiModal.Title>
+            <UiModal.Description class="break-all text-xs text-ink-secondary">{{ openVoucher?.name }}</UiModal.Description></div>
+          <div class="flex items-center gap-2">
+            <button v-if="fullPdfUrl" type="button" class="ui-btn" @click="showFullPdf = !showFullPdf">{{ showFullPdf ? '返回回单预览' : '查看完整 PDF' }}</button>
+            <UiModal.Close class="ui-btn">关闭</UiModal.Close>
+          </div>
+        </header>
+        <object v-if="showFullPdf && openVoucher" :data="fullPdfUrl" type="application/pdf" aria-label="完整付款回单 PDF" class="min-h-0 w-full flex-1">
+          <a class="ui-btn" :href="fullPdfUrl" :download="openVoucher.name">保存完整 PDF 原件</a>
+        </object>
+        <EvidenceDocument v-else-if="openVoucher" :file="openVoucher.blob" fill-height class="min-h-0" />
+      </UiModal.Content>
+    </UiModal.Root>
   </section>
 </template>
 
 <style scoped>
 .allocation-detail-row{display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-bottom:1px solid #edf1f5;font-size:12px}.allocation-detail-row small{display:block;margin-top:3px;color:#64748b}.allocation-detail-row b{white-space:nowrap;font-variant-numeric:tabular-nums}
-.detail-pane{width:100%;height:100%;display:flex;flex-direction:column;min-height:0;background:#fff}.detail-heading{flex:none;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 20px;border-bottom:1px solid #dfe5ed}.detail-heading strong{font-size:14px;overflow-wrap:anywhere}.detail-heading .btn{flex:none}.detail-eyebrow{font-size:11px;color:#64748b;margin-bottom:3px}.comparison-body{display:flex;flex:1;min-height:0;min-width:0}.preview-pane{flex:1;min-width:0;display:flex;flex-direction:column;background:#f1f4f8}.preview-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;background:#fff;border-bottom:1px solid #e3e9f0}.preview-title{display:flex;flex-direction:column;min-width:0;gap:2px}.preview-title strong{font-size:13px}.preview-title span{font-size:11px;color:#64748b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.preview-actions{display:flex;align-items:center;gap:5px;flex:none;font-size:12px}:deep(.preview-scroll){position:relative;scrollbar-gutter:stable;flex:1;min-height:0;overflow:auto;padding:20px}.preview-page{margin:0 auto 16px;min-width:75%;background:white;border:1px solid #dce3eb;box-shadow:0 2px 10px rgba(15,23,42,.08)}.preview-page img{display:block;width:100%;height:auto}.preview-empty{display:grid;justify-items:center;align-content:center;min-height:250px;color:#475569;text-align:center}.preview-empty p,.preview-note,.preview-foot,.section-note{font-size:12px;color:#64748b;line-height:1.6}.preview-foot{flex:none;padding:7px 16px;background:#fff;border-top:1px solid #e3e9f0}.detail-scroll{scrollbar-gutter:stable;flex:none;width:45%;min-width:0;overflow:auto;padding:20px 22px;border-left:1px solid #e3e9f0}.detail-scroll h3{font-size:14px;margin:22px 0 10px}.detail-status{display:flex;gap:6px;flex-wrap:wrap;font-size:11px}.detail-status span{padding:4px 7px;background:#f1f5f9;border-radius:4px;color:#475569}.detail-status .deducted{background:#edf9f1;color:#166534}.detail-status .red-tag{background:#fef2f2;color:#b91c1c}.detail-grid,.detail-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:0;font-size:12px}.detail-grid .wide,.detail-fields .wide{grid-column:span 2}.detail-grid>div,.detail-fields label{min-width:0}.detail-grid dt,.detail-fields label{color:#64748b}.detail-grid dd{margin:4px 0 0;color:#172033;overflow-wrap:anywhere}.detail-fields label{display:grid;gap:5px}.detail-fields input,.detail-fields select{width:100%;min-width:0}.detail-lines{overflow-x:auto}.detail-lines table{border-collapse:collapse;width:max-content;min-width:100%;font-size:11px}.detail-lines th,.detail-lines td{text-align:left;padding:8px;border-bottom:1px solid #edf1f5;vertical-align:top;white-space:nowrap}.detail-lines td:first-child{white-space:normal;min-width:140px;max-width:220px;overflow-wrap:anywhere}.detail-lines small{display:block;color:#64748b}.detail-total{text-align:right;padding:10px 8px;font-size:12px}.detail-total strong{margin-left:8px}.form-notice{padding:8px;background:#fffbeb;color:#92400e;font-size:12px;border-radius:5px}.section-note{margin:8px 0}.preview-actions .btn{padding:5px 8px}
+.detail-pane{width:100%;height:100%;display:flex;flex-direction:column;min-height:0;background:#fff}.detail-heading{flex:none;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 20px;border-bottom:1px solid #dfe5ed}.detail-heading strong{font-size:14px;overflow-wrap:anywhere}.detail-heading .btn{flex:none}.detail-eyebrow{font-size:11px;color:#64748b;margin-bottom:3px}.comparison-body{display:flex;flex:1;min-height:0;min-width:0}.preview-pane{flex:1;min-width:0;display:flex;flex-direction:column;background:#f1f4f8}.preview-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;background:#fff;border-bottom:1px solid #e3e9f0}.preview-title{display:flex;flex-direction:column;min-width:0;gap:2px}.preview-title strong{font-size:13px}.preview-title span{font-size:11px;color:#64748b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.preview-actions{display:flex;align-items:center;gap:5px;flex:none;font-size:12px}:deep(.preview-scroll){position:relative;scrollbar-gutter:stable;flex:1;min-height:0;overflow:auto;padding:20px}.preview-page{margin:0 auto 16px;min-width:75%;background:white;border:1px solid #dce3eb;box-shadow:0 2px 10px rgba(15,23,42,.08)}.preview-page img{display:block;width:100%;height:auto}.preview-empty{display:grid;justify-items:center;align-content:center;min-height:250px;color:#475569;text-align:center}.preview-empty p,.preview-note,.preview-foot,.section-note{font-size:12px;color:#64748b;line-height:1.6}.preview-foot{flex:none;padding:7px 16px;background:#fff;border-top:1px solid #e3e9f0}.detail-scroll{scrollbar-gutter:stable;flex:none;width:45%;min-width:0;overflow:auto;padding:20px 22px;border-left:1px solid #e3e9f0}.detail-scroll h3{font-size:14px;margin:22px 0 10px}.detail-status{display:flex;gap:6px;flex-wrap:wrap;font-size:11px}.detail-status>span:not(.ui-tag){padding:4px 7px;background:#f1f5f9;border-radius:4px;color:#475569}.detail-status .deducted{background:#edf9f1;color:#166534}.detail-status .red-tag{background:#fef2f2;color:#b91c1c}.detail-grid,.detail-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:0;font-size:12px}.detail-grid .wide,.detail-fields .wide{grid-column:span 2}.detail-grid>div,.detail-fields label{min-width:0}.detail-grid dt,.detail-fields label{color:#64748b}.detail-grid dd{margin:4px 0 0;color:#172033;overflow-wrap:anywhere}.detail-fields label{display:grid;gap:5px}.detail-fields input,.detail-fields select{width:100%;min-width:0}.detail-lines{overflow-x:auto}.detail-lines table{border-collapse:collapse;width:max-content;min-width:100%;font-size:11px}.detail-lines th,.detail-lines td{text-align:left;padding:8px;border-bottom:1px solid #edf1f5;vertical-align:top;white-space:nowrap}.detail-lines td:first-child{white-space:normal;min-width:140px;max-width:220px;overflow-wrap:anywhere}.detail-lines small{display:block;color:#64748b}.detail-total{text-align:right;padding:10px 8px;font-size:12px}.detail-total strong{margin-left:8px}.form-notice{padding:8px;background:#fffbeb;color:#92400e;font-size:12px;border-radius:5px}.section-note{margin:8px 0}.preview-actions .btn{padding:5px 8px}
 @media(max-width:900px){.detail-scroll{width:45%}.preview-toolbar{align-items:flex-start;flex-wrap:wrap}.preview-actions{flex-wrap:wrap}}
 @media(max-width:720px){
   .comparison-body{display:grid;grid-template-rows:minmax(150px, .7fr) minmax(0, 1fr)}

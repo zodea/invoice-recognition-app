@@ -16,6 +16,7 @@ type OriginalFile = Parameters<typeof buildPrintLayout>[0][number];
 const props = defineProps<{ entries: KeyedInvoice[] }>();
 const emit = defineEmits<{close:[]}>();
 const perPage = ref(invoiceStore.perPage);
+const autoRotate = ref(true);
 const files = shallowRef<OriginalFile[] | null>(null), missing = ref<string[]>([]), skipped = ref<string[]>([]);
 const output = shallowRef<Uint8Array<ArrayBuffer> | null>(null), pages = ref(0), page = ref(1);
 const image = ref(''), notice = ref(''), loading = ref(true);
@@ -64,7 +65,7 @@ onMounted(async () => {
   }
   if (alive) { missing.value = unavailable; files.value = originals; }
 });
-watch([files, perPage], async ([originals, count], _, onCleanup) => {
+watch([files, perPage, autoRotate], async ([originals, count, adaptive], _, onCleanup) => {
   let active = true;
   onCleanup(() => { active = false; });
   output.value = null; pages.value = 0; page.value = 1; skipped.value = []; notice.value = ''; exportNotice.value = '';
@@ -73,7 +74,7 @@ watch([files, perPage], async ([originals, count], _, onCleanup) => {
   try {
     if (!originals.length) return;
     let layout: { skipped: string[]; pages:number } = { skipped: [], pages: 0 };
-    const bytes = await buildPrintLayout(originals, { perPage: count, onLayout: info => { layout = info; } });
+    const bytes = await buildPrintLayout(originals, { perPage: count, autoRotate: adaptive, onLayout: info => { layout = info; } });
     if (!active) return;
     skipped.value = layout.skipped;
     if (layout.pages) { pages.value = layout.pages; output.value = Uint8Array.from(bytes); }
@@ -106,6 +107,7 @@ watch([previewFile, page, targetWidth], async ([file, number, width], _, onClean
       </div><UiModal.Close class="btn">关闭</UiModal.Close></header>
       <div class="ledger-print-tools">
         <label>排版 <select v-model.number="perPage"><option v-for="n in [1,2,4]" :key="n" :value="n">每页 {{ n }} 张</option></select></label>
+        <label><input v-model="autoRotate" type="checkbox" /> 自适应旋转</label>
         <button class="btn" :disabled="page <= 1" @click="page--">上一页</button>
         <span aria-live="polite">{{ pages ? page + ' / ' + pages + ' 页' : '—' }}</span>
         <button class="btn" :disabled="page >= pages" @click="page++">下一页</button>

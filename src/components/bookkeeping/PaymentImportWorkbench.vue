@@ -13,13 +13,11 @@ import { directory } from '../../lib/expense-directory.ts';
 import { formatMoney } from '../../lib/format.ts';
 import {
   buildRowEvidenceOptions,
-  checkReimbursementEligibility,
   classifyImportRow,
   collectClaimedEvidenceMap,
   collectSavedEvidenceHashes,
   isImportSelectionBalanced,
 } from '../../lib/bookkeeping.ts';
-import { suggestedEvidenceKind } from '../../lib/payment-attachments.ts';
 import {
   coveredTruncatedTransactions,
   paymentRange,
@@ -35,7 +33,7 @@ const emit = defineEmits<{commit:[entries:PaymentBatchEntry[]],evidence:[files:B
 
 const {
   queue,
-  records,
+  commit,
   evidence,
   recognitionIssues,
   busy,
@@ -51,6 +49,7 @@ const {
   reviewed,
   importable,
   selectedFor,
+  evidenceKindFor,
   reset: clearBatch,
   prepare,
 } = usePaymentBatch(props, emit);
@@ -84,7 +83,7 @@ const claimedByIndex = computed(() => collectClaimedEvidenceMap(reviewed.value, 
 const indexByFile = computed(() => new Map(evidence.value.map((item, index) => [item.file, index])));
 
 const classifiedRows = computed(() =>
-  reviewed.value.map((item, idx) => {
+  reviewed.value.map((item) => {
     const choices = selectedFor(item.record.id);
     const group = classifyImportRow(item, choices, evidence.value);
     const balanced = group === 'ready' || isImportSelectionBalanced(item.record, choices, evidence.value);
@@ -101,8 +100,7 @@ const classifiedRows = computed(() =>
     }
     return {
       item,
-      sourceIndex: idx,
-      sourceRecord: records.value[idx],
+      sourceRecord: item.sourceRecord,
       choices,
       group,
       balanced,
@@ -125,9 +123,8 @@ watch(
   () => [bucketCounts.value.pending, bucketCounts.value.ready, loaded.value] as const,
   ([p, r, isLoaded]) => {
     if (!isLoaded) return;
-    if (bucket.value === 'pending' && p === 0 && r > 0) {
-      bucket.value = 'ready';
-    }
+    if (bucket.value === 'pending' && p === 0 && r > 0) bucket.value = 'ready';
+    else if (bucket.value === 'ready' && r === 0 && p > 0) bucket.value = 'pending';
   }
 );
 
@@ -274,7 +271,7 @@ function toggleFileChoice(fileEntry:{index:number,candidate:PaymentCandidate}, c
   if (checked) {
     base.push({
       index: fileEntry.index,
-      kind: suggestedEvidenceKind(fileEntry.candidate),
+      kind: evidenceKindFor(rowId, fileEntry.candidate),
       omit: [],
     });
   }
@@ -315,12 +312,14 @@ function toggleManualConfirm(id:string, checked:boolean) {
     : confirmed.value.filter(v => v !== id);
 }
 
-function onSourceRecordCashToggle(sourceIdx:number, checked:boolean) {
-  const target = records.value[sourceIdx];
-  if (!target) return;
+function onSourceRecordCashToggle(target: PaymentRow, checked:boolean) {
   target.cashWithoutEvidence = checked;
-  target.recordType = checked ? '现金无凭证' : (target.recordType === '现金无凭证' ? '' : target.recordType);
-  if (checked) target.paymentMethod = '现金';
+  if (checked) {
+    target.recordType = '现金无凭证';
+    target.paymentMethod = '现金';
+  } else if (target.recordType === '现金无凭证') {
+    target.recordType = target.id.startsWith('evidence:') ? '凭证直传' : '';
+  }
 }
 
 function resetAll() {
@@ -333,50 +332,13 @@ function resetAll() {
   bucket.value = 'pending';
 }
 
-function commitSafeBatch() {
-  if (props.saving || busy.value || !importable.value.length) return;
-  const owners = new Map<string,string>();
-  for (const r of props.existingRows) {
-    for (const hash of [r.evidenceHash, r.evidenceOriginalHash, ...(r.evidenceSelection || []).map(p => p.hash)].filter(Boolean)) {
-      if (hash) owners.set(hash, r.id);
-    }
-  }
-  const entries = [];
-  for (const { record, existing } of importable.value) {
-    const attachments = [];
-    for (const { index, kind, omit } of selectedFor(record.id)) {
-      const candidate = evidence.value[index];
-      if (!candidate) {emit('error','凭证选择已失效，请重新核对');return}
-      if (owners.has(candidate.hash) && owners.get(candidate.hash) !== record.id) {
-        emit('error', candidate.file.name + ' 已关联到其他付款，请只保留一处');
-        return;
-      }
-      owners.set(candidate.hash, record.id);
-      attachments.push({ candidate, kind, omit: [...(omit || [])] });
-    }
-    const isCash = Boolean(record.cashWithoutEvidence || record.recordType === '现金无凭证');
-    let desiredStatus = batchStatus.value === '沿用清单' ? (record.originalStatus || '未报销') : batchStatus.value;
-    const candidateRec = {
-      ...record,
-      paymentMethod: isCash ? (record.paymentMethod || '现金') : (record.paymentMethod || ''),
-      evidenceConfirmed: attachments.some(a => a.kind === '付款凭证'),
-    };
-    if (desiredStatus === '已报销' && !checkReimbursementEligibility(candidateRec).ok) {
-      desiredStatus = '未报销';
-    }
-    entries.push({
-      existing: !!existing,
-      record: { ...candidateRec, reimbursement: desiredStatus },
-      attachments,
-    });
-  }
-  if (entries.length) emit('commit', entries);
-}
-
 const amountText = (v:unknown) =>
   v === '' || v == null || !Number.isFinite(Number(v)) ? '—' : `¥${formatMoney(v)}`;
 
-defineExpose({ prepare, busy, loaded, reset: resetAll });
+function hasRemainingDrafts(committing: Set<string>) {
+  return reviewed.value.some(item => item.status === '凭证直传' && !committing.has(item.record.id));
+}
+defineExpose({ prepare, busy, loaded, reset: resetAll, hasRemainingDrafts });
 </script>
 
 <template>
@@ -429,7 +391,7 @@ defineExpose({ prepare, busy, loaded, reset: resetAll });
           type="button"
           class="studio-btn-primary"
           :disabled="busy || saving || !importable.length"
-          @click="commitSafeBatch"
+          @click="commit(batchStatus)"
         >
           {{ saving ? '正在入库…' : `确认入库保存 (${importable.length} 笔)` }}
         </button>
@@ -441,7 +403,7 @@ defineExpose({ prepare, busy, loaded, reset: resetAll });
     </div>
 
     <!-- 空态引导 -->
-    <PaymentLedgerEmpty v-if="!loaded && !busy" class="flex-1" icon="upload" title="导入 Excel 垫资清单与付款截图文件夹" description="自动完成 1 对 1 匹配；已关联的照片与已对上金额的记录会自动归类，不再重复干扰后续核对。" />
+    <PaymentLedgerEmpty v-if="!loaded && !busy" class="flex-1" icon="upload" title="上传付款凭证或导入 Excel 垫资清单" description="付款截图和 PDF 回单可直接识别建单。也可一起选择 Excel 垫资清单与凭证文件夹，匹配后核对入库。" />
 
     <!-- 主核对分栏（左：分桶款项列表 1 个滚动条 | 右：排他配图画廊 + 单滚动条原件预览） -->
     <div v-else class="studio-split">
@@ -458,7 +420,7 @@ defineExpose({ prepare, busy, loaded, reset: resetAll });
           <div v-if="item.value === bucket" ref="rowsScroll" class="rows-scroll">
           <article
             v-for="row in pagedRows"
-            :key="row.item.record.id + '|' + row.sourceIndex"
+            :key="row.item.record.id"
             class="import-row-card"
             :class="{ 'is-active': currentRowWrap?.item.record.id === row.item.record.id }"
             @click="selectRow(row.item.record.id)"
@@ -483,10 +445,13 @@ defineExpose({ prepare, busy, loaded, reset: resetAll });
             </div>
 
             <div class="row-card-foot">
-              <span v-if="row.balanced" class="mini-pill ok">
+              <span v-if="row.item.status === '凭证直传'" class="mini-pill neutral">凭证直传</span>
+              <span v-if="row.item.status === '凭证直传' && !row.item.canImport" class="mini-pill warn">待补全</span>
+              <span v-else-if="row.balanced" class="mini-pill ok">
                 {{ row.item.record.cashWithoutEvidence || row.item.record.recordType === '现金无凭证' ? '现金免凭' : `已配平 · 已选 ${row.choices.length}` }}
               </span>
               <span v-else-if="row.group === 'existing'" class="mini-pill neutral">已有记录无需重复处理</span>
+              <span v-else-if="row.item.status === '凭证直传' && row.choices.length" class="mini-pill warn">已选 {{ row.choices.length }} 份 · 待核对金额</span>
               <span v-else class="mini-pill warn">
                 {{ row.availableCandidateCount ? `${row.availableCandidateCount} 份未分配候选` : '待选凭证' }} · 已选 {{ row.choices.length }}
               </span>
@@ -517,12 +482,16 @@ defineExpose({ prepare, busy, loaded, reset: resetAll });
                   <input v-model="row.sourceRecord.project" list="import-projects-dl" placeholder="选择或输入工地" class="studio-input" />
                 </label>
                 <label class="col-span-2"><span>收款方</span><input v-model="row.sourceRecord.seller" class="studio-input" /></label>
+                <template v-if="row.item.status === '凭证直传'">
+                  <label><span>付款方式</span><input v-model="row.sourceRecord.paymentMethod" class="studio-input" /></label>
+                  <label><span>用途</span><input v-model="row.sourceRecord.purpose" class="studio-input" /></label>
+                </template>
               </div>
               <label class="mt-2 flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer">
                 <input
                   type="checkbox"
                   :checked="row.sourceRecord.cashWithoutEvidence || row.sourceRecord.recordType === '现金无凭证'"
-                  @change="onSourceRecordCashToggle(row.sourceIndex, ($event.target as HTMLInputElement).checked)"
+                  @change="onSourceRecordCashToggle(row.sourceRecord, ($event.target as HTMLInputElement).checked)"
                 />
                 <span>现金免凭（自动设为现金方式）</span>
               </label>
@@ -600,7 +569,7 @@ defineExpose({ prepare, busy, loaded, reset: resetAll });
               </div>
               <MiddleEllipsis class="text-[11px] font-medium" :text="entry.candidate.file.name" :tail="10" />
               <span :class="entry.choice ? 'mini-pill ok' : 'mini-pill neutral'">
-                {{ entry.choice ? '已关联 · ' + entry.choice.kind : suggestedEvidenceKind(entry.candidate) }}
+                {{ entry.choice ? '已关联 · ' + entry.choice.kind : evidenceKindFor(currentRowWrap.item.record.id, entry.candidate) }}
               </span>
             </button>
             <div v-if="!currentOptions.visibleList.length" class="text-xs text-slate-500 py-2">
