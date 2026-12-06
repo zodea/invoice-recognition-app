@@ -1,6 +1,7 @@
 import { IDBFactory } from 'fake-indexeddb'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { recognizePaymentEvidenceFile } from '../../src/lib/payment-evidence-import'
+import { parsePaymentEvidence } from '../../src/lib/payment-evidence'
 import { activePaymentAttachments, linkPaymentFile, paymentAttachmentItems, suggestedEvidenceKind } from '../../src/lib/payment-attachments'
 import { getLedgerAttachment } from '../../src/lib/ledger-attachments'
 import { paymentEvidenceExportPlan, writePaymentEvidenceCopies } from '../../src/lib/payment-evidence-export'
@@ -13,6 +14,15 @@ const ledger:PaymentRow={ id:'synthetic-r1',date:'2026-11-10',seller:'测试商�
 const proof=new File(['proof bytes'],'收据.png',{type:'image/png'})
 const order=new File(['order bytes'],'订单.pdf',{type:'application/pdf'})
 const words = ['支付成功','收款人：测试商行','2026-11-10','付款金额：13.35']
+
+it('工行双列回单读到右侧收款方，识别带分组点的票面金额', () => {
+  const lines = [
+    '中国工商银行','网上银行电子回单（补打）','合成付款有限公司','户名','户名','合成收款有限公司',
+    'Jx50.000.00元','金额','金额（大写）','人民币伍万元整','2025年03月11日',
+  ];
+  expect(parsePaymentEvidence(lines.join('\n'))).toMatchObject({seller:'合成收款有限公司',total:50000,date:'2025-03-11',kind:'payment'});
+  expect(parsePaymentEvidence(lines.slice(2).join('\n'))).toMatchObject({seller:'',total:''});
+})
 
 it('为付款补原件时保留已归档的订单，再次关联同内容时沿用原件',async()=>{
   const first = await linkPaymentFile(ledger,{file:order,fields:{kind:'order'}},'付款凭证')

@@ -81,6 +81,7 @@ declare module 'vue' {
     SupplierDetail: typeof import('./components/SupplierDetail.vue')['default']
     SupplierForm: typeof import('./components/SupplierForm.vue')['default']
     SupplierMatch: typeof import('./components/SupplierMatch.vue')['default']
+    SupplierProfile: typeof import('./components/SupplierProfile.vue')['default']
     ToastHost: typeof import('./components/ToastHost.vue')['default']
     TransactionNumber: typeof import('./components/TransactionNumber.vue')['default']
     UiAccordion: typeof import('./components/ui/UiAccordion.vue')['default']

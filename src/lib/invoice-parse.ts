@@ -335,6 +335,18 @@ export function parseInvoice(rawText: string) {
       f.tax = toNumber(despace(plainSum[2]));
     }
   }
+  // 部分数电票的金额列比「合计」标签高一点，PDF 文字分行会先读到这两个数。
+  if (f.amount === "" && f.tax === "" && f.total !== "") {
+    const preceding = moneyText.match(/^[ \t]*[¥￥][ \t]*(-?[0-9,]+\.[0-9]{2})[ \t]+[¥￥][ \t]*(-?[0-9,]+\.[0-9]{2})[ \t]*\n[ \t]*合[ \t]*计[ \t]*\n[ \t]*价税合计/m);
+    if (preceding) {
+      const amount = toNumber(preceding[1]);
+      const tax = toNumber(preceding[2]);
+      if (amount !== "" && tax !== "" && Math.round(amount * 100) + Math.round(tax * 100) === Math.round(Number(f.total) * 100)) {
+        f.amount = amount;
+        f.tax = tax;
+      }
+    }
+  }
   // 单独的税额
   if (f.tax === "") {
     const taxM = moneyText.match(/税\s*额\s*[:：]?\s*[¥￥]?\s*(-?[0-9,]+\.[0-9]{2})/) ||

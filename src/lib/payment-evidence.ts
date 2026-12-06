@@ -2,12 +2,23 @@
 export function parsePaymentEvidence(rawText:unknown) {
   const text = String(rawText || '').normalize('NFKC');
   const lines = text.split(/\n+/).map(line => line.replace(/\s+/g, '').replace(/·/g, '.')).filter(Boolean);
+  const icbcReceipt = lines.some(line => /中国工商银行/.test(line)) && lines.some(line => /网上银行电子回单/.test(line));
   const amounts = lines.flatMap(line => {
     const labelled = line.match(/^(?:实付金额|实际支付|付款金额|支付金额|转账金额|缴费金额)[:：]?[¥￥]?(\d{1,9}(?:\.\d{1,2})?)(?:元)?$/);
     if (labelled) return [Number(labelled[1])];
     const match = line.match(/^(?:支出|付款金额[:：]?|转账金额[:：]?|缴费金额[:：]?)?[-一—−+]?[¥￥]?(\d{1,9}\.\d{2})(?:元)?$/);
     return match ? [Number(match[1])] : [];
   });
+  if (icbcReceipt) {
+    for (const [index, line] of lines.entries()) {
+      if (line !== '金额' || !lines[index + 1]?.startsWith('金额(大写)')) continue;
+      const match = lines[index - 1]?.match(/^[^\d+-]{0,3}(-?\d{1,3}(?:[.,]\d{3})+\.\d{2}|-?\d+\.\d{2})元$/);
+      if (match) {
+        const value = match[1]!;
+        amounts.push(Number(value.slice(0,-3).replace(/[.,]/g,'') + value.slice(-3)));
+      }
+    }
+  }
   const totals = [...new Set(amounts)];
   const dates = [...text.replace(/\s+/g, '').matchAll(/(20\d{2})[年一—./-](\d{1,2})[月一—./-](\d{1,2})(?:日)?/g)].map(match => {
     const [, year, month='', day=''] = match;
@@ -37,6 +48,13 @@ export function parsePaymentEvidence(rawText:unknown) {
     ))];
     if (merchants.length === 1) seller = merchants[0]!;
   }
+  if (!seller && icbcReceipt) {
+    // 工行双栏电子回单的本地 OCR 顺序为：付款户名、两个「户名」标签、收款户名。
+    const company = /^[\u4e00-\u9fff][\u4e00-\u9fff\w()·-]{1,59}公司$/;
+    const payees = lines.filter((line,index) => company.test(line) &&
+      lines[index-1] === '户名' && lines[index-2] === '户名' && company.test(lines[index-3] || ''));
+    if (payees.length === 1) seller = payees[0]!;
+  }
   const income = lines.some(line => /^\+\d/.test(line) || /转账[一—-]?来自|已存入零钱|收款成功/.test(line));
   const counterparty = lines.map(line => line.match(/转账[一—-]?来自(.+)/)?.[1]).find(Boolean) || '';
   const uniqueDates = [...new Set(dates)];
@@ -50,9 +68,9 @@ export function parsePaymentEvidence(rawText:unknown) {
     const unique = [...new Set(found)];
     return unique.length === 1 ? unique[0]! : '';
   };
-  const transactionId = ids('交易单号|支付单号|转账单号|流水号');
+  const transactionId = ids('交易单号|支付单号|转账单号|交易流水号|流水号');
   const orderId = ids('订单号|订单编号|商户单号');
-  const kind = /订单详情|订单信息|商品总额|订单总额|订单总金额|订单金额|应付金额/.test(text) ? 'order' : /支付|付款|缴费|转账|对方已收钱|已存入零钱|交易成功|交易单号/.test(text) ? 'payment' : 'unknown';
+  const kind = /订单详情|订单信息|商品总额|订单总额|订单总金额|订单金额|应付金额/.test(text) ? 'order' : icbcReceipt || /支付|付款|缴费|转账|对方已收钱|已存入零钱|交易成功|交易单号/.test(text) ? 'payment' : 'unknown';
   const success = /支付成功|付款成功|交易成功|转账成功|对方已收钱|缴费成功/.test(text);
   const failed = /支付失败|交易失败|已关闭|已取消|退款成功|已退款/.test(text);
   const pending = /待支付|未支付|待付款/.test(text);

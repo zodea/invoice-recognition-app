@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { UiModal } from "./ui/modal";
 import UiDataTable from './ui/UiDataTable.vue';
+import SupplierProfile from './SupplierProfile.vue';
 import { materialColumns, purchaseColumns, paymentColumns } from './supplier-table-columns';
 import { computed, reactive } from "vue";
 import { directory } from "../lib/expense-directory.ts";
@@ -11,7 +12,7 @@ import { toast, toastError, toastWarn } from "../lib/toast";
 
 import type { Supplier } from '../lib/supplier-types';
 const props=defineProps<{open:boolean,supplier:Supplier|null}>();
-const emit = defineEmits<{'update:open':[boolean],changed:[next:Supplier]}>();
+const emit = defineEmits<{'update:open':[boolean],changed:[next:Supplier],edit:[supplier:Supplier]}>();
 
 // 合作数据：从送货单整理（分区=工地）实时聚合；送货单识别完成越多，这里越全
 const coop = computed(() => {
@@ -80,12 +81,23 @@ const money = (v:unknown) => (Number(v) || 0).toFixed(2);
       <UiModal.Content
         class="fixed z-51 top-[4vh] left-1/2 -translate-x-1/2 w-[min(1100px,94vw)] max-h-[92vh] overflow-auto bg-bg rounded-card shadow-pop p-4 outline-none"
       >
-        <div class="flex items-center gap-2.5 flex-wrap mb-3">
-          <UiModal.Title class="m-0 text-base font-700">{{ supplier?.name || "分供方详情" }}</UiModal.Title>
-          <button class="btn px-2 py-1 text-xs text-brand border-brand" @click="jumpSearch">爱企查</button>
-          <span class="text-ink-soft text-xs">税号：{{ supplier?.taxNo || "—" }}　开户行：{{ supplier?.bank || "—" }}　账号：{{ supplier?.bankAccount || "—" }}</span>
-          <UiModal.Close class="ml-auto btn px-2.5 py-1">关闭 ✕</UiModal.Close>
+        <div class="supplier-detail-heading">
+          <div>
+            <UiModal.Title class="m-0 text-lg font-700">{{ supplier?.name || "分供方详情" }}</UiModal.Title>
+            <div v-if="supplier" class="text-ink-soft text-xs mt-1">
+              {{ [supplier.type, supplier.status || '待补全'].filter(Boolean).join(' · ') }}
+            </div>
+          </div>
+          <div class="supplier-detail-actions">
+            <template v-if="supplier">
+              <button type="button" class="btn px-2.5 py-1" @click="jumpSearch">爱企查</button>
+              <button type="button" class="btn px-2.5 py-1" @click="emit('edit', supplier)">编辑档案</button>
+            </template>
+            <UiModal.Close class="btn px-2.5 py-1">关闭 ✕</UiModal.Close>
+          </div>
         </div>
+
+        <SupplierProfile v-if="supplier" :supplier="supplier" />
 
         <!-- 对账汇总 -->
         <div class="panel p-2.5 mb-3 flex gap-5 flex-wrap text-ink-soft text-[13px]">
@@ -157,3 +169,8 @@ const money = (v:unknown) => (Number(v) || 0).toFixed(2);
     
   </UiModal.Root>
 </template>
+
+<style scoped>
+.supplier-detail-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+.supplier-detail-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-left: auto; }
+</style>

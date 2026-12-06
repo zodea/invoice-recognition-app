@@ -20,7 +20,7 @@ function adoptProject(project:string) {
   flashAcceptedField(projectField.value);
 }
 const props = defineProps<{item:InvoiceItem;reimbursementSelected?:boolean;paperReason?:string}>();
-const emit = defineEmits<{'select-reimbursement':[id:string,selected:boolean]}>();
+const emit = defineEmits<{'select-reimbursement':[id:string,selected:boolean];remove:[id:string]}>();
 const invoice = computed(() => props.item.inv);
 const fields = computed(() => invoice.value.fields);
 const previous = computed(() => invoice.value.history?.entry);
@@ -67,7 +67,7 @@ function changeTag(event:Event) {
 <template>
   <article class="review-workspace grid gap-3" :data-inv="invoice.id" @input="markEdited">
     <section class="ui-section grid gap-2" aria-label="票面核心信息">
-      <div class="flex items-center justify-between gap-2"><h3 class="font-semibold">票面核心信息</h3><button class="ui-btn-danger h-7" type="button" @click="invoiceActions.removeInvoice(invoice.id)">移除</button></div>
+      <div class="flex items-center justify-between gap-2"><h3 class="font-semibold">票面核心信息</h3><button class="ui-btn-danger h-7" type="button" @click="emit('remove', invoice.id)">移除</button></div>
       <div class="grid grid-cols-2 gap-2">
         <label class="ui-label col-span-2">发票号码<input v-model="fields.number" class="ui-input ui-money" /></label>
         <label class="ui-label">开票日期<input v-model="fields.date" class="ui-input" placeholder="YYYY-MM-DD" @input="fields.dateText = ($event.target as HTMLInputElement).value" /></label>

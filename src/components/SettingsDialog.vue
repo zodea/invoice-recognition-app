@@ -66,7 +66,7 @@ async function testConnection() {
           <p class="m-0 text-ink-soft text-xs leading-relaxed">
             手写送货单识别需要云端大模型。到
             <b class="text-brand">aistudio.baidu.com/paddleocr/task</b>
-            登录后，在「API 调用示例」里复制下面两项（免费额度内不收费）。填好后所有识别自动走云端，未填则用本地小模型（仅能识别印刷体）。
+            登录后，在「API 调用示例」里复制下面两项。配置后，送货单优先使用云识别，云端失败时回退本地。发票与付款凭证在本机提取 PDF 文字或进行图片识别。
           </p>
           <label class="field-label">API 地址（官方异步接口，…/api/v2/ocr/jobs）
             <input class="field-input" v-model="appSettings.vlApiUrl" placeholder="https://paddleocr.aistudio-app.com/api/v2/ocr/jobs" />
@@ -78,10 +78,10 @@ async function testConnection() {
             <button class="btn-primary px-3 py-1.5" @click="save">保存</button>
             <button class="btn px-3 py-1.5" :disabled="testing" @click="testConnection">{{ testing ? "测试中…" : "测试连接" }}</button>
             <span class="ml-auto self-center text-xs" :class="vlConfigured() ? 'text-ok' : 'text-ink-soft'">
-              {{ vlConfigured() ? "✓ 已配置：识别将走云端" : "未配置：识别走本地小模型" }}
+              {{ vlConfigured() ? "送货单：优先云识别" : "送货单：本地识别" }}
             </span>
           </div>
-          <p class="m-0 text-ink-soft text-[11px]">桌面版令牌保存在本地数据目录并随完整备份携带；识别时单据图片会发送到百度星河平台处理。</p>
+          <p class="m-0 text-ink-soft text-[11px]">桌面版令牌保存在本地数据目录并随完整备份携带。使用云识别时，所选送货单会发送到百度星河平台处理。</p>
         </div>
       </UiModal.Content>
     
