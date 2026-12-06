@@ -11,6 +11,7 @@
 // UI 会卡死在"识别中…"。这里所有外部调用都包超时，超时即报可读错误并允许重试。
 
 import { ocrTextRegions } from './recognition-regions.ts';
+import { remoteAttachments } from './local-data.ts';
 
 export interface OcrPage { dataUrl:string, pageIndex?:number, canvas?:HTMLCanvasElement }
 type OcrRegion = ReturnType<typeof ocrTextRegions>[number];
@@ -20,6 +21,11 @@ const runtime = globalThis as typeof globalThis & { Module?:object, scheduler?:{
 let ocrMod: typeof import('@paddlejs-models/ocr') | null = null;
 let initPromise: Promise<void> | null = null;
 let initialized = false;
+let serverOcrDisabled = false;
+
+export function hasFastOcr() {
+  return Boolean(remoteAttachments()) && !serverOcrDisabled;
+}
 
 const INIT_TIMEOUT_MS = 90000; // 本地模型加载通常 <5s；留余量给低配机器首次编译 WebGL
 const RECOGNIZE_TIMEOUT_MS = 90000; // 单页识别上限（大图慢机兜底）
@@ -124,11 +130,67 @@ function infer(source: HTMLCanvasElement | HTMLImageElement, onRegions?: OnRegio
   return run;
 }
 
+async function pngBlob(source: HTMLCanvasElement | HTMLImageElement) {
+  const canvas = source instanceof HTMLCanvasElement ? source : document.createElement('canvas');
+  try {
+    if (!(source instanceof HTMLCanvasElement)) {
+      canvas.width = source.naturalWidth;
+      canvas.height = source.naturalHeight;
+      const context = canvas.getContext('2d');
+      if (!context) throw Error('无法创建 OCR 图像画布');
+      context.drawImage(source, 0, 0);
+    }
+    return await new Promise<Blob>((resolve, reject) => canvas.toBlob(
+      blob => blob ? resolve(blob) : reject(Error('无法编码 OCR 图片')), 'image/png'));
+  } finally {
+    if (canvas !== source) canvas.width = canvas.height = 0;
+  }
+}
+
+async function recognizeViaServer(source: HTMLCanvasElement | HTMLImageElement) {
+  const controller = new AbortController();
+  async function request() {
+    const blob = await pngBlob(source);
+    const response = await fetch('/api/v1/ocr', {
+      method: 'POST', body: blob, headers: { 'Content-Type': blob.type }, credentials: 'same-origin',
+      mode: 'same-origin', redirect: 'error', cache: 'no-store', signal: controller.signal,
+    });
+    if ([404, 501, 503].includes(response.status)) {
+      serverOcrDisabled = true;
+      return null;
+    }
+    if (!response.ok) throw Error('HTTP ' + response.status);
+    const result: { lines: string[], regions: OcrRegion[] } = await response.json();
+    if (!Array.isArray(result?.lines) || !result.lines.every(line => typeof line === 'string') ||
+        !Array.isArray(result.regions)) throw Error('本机服务端 OCR 响应无效');
+    return result;
+  }
+  try {
+    return await withTimeout(request(), RECOGNIZE_TIMEOUT_MS, '本机服务端 OCR 超时');
+  } catch (error) {
+    console.warn('本机服务端 OCR 请求失败，本页改用浏览器识别', error);
+    return null;
+  } finally {
+    controller.abort();
+  }
+}
+
+async function recognizeInput(input: HTMLCanvasElement | HTMLImageElement, onRegions?: OnRegions) {
+  if (hasFastOcr()) {
+    const result = await recognizeViaServer(input);
+    if (result) {
+      onRegions?.(result.regions.map(region => ({ ...region, page: 0 })));
+      return result.lines;
+    }
+  }
+  return infer(input, onRegions);
+}
+
 export async function recognizeSource(source: string | HTMLCanvasElement, onRegions?: OnRegions, maxEdge = 1600) {
   const image = typeof source === 'string' ? await loadImage(source) : source;
   const input = downscaleImageForOcr(image, maxEdge);
   try {
-    return await infer(input, onRegions);
+    return await recognizeInput(input, onRegions);
   } finally {
     if (input !== image) input.width = input.height = 0;
     if (typeof source === 'string') image.removeAttribute('src');
@@ -150,7 +212,7 @@ export async function recognizePageRegion(page:OcrPage, crop: Pick<OcrRegion,'x'
     const context = canvas.getContext('2d', { willReadFrequently: true });
     if (!context) throw Error('无法创建 OCR 裁剪画布');
     context.drawImage(image, left, top, width, height, 0, 0, width, height);
-    return await infer(canvas, onPageRegions && (regions => onPageRegions(regions.map(region => ({
+    return await recognizeInput(canvas, onPageRegions && (regions => onPageRegions(regions.map(region => ({
       ...region,
       x: (left + region.x * width) / w,
       y: (top + region.y * height) / h,
@@ -166,18 +228,18 @@ export async function recognizePageRegion(page:OcrPage, crop: Pick<OcrRegion,'x'
 
 // 识别多页，合并所有文本行。单页失败不拖垮整份：记录页号继续，最后统一抛出汇总错误
 // （若所有页都失败）或附加警告（部分失败时仍返回已识别文本，并在 warnings 里说明）。
-export async function recognizePages(pages:OcrPage[], onProgress?: (message:string)=>void, { onPageRegions }: { onPageRegions?: OnRegions } = {}) {
+export async function recognizePages(pages:OcrPage[], onProgress?: (message:string)=>void, { onPageRegions, maxEdge }: { onPageRegions?: OnRegions, maxEdge?: number } = {}) {
   const all = [];
   const failed: {page:number,reason:string}[] = [];
   for (const [i,page] of pages.entries()) {
     if (onProgress) onProgress(`识别第 ${i + 1}/${pages.length} 页…`);
     try {
-      const lines = await recognizeSource(page.canvas ?? page.dataUrl, onPageRegions ? regions => onPageRegions(regions.map(region => ({ ...region, page: page.pageIndex ?? i }))) : undefined);
+      const lines = await recognizeSource(page.canvas ?? page.dataUrl, onPageRegions ? regions => onPageRegions(regions.map(region => ({ ...region, page: page.pageIndex ?? i }))) : undefined, maxEdge);
       all.push(...lines);
     } catch (e) {
       failed.push({ page: i + 1, reason: String(e instanceof Error ? e.message : e) });
       // 模型没初始化成功时，后续页必然同样失败，直接中断
-      if (!initialized) throw e;
+      if (!initialized && (!hasFastOcr() || (e instanceof Error && e.name === 'OcrInitializationError'))) throw e;
     }
   }
   if (failed.length && all.length === 0) {

@@ -6,6 +6,7 @@ import os from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { pipeline } from 'node:stream'
 import { checkOrigin, createAuth, loginPage } from './auth.mjs'
+import { createLocalOcrService } from './local-ocr.mjs'
 import { MAX_MANIFEST, object, openDataStore, parseJson, plainPath, requireThat, uuidPattern } from './data-store.mjs'
 
 const project = fileURLToPath(new URL('../', import.meta.url))
@@ -25,8 +26,9 @@ async function bytes(req, limit) {
   requireThat(!(Number(req.headers['content-length']) > limit), '请求体过大', 413)
   const chunks = []
   let length = 0
-  for await (const chunk of req) {
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     length += chunk.length
+    if (length > limit) req.resume()
     requireThat(length <= limit, '请求体过大', 413)
     chunks.push(chunk)
   }
@@ -44,6 +46,24 @@ function getKey(url) {
   const keys = url.searchParams.getAll('key')
   requireThat(keys.length === 1 && keys[0].length > 0, '缺少唯一的原件标识')
   return keys[0]
+}
+
+async function recognizeImage(req, res, service) {
+  const type = (req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase()
+  requireThat(['image/png', 'image/jpeg', 'image/jpg', 'image/webp'].includes(type), '不支持的图片类型', 415)
+  const image = await bytes(req, 15 * 1024 * 1024)
+  const valid = type === 'image/png' ? image.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))
+    : type === 'image/webp' ? image.toString('ascii', 0, 4) === 'RIFF' && image.toString('ascii', 8, 12) === 'WEBP'
+    : image[0] === 0xff && image[1] === 0xd8 && image[2] === 0xff
+  requireThat(valid, '图片为空或与声明的格式不符')
+  try {
+    const { lines, regions, engine, cached = false } = await service.recognize(image, type)
+    send(res, 200, { lines, regions, engine, cached })
+  } catch (error) {
+    if (error.status === 503) return send(res, 503, { error: '本机服务端 OCR 引擎不可用' })
+    if (error.status === 400) return send(res, 400, { error: '图片无法解码' })
+    throw error
+  }
 }
 
 async function storageRoute(req, res, url, store) {
@@ -165,6 +185,7 @@ export function createSyncServer(options = {}) {
   const store = openDataStore(dataDir)
   let auth
   try { auth = createAuth(dataDir, options) } catch (error) { store.close(); throw error }
+  const localOcr = options.localOcr ?? createLocalOcrService({ dataDir })
   const server = http.createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader('X-Content-Type-Options', 'nosniff')
@@ -179,7 +200,7 @@ export function createSyncServer(options = {}) {
       const status = auth.status(req, !ocr)
       if (api || ocr) checkOrigin(req)
       switch (req.method + ' ' + url.pathname) {
-        case 'GET /api/v1/health': return send(res, 200, { ok: true, ...status, version })
+        case 'GET /api/v1/health': return send(res, 200, { ok: true, ...status, version, localOcr: true })
         case 'GET /api/v1/auth/status': return send(res, 200, status)
         case 'POST /api/v1/auth/login': {
           const { cookie, token } = auth.login((await json(req, 8192)).password)
@@ -196,7 +217,8 @@ export function createSyncServer(options = {}) {
         }
         return send(res, 401, { error: '需要登录访问口令' })
       }
-      if (api) await storageRoute(req, res, url, store)
+      if (api && req.method === 'POST' && url.pathname === '/api/v1/ocr') await recognizeImage(req, res, localOcr)
+      else if (api) await storageRoute(req, res, url, store)
       else if (ocr) proxyOcr(req, res, url, auth, options.ocrRequest ?? https.request)
       else staticFile(req, res, dist, raw)
     } catch (error) {
@@ -206,7 +228,17 @@ export function createSyncServer(options = {}) {
       send(res, status, { error: error.status ? error.message : '同步服务读写失败，请查看主机日志' })
     }
   })
-  server.once('close', () => store.close())
+  // Stop workers before HTTP drains: queued OCR requests otherwise keep close() waiting.
+  let stopping
+  const stopOcr = () => stopping ??= Promise.resolve(localOcr.close?.())
+  const closeHttp = server.close.bind(server)
+  server.close = callback => {
+    const stopped = stopOcr()
+    return closeHttp(error => {
+      if (callback) stopped.then(() => callback.call(server, error), failure => callback.call(server, failure))
+    })
+  }
+  server.once('close', () => { store.close(); void stopOcr() })
   return server
 }
 

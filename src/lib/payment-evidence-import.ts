@@ -11,8 +11,30 @@ interface EvidenceOptions {
     extractPdfText(file:Blob, options:{maxPages:number}):Promise<{numPages:number, pages:{lines:{text:string}[]}[]}>
     renderPdfPages:typeof import('./pdftext.ts').renderPdfPages
   };
-  recognizePages?:typeof import('./ocr.ts').recognizePages | ((pages:{dataUrl:string,pageIndex:number}[])=>Promise<string[]>);
+  recognizePages?:(pages:{dataUrl:string,pageIndex:number}[], onProgress?: (message:string)=>void, options?: {maxEdge?: number})=>Promise<string[]>;
   parse?:(text:string)=>EvidenceFields;
+}
+function fieldCount(fields: EvidenceFields) {
+  return Object.values(fields).filter(value => value != null && value !== '' && value !== 'unknown').length;
+}
+function hasKeyField(fields: EvidenceFields) {
+  return Boolean(fields.date) || (fields.total != null && fields.total !== '');
+}
+
+// ONNX joins adjacent boxes on one physical row. Present known ICBC two-column
+// rows to the existing parser in its label/value order, retaining the original OCR text for review.
+function parseImportFields(text: string) {
+  if (!text.includes('中国工商银行') || !text.includes('网上银行电子回单')) return parsePaymentEvidence(text);
+  const rows = text.normalize('NFKC').split('\n').map(row => row.trim().replace(/户\s*名/g, '户名'));
+  const parserRows = rows.flatMap((row, i) => {
+    const amount = /^金额\s*[:：]?\s*([¥￥]?-?[\d,.]+元)\s*金额\s*\(大写\)/.exec(row);
+    if (amount) return [amount[1]!, '金额', '金额(大写)'];
+    const accounts = /^户名\s+(.+?公司)\s+户名\s+(.+?公司)$/.exec(row)
+      ?? (/^户名\s+户名$/.test(rows[i + 1] ?? '') && /^(\S+公司)\s+(\S+公司)$/.exec(row));
+    if (accounts) return [accounts[1]!, '户名', '户名', accounts[2]!];
+    return [row];
+  });
+  return parsePaymentEvidence(parserRows.join('\n'));
 }
 export async function recognizePaymentEvidenceFile(file:File, options:EvidenceOptions = {}) {
   if (!file) throw new Error('未选择凭证');
@@ -21,7 +43,7 @@ export async function recognizePaymentEvidenceFile(file:File, options:EvidenceOp
   const warnings = [];
   const loadPdf = options.pdfApi || (isPdf(file) ? await import('./pdftext.ts') : null);
   const recognize = options.recognizePages || (await import('./ocr.ts')).recognizePages;
-  const parse = options.parse || parsePaymentEvidence;
+  const parse = options.parse || parseImportFields;
   let texts: string[] = [], count = 1;
   if (isPdf(file)) {
     if (!loadPdf) throw Error('PDF 引擎未载入');
@@ -59,9 +81,28 @@ export async function recognizePaymentEvidenceFile(file:File, options:EvidenceOp
       const url = URL.createObjectURL(file);
       try {
         notify('识别图片内容');
-        const rawText = (await recognize([{ dataUrl: url, pageIndex: 0 }])).join('\n');
+        const page = [{ dataUrl: url, pageIndex: 0 }];
+        let rawText = (await recognize(page, undefined, {maxEdge: 1280})).join('\n');
+        let parsed = parse(rawText);
+        let cacheable = true;
+        if (!hasKeyField(parsed)) {
+          try {
+            notify('按高分辨率复核图片');
+            const retry = (await recognize(page, undefined, {maxEdge: 1800})).join('\n');
+            const retryFields = parse(retry);
+            const firstCount = fieldCount(parsed), retryCount = fieldCount(retryFields);
+            const winsTie = hasKeyField(retryFields) || retry.trim().length > rawText.trim().length;
+            if (retryCount > firstCount || (retryCount === firstCount && winsTie)) {
+              rawText = retry;
+              parsed = retryFields;
+            }
+          } catch (error) {
+            cacheable = false;
+            warnings.push('高分辨率复核失败，保留首次识别文字：' + (error instanceof Error ? error.message : error));
+          }
+        }
         texts = [rawText];
-        if (rawText.trim()) await putOcrCache(key, { rawText, regions: [], parsedFields: parse(rawText) });
+        if (cacheable && rawText.trim()) await putOcrCache(key, { rawText, regions: [], parsedFields: parsed });
       } finally { URL.revokeObjectURL(url); }
     }
   }

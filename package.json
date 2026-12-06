@@ -26,6 +26,7 @@
     "check": "pnpm typecheck && pnpm lint && pnpm test && pnpm test:coverage && pnpm build && pnpm test:e2e"
   },
   "dependencies": {
+    "@gutenye/ocr-node": "^1.4.9",
     "@paddlejs-models/ocr": "1.2.4",
     "@tauri-apps/api": "2.13.0",
     "@vuetify/v0": "1.4.0",

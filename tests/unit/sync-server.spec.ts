@@ -1,8 +1,9 @@
 import { spawn } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import * as fs from 'node:fs'
 import http from 'node:http'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -11,9 +12,16 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { HttpStorageAdapter } from '../../src/storage/http'
 
 // The zero-dependency server is native ESM. Exercise its public http.Server interface.
-interface Options { dataDir: string, distDir: string, allowLocalNoAuth?: boolean, password?: string, ocrRequest?: typeof http.request }
+interface OcrResult { engine: string, lines: string[], regions: object[], cached?: boolean }
+interface LocalOcr { recognize: (body: Buffer, type: string) => Promise<OcrResult>, close: () => void | Promise<unknown> }
+interface Options { dataDir: string, distDir: string, allowLocalNoAuth?: boolean, password?: string, ocrRequest?: typeof http.request, localOcr?: LocalOcr }
+type CreateLocalOcrService = (options: {
+  dataDir: string, maxWorkers?: number, maxJobsPerWorker?: number, maxCacheEntries?: number, recognizeOverride?: LocalOcr['recognize'],
+}) => LocalOcr
 const { createSyncServer }: { createSyncServer: (options: Options) => http.Server } =
   await import(new URL('../../server/sync-server.mjs', import.meta.url).href)
+const { createLocalOcrService }: { createLocalOcrService: CreateLocalOcrService } =
+  await import(new URL('../../server/local-ocr.mjs', import.meta.url).href)
 
 const servers = new Set<http.Server>()
 const roots: string[] = []
@@ -66,6 +74,179 @@ function fnv(bytes: Buffer) {
 
 const startupScript = new URL('../../scripts/start-sync-server.ps1', import.meta.url)
 
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9WlFbWQAAAAASUVORK5CYII=', 'base64')
+const result = { engine: 'local-onnx', lines: ['合成凭证'], regions: [{ text: '合成凭证', x: 0, y: 0, width: 1, height: 1, score: 1 }] }
+it('本机 OCR 检查鉴权及来源，重复图片和重启后直接命中磁盘', async () => {
+  const dirs = workspace()
+  const recognizeOverride = vi.fn(async () => result)
+  const service = createLocalOcrService({ ...dirs, recognizeOverride })
+  const closed = vi.spyOn(service, 'close')
+  const app = await boot({ ...dirs, localOcr: service, password: '合成口令', allowLocalNoAuth: false })
+  const post = (headers: Record<string,string>) => fetch(app.api + '/ocr', { method: 'POST', headers: { 'Content-Type': 'image/png', ...headers }, body: png })
+  expect(await (await fetch(app.api + '/health')).json()).toMatchObject({ localOcr: true })
+  expect((await post({})).status).toBe(401)
+  const login = await put(app.api + '/auth/login', 'POST', { password: '合成口令' })
+  const cookie = login.headers.get('set-cookie')!.split(';')[0]!
+  expect((await post({ cookie, Origin: 'https://elsewhere.invalid' })).status).toBe(403)
+  expect(recognizeOverride).not.toHaveBeenCalled()
+  const cacheDir = path.join(dirs.dataDir, 'ocr-cache')
+  expect(fs.existsSync(cacheDir)).toBe(false)
+  const first = await post({ cookie })
+  expect(first.status).toBe(200)
+  expect(await first.json()).toEqual({ ...result, cached: false })
+  expect(await (await post({ cookie })).json()).toEqual({ ...result, cached: true })
+  const key = createHash('sha256').update(png).digest('hex')
+  expect(fs.readdirSync(cacheDir)).toEqual([key + '.json'])
+  expect(JSON.parse(fs.readFileSync(path.join(cacheDir, key + '.json'), 'utf8'))).toEqual({ ...result, version: 1 })
+  await close(app.server)
+  expect(closed).toHaveBeenCalledOnce()
+  const restored = createLocalOcrService({ ...dirs, recognizeOverride })
+  try {
+    expect(await restored.recognize(png, 'image/png')).toEqual({ ...result, cached: true })
+    expect(recognizeOverride).toHaveBeenCalledExactlyOnceWith(png, 'image/png')
+  } finally { await restored.close() }
+})
+
+it('非法图片在推理前拒绝，引擎不可用返回 503', async () => {
+  const recognize = vi.fn().mockRejectedValue(Object.assign(Error('missing engine'), {status:503}))
+  const { api } = await boot({ localOcr: { recognize, close: vi.fn() } })
+  const post = (body: BodyInit, type = 'image/png') => fetch(api + '/ocr', { method: 'POST', headers: { 'Content-Type': type }, body })
+  expect((await post(png, 'image/svg+xml')).status).toBe(415)
+  expect((await post('')).status).toBe(400)
+  expect((await post('invalid')).status).toBe(400)
+  expect((await post(new Uint8Array(15 * 1024 * 1024 + 1))).status).toBe(413)
+  const chunked = http.request(api + '/ocr', { method:'POST', headers:{'Content-Type':'image/png'} })
+  const reply = once(chunked, 'response')
+  const chunk = Buffer.alloc(1024 * 1024)
+  for(let i=0;i<16;i++)chunked.write(chunk)
+  chunked.end()
+  const [response] = await reply as [http.IncomingMessage]
+  expect(response.statusCode).toBe(413)
+  for await(const part of response) expect(part.length).toBeGreaterThan(0)
+  expect(recognize).not.toHaveBeenCalled()
+  const unavailable = await post(png)
+  expect(unavailable.status).toBe(503)
+  expect(await unavailable.json()).toEqual({error:'本机服务端 OCR 引擎不可用'})
+})
+
+it('线程池限制并发、合并在途相同任务，关闭时释放执行中和排队请求', async () => {
+  let release!: (value: OcrResult) => void
+  const gate = new Promise<OcrResult>(resolve => { release = resolve })
+  const recognizeOverride = vi.fn(() => gate)
+  const service = createLocalOcrService({ ...workspace(), maxWorkers: 2, recognizeOverride })
+  const jobs = ['a','a','b','c'].map(s => service.recognize(Buffer.from(s), 'image/png'))
+  const settled = Promise.allSettled(jobs)
+  await Promise.resolve()
+  expect(recognizeOverride).toHaveBeenCalledTimes(2)
+  expect(recognizeOverride.mock.calls.map(([buf]: unknown[]) => String(buf))).toEqual(['a','b'])
+  await service.close()
+  expect((await settled).every(job => job.status === 'rejected')).toBe(true)
+  release(result)
+  await expect(service.recognize(png, 'image/png')).rejects.toThrow('已关闭')
+  expect(recognizeOverride).toHaveBeenCalledTimes(2)
+})
+
+it('关闭 HTTP 服务时结束尚在等待 OCR 的连接', async () => {
+  let start!: () => void
+  const started = new Promise<void>(resolve => { start = resolve })
+  const dirs = workspace()
+  const service = createLocalOcrService({ ...dirs, recognizeOverride: () => {
+    start()
+    return new Promise<OcrResult>(() => {})
+  } })
+  const { api, server } = await boot({ ...dirs, localOcr: service })
+  const response = fetch(api + '/ocr', {method:'POST', headers:{'Content-Type':'image/png'}, body:png})
+  await started
+  await close(server)
+  expect((await response).status).toBe(503)
+})
+
+it('每两张轮换一个真实线程，空闲时释放引擎，队列按序完成', async () => {
+  const root = tempRoot()
+  for (const file of ['local-ocr.mjs', 'ocr-worker.mjs', 'data-store.mjs'])
+    fs.copyFileSync(new URL('../../server/' + file, import.meta.url), path.join(root, file))
+  fs.writeFileSync(path.join(root, 'paddle-onnx.mjs'), `
+    import { threadId } from 'node:worker_threads'
+    import { writeFile } from 'node:fs/promises'
+    export function createPaddleOnnxOcr() {
+      return {
+        detect(bytes) {
+          if (!Buffer.isBuffer(bytes)) throw Error('需要内存图片')
+          return { texts: [{ text: threadId + '/' + bytes.toString() }], resizedImageWidth: 1, resizedImageHeight: 1 }
+        },
+        dispose() { return writeFile(new URL('./released-' + threadId, import.meta.url), '') },
+      }
+    }
+  `)
+  const { createLocalOcrService: create }: { createLocalOcrService: CreateLocalOcrService } =
+    await import(pathToFileURL(path.join(root, 'local-ocr.mjs')).href)
+  const service = create({ dataDir: root, maxWorkers: 1, maxJobsPerWorker: 2 })
+  let threads: string[]
+  try {
+    const jobs = ['a', 'b', 'c', 'd', 'e']
+    const results = await Promise.all(jobs.map(job => service.recognize(Buffer.from(job), 'image/png')))
+    const pairs = results.map(result => result.lines[0]!.split('/'))
+    expect(pairs.map(pair => pair[1])).toEqual(jobs)
+    threads = pairs.map(pair => pair[0]!)
+    expect(threads[0]).toBe(threads[1])
+    expect(threads[2]).toBe(threads[3])
+    expect(new Set(threads).size).toBe(3)
+    expect(fs.readdirSync(root).filter(f => f.startsWith('released-'))).toHaveLength(2)
+  } finally { await service.close() }
+  for (const thread of threads) expect(fs.existsSync(path.join(root, 'released-' + thread))).toBe(true)
+})
+
+it('本机模型从内存读取合成文字，正常识别和裁剪异常均释放轮廓', async () => {
+  // Synthetic 1-bit PNG reading "TEST 2345"; independent of fonts on the test host.
+  const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAL4AAAA6AQMAAAA0m3EQAAAABlBMVEUiIiL+/v4xWUvRAAAACXBIWXMAAAsTAAALEwEAmpwYAAABEklEQVR4nO3SMW7DMAwFUBYB6qUAj8CjaOw1epAgMrp49JUCeOAxGkMXcDYGVfQL1rWtoNmLFuWi4Q3E/yLh/mT6h19fyYkaotiGlgRHnCI0U1zhQOJA4SjorII9cUtSnuSVV4BCkGMHRg7MHRr7Wu5gcXCIvWi5BaQNzvcAmp9vIAIMoIea1pBlgf6i510Fuxkk81knWoAIFByKmCSdXpYcRGjZIQdj1dEqsMbBIjrV9xzWHcDOYQKGXlFq8OQYgSQ3cMHoMACJqIZphu4b2AxcQiJKNUTvqkiRBE15+w8Ln7UHyAAdVyDaP3qOTNx00GnaKjmQJzfilqH2sEFsZYaTQL3R9a6u9fv280d9f/4+fAAx7MXS7NFlMAAAAABJRU5ErkJggg==', 'base64')
+  // Load the native libraries in Node's module graph, as in the worker.
+  // Vite's async loader otherwise assimilates OpenCV's self-resolving thenable.
+  const requireNative = createRequire(import.meta.url)
+  const { createPaddleOnnxOcr } = requireNative('../../server/paddle-onnx.mjs')
+  const engine = await createPaddleOnnxOcr()
+  const cv: typeof import('@techstark/opencv-js') = requireNative('@techstark/opencv-js')
+  const get: (index: number) => InstanceType<typeof cv.Mat> = cv.MatVector.prototype.get
+  const contours: ReturnType<typeof get>[] = []
+  const handles = vi.spyOn(cv.MatVector.prototype, 'get').mockImplementation(function (this: InstanceType<typeof cv.MatVector>, index: number) {
+    const mat = get.call(this, index)
+    contours.push(mat)
+    return mat
+  })
+  try {
+    const recognized = await engine.detect(new Uint8Array(bytes))
+    expect(recognized.texts.map((line: { text: string }) => line.text).join('').replace(/\s/g, '')).toBe('TEST2345')
+    expect(contours.length).toBeGreaterThan(0)
+    expect(contours.every(mat => mat.isDeleted())).toBe(true)
+    contours.length = 0
+    const fault = vi.spyOn(cv, 'warpPerspective').mockImplementationOnce(() => { throw Error('合成裁剪异常') })
+    try { await expect(engine.detect(bytes)).rejects.toThrow('合成裁剪异常') }
+    finally { fault.mockRestore() }
+    expect(contours.length).toBeGreaterThan(0)
+    expect(contours.every(mat => mat.isDeleted())).toBe(true)
+  } finally { handles.mockRestore(); await engine.dispose() }
+  await expect(engine.detect(bytes)).rejects.toThrow('已关闭')
+})
+
+it('超时回收线程后继续处理队首，并丢弃迟到结果和超过上限的缓存项', async () => {
+  vi.useFakeTimers({toFake:['setTimeout','clearTimeout']})
+  const dirs = workspace()
+  let release!: (result: OcrResult) => void
+  const recognizeOverride = vi.fn<LocalOcr['recognize']>()
+    .mockImplementationOnce(() => new Promise(resolve => {release=resolve})).mockResolvedValue(result)
+  const service = createLocalOcrService({ ...dirs, maxWorkers:1, maxCacheEntries:1, recognizeOverride })
+  try {
+    const timeout = expect(service.recognize(Buffer.from('slow'),'image/png')).rejects.toMatchObject({status:504})
+    const second = service.recognize(Buffer.from('next'),'image/png')
+    await vi.advanceTimersByTimeAsync(60_000)
+    await timeout
+    expect(await second).toMatchObject({cached:false})
+    release(result)
+    await service.recognize(png,'image/png')
+    expect(fs.readdirSync(path.join(dirs.dataDir,'ocr-cache'))).toEqual([createHash('sha256').update(png).digest('hex')+'.json'])
+    expect(recognizeOverride).toHaveBeenCalledTimes(3)
+  } finally {await service.close();vi.useRealTimers()}
+})
+
 it('启动脚本保留 UTF-8 BOM，参数默认值不读取 $PSScriptRoot', () => {
   const bytes = fs.readFileSync(startupScript)
   expect(bytes.subarray(0, 3)).toEqual(Buffer.from([0xEF, 0xBB, 0xBF]))
@@ -89,16 +270,21 @@ it.skipIf(process.platform !== 'win32').each([
   fs.mkdirSync(path.join(project, 'dist'))
   fs.copyFileSync(startupScript, script)
   fs.cpSync(new URL('../../server/', import.meta.url), path.join(project, 'server'), { recursive: true })
-  fs.copyFileSync(new URL('../../package.json', import.meta.url), path.join(project, 'package.json'))
+  // Mask ancestor node_modules when this isolated fixture lives under the real project.
+  const manifest = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8'))
+  fs.writeFileSync(path.join(project, 'package.json'), JSON.stringify({ ...manifest, name: 'onnxruntime-node', exports: './missing-engine.mjs' }))
   fs.writeFileSync(path.join(project, 'dist', 'index.html'), '<meta name="storage-api-base" content="/api/v1">')
   // Let the server close its data lock before PowerShell exits and the fixture is removed.
   const shutdownModule = path.join(root, 'shutdown.mjs')
   fs.writeFileSync(shutdownModule, `
-process.stdin.once('end', () => {
-  if (!process.emit('SIGTERM')) process.exit(0)
-})
-process.stdin.resume()
-setTimeout(() => process.exit(1), 15_000).unref()
+import { isMainThread } from 'node:worker_threads'
+if (isMainThread) {
+  process.stdin.once('end', () => {
+    if (!process.emit('SIGTERM')) process.exit(0)
+  })
+  process.stdin.resume()
+  setTimeout(() => process.exit(1), 15_000).unref()
+}
 `)
 
   const reservation = http.createServer()
@@ -110,7 +296,7 @@ setTimeout(() => process.exit(1), 15_000).unref()
     '-Port', url.port,
   ], {
     cwd: explicit ? project : root,
-    env: { ...process.env, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import=${pathToFileURL(shutdownModule)}` },
+    env: { ...process.env, ALLOW_LOCAL_NO_AUTH: 'true', NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import=${pathToFileURL(shutdownModule)}` },
     windowsHide: true,
   })
   let output = ''
@@ -129,7 +315,12 @@ setTimeout(() => process.exit(1), 15_000).unref()
     expect(output).toContain(url.origin)
     const response = await fetch(new URL('/api/v1/health', url), { signal: AbortSignal.timeout(2_000) })
     expect(response.status).toBe(200)
-    expect(await response.json()).toMatchObject({ ok: true })
+    expect(await response.json()).toMatchObject({ ok: true, localOcr: true })
+    const unavailable = await fetch(new URL('/api/v1/ocr', url), {
+      method:'POST', headers:{'Content-Type':'image/png'}, body:png, signal:AbortSignal.timeout(2_000),
+    })
+    expect(unavailable.status, output).toBe(503)
+    expect(await unavailable.json()).toEqual({error:'本机服务端 OCR 引擎不可用'})
     expect(fs.existsSync(path.join(dataDir, '同步服务配置.json'))).toBe(true)
   } finally {
     if (child.pid && child.exitCode === null && child.signalCode === null) {
@@ -298,7 +489,7 @@ it('从七个业务键核对引用，删除游离附件并回收磁盘上所有�
 
 it('本机免密仅用于直连回环地址，转发头、外部 Host 和跨站写入均无法借用', async () => {
   const { api } = await boot()
-  expect(await (await fetch(api + '/health')).json()).toEqual({ ok: true, local: true, authenticated: true, version: expect.any(String) })
+  expect(await (await fetch(api + '/health')).json()).toEqual({ ok: true, local: true, authenticated: true, version: expect.any(String), localOcr: true })
   const headersList: Record<string, string>[] = [{ 'X-Forwarded-For': '127.0.0.1' }, { Forwarded: 'for=127.0.0.1' }]
   for (const headers of headersList) {
     expect((await fetch(api + '/values', { headers })).status).toBe(401)

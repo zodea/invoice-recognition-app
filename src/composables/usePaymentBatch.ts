@@ -1,7 +1,8 @@
 import {computed,ref,shallowReactive,shallowRef} from 'vue';
 import {recognizePaymentEvidenceFile} from '../lib/payment-evidence-import.ts';
 import {paymentFilenameDraft} from '../lib/invoice-filename.ts';
-import {yieldToBackground} from '../lib/ocr.ts';
+import {hasFastOcr,yieldToBackground} from '../lib/ocr.ts';
+import {moneyCents} from '../lib/invoice-allocation.ts';
 import {fileHash} from '../lib/file-utils.ts';
 import {reviewPaymentImport,createPaymentEvidenceMatcher} from '../lib/payment-reconciliation.ts';
 import {planPaymentAttachments} from '../lib/payment-batch-matching.ts';
@@ -30,6 +31,7 @@ export function usePaymentBatch(props: { existingRows: PaymentRow[], period: str
  const pauseRequested=shallowRef(false);
  const busy=computed(()=>stage.value==='reading'||stage.value==='recognizing');
  const waiting:Job[]=[];
+ let flushPending: (() => void) | undefined;
  const progress=shallowReactive({text:''});
  const selections=ref<Record<string, EvidenceChoice[]>>({}),excluded=ref<string[]>([]),confirmed=ref<string[]>([]),manualTarget=ref('');
  const sheetReview=computed(()=>reviewPaymentImport(records.value,props.existingRows,evidence.value,props.period,{confirmed:confirmed.value,excluded:excluded.value}));
@@ -76,7 +78,7 @@ export function usePaymentBatch(props: { existingRows: PaymentRow[], period: str
   recognitionIssues.value=issues.slice();
   emit('evidence',evidence.value);
  }
- async function prepare(files: readonly File[]){
+ async function prepare(files: readonly File[], { deferMatchedNamed = true } = {}){
   if(!files.length||busy.value||props.saving)return;
   stage.value='reading';loaded.value=true;
   const nextEvidence=[...evidence.value],nextIssues=[...recognitionIssues.value];
@@ -114,25 +116,57 @@ export function usePaymentBatch(props: { existingRows: PaymentRow[], period: str
    }
   }catch(error){emit('error',(error instanceof Error ? error.message : String(error)));}
   finally{
+   if(deferMatchedNamed && waiting.length>1 && waiting.some(job=>nextEvidence[job.index]?.filenameDraft)){
+    // Only change scheduling. A filename match never supplies recognized fields or payment status.
+    const identity=(date:string,seller:string,total:unknown)=>JSON.stringify([date,seller.trim(),moneyCents(total)]);
+    const matches=new Map<string,Set<string>>();
+    for(const row of [...props.existingRows,...records.value]){
+     if(!row.date||!row.seller||moneyCents(row.total)===null)continue;
+     const key=identity(row.date,row.seller,row.total);
+     if(!matches.has(key))matches.set(key,new Set());
+     matches.get(key)!.add(row.id);
+    }
+    const priority: Job[]=[], deferred: Job[]=[];
+    for(const job of waiting){
+     const draft=nextEvidence[job.index]?.filenameDraft;
+     const matched=draft && matches.get(identity(draft.date,draft.seller,draft.total))?.size===1;
+     (matched?deferred:priority).push(job);
+    }
+    waiting.splice(0,waiting.length,...priority,...deferred);
+   }
    stage.value=waiting.length?'paused':'idle';
    publish(nextEvidence,nextIssues);
   }
   await resume();
  }
  function pause(){
-  if(stage.value==='recognizing')pauseRequested.value=true;
+  if(stage.value==='recognizing'){pauseRequested.value=true;flushPending?.();}
  }
  async function resume(){
   if(stage.value!=='paused'||props.saving)return;
   stage.value='recognizing';pauseRequested.value=false;
   const nextEvidence=[...evidence.value],nextIssues=[...recognitionIssues.value];
-  const firstByText=new Map<string,BatchEvidence>();
-  for(const item of nextEvidence)if(item.normalized&&!firstByText.has(item.normalized))firstByText.set(item.normalized,item);
-  let processed=0,lastPublish=performance.now();
-  try{
-   for(const {task,index} of waiting){
+  const byText=new Map<string,number[]>();
+  nextEvidence.forEach((item,i)=>{
+   if(!item.normalized)return;
+   if(!byText.has(item.normalized))byText.set(item.normalized,[]);
+   byText.get(item.normalized)!.push(i);
+  });
+  let cursor=0,completed=0,dirtyCount=0,lastFlushAt=Date.now();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  function flush(){
+   clearTimeout(timer);timer=undefined;
+   if(!dirtyCount)return;
+   dirtyCount=0;lastFlushAt=Date.now();
+   publish(nextEvidence,nextIssues);
+  }
+  flushPending=flush;
+  const fast=()=>typeof hasFastOcr==='function'&&hasFastOcr();
+  async function run(lane:number){
+   while(cursor<waiting.length){
     await yieldToBackground();
-    if(pauseRequested.value)break;
+    if(pauseRequested.value||cursor>=waiting.length||(lane>0&&!fast()))return;
+    const {task,index}=waiting[cursor++]!;
     const {file}=task;
     const source=nextEvidence[index]!;
     task.state='识别中';progress.text=file.name;
@@ -141,26 +175,43 @@ export function usePaymentBatch(props: { existingRows: PaymentRow[], period: str
      try{c=await recognizePaymentEvidenceFile(file,{sha256:source.hash,onProgress:(info: string)=>{task.detail=info;progress.text=file.name+' · '+info;}});}
      catch(error){c={file,fields:{},warnings:['识别失败，可查看原件：'+(error instanceof Error ? error.message : String(error))]};}
      const normalized=c.pages?.map(p=>p.text.replace(/\s/g,'')).join('\n');
-     const same=normalized&&firstByText.get(normalized);
-     const item={...source,...c,normalized,duplicateHint:same?'与 '+same.file.name+' 识别文字相同':''};
-     if(normalized&&!same)firstByText.set(normalized,item);
-     nextEvidence[index]=item;
+     nextEvidence[index]={...source,...c,normalized,duplicateHint:''};
+     if(normalized){
+      const group=byText.get(normalized)??[];
+      const first=group[0];
+      // The earliest imported copy stays the reference even when workers finish out of order.
+      if(first===undefined||index<first){
+       const hint='与 '+file.name+' 识别文字相同';
+       for(const i of group)nextEvidence[i]={...nextEvidence[i]!,duplicateHint:hint};
+       group.unshift(index);
+      }else{
+       nextEvidence[index]!.duplicateHint='与 '+nextEvidence[first]!.file.name+' 识别文字相同';
+       group.push(index);
+      }
+      byText.set(normalized,group);
+     }
      task.state=c.fields?.date||c.fields?.seller||c.fields?.kind==='order'?'已识别':'待核对';
      task.detail=[c.fields?.date,c.fields?.seller,c.fields?.total!==''&&c.fields?.total!=null?c.fields.total+' 元':''].filter(Boolean).join(' · ')||c.warnings?.[0]||'查看原件核对';
      for(const warning of c.warnings||[])nextIssues.push(file.name+'：'+warning);
     }catch(error){task.state='读取失败';task.detail=(error instanceof Error ? error.message : String(error));}
-    processed++;
-    if(performance.now()-lastPublish>=500){
-     publish(nextEvidence,nextIssues);
-     lastPublish=performance.now();
-    }
+    completed++;dirtyCount++;
+    const remaining=400-(Date.now()-lastFlushAt);
+    if(dirtyCount>=12||remaining<=0||(completed===1&&waiting.length<=4))flush();
+    else timer??=setTimeout(flush,remaining);
    }
+  }
+  try{
+   const lanes=Math.min(waiting.length,fast()?4:1);
+   const finished=await Promise.allSettled(Array.from({length:lanes},(_,lane)=>run(lane)));
+   const failure=finished.find(result=>result.status==='rejected');
+   if(failure?.status==='rejected')emit('error',String(failure.reason));
   }finally{
-   waiting.splice(0,processed);
+   waiting.splice(0,cursor);
+   flushPending=undefined;
    stage.value=waiting.length?'paused':'idle';
    pauseRequested.value=false;
    progress.text='';
-   publish(nextEvidence,nextIssues);
+   flush();
   }
  }
  function commit(batchStatus: string){

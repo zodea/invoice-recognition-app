@@ -21,7 +21,7 @@ import { reactive, markRaw, watch } from "vue";
 import { rotateImageUrl, imgNaturalSize } from './lib/image-utils.ts';
 import { discardFilePreviews } from './lib/preview-cache.ts';
 import * as ocrCache from './lib/ocr-cache.ts';
-import { recognizePageRegion, recognizePages, yieldToBackground } from "./lib/ocr";
+import * as ocr from "./lib/ocr";
 import { applyParsedInvoiceFields } from "./lib/invoice-fields";
 import { applyInvoiceFilenameFallback, paymentScreenshotDraft } from "./lib/invoice-filename";
 import { recoverMedicalReceiptNumber, shouldRetryMedicalNumber } from './lib/invoice-medical-ocr.ts';
@@ -444,7 +444,7 @@ async function recoverHeader(inv: CurrentInvoice, result: Recognition, page: Pag
       [originalUrl] = await import('./lib/pdftext.ts')
         .then(({ renderPdfPages }) => renderPdfPages(inv.blob, { signal: documentJobs.get(inv)?.signal, scale: 3, maxPages: 1 })).catch(() => []);
     }
-    const recovered = await recoverMedicalReceiptNumber(originalUrl ? { ...page, canvas: undefined, dataUrl: originalUrl } : page, recognizePageRegion);
+    const recovered = await recoverMedicalReceiptNumber(originalUrl ? { ...page, canvas: undefined, dataUrl: originalUrl } : page, ocr.recognizePageRegion);
     if (recovered) {
       result.parsedFields.number = recovered.number;
       result.rawText = [result.rawText, recovered.text].filter(Boolean).join('\n');
@@ -481,7 +481,7 @@ async function scanPdf(inv: CurrentInvoice, previous: Recognition | null | undef
         const readablePage = { ...page, dataUrl: page.dataUrl };
         try {
           invoiceStore.msg = '识别第 ' + number + '/' + inv.pageCount + ' 页…';
-          const lines = await recognizePages([readablePage], undefined, {
+          const lines = await ocr.recognizePages([readablePage], undefined, {
             onPageRegions: page.owned ? regions => result.regions.push(...regions) : undefined,
           });
           result.rawText = [result.rawText, ...lines].filter(Boolean).join('\n');
@@ -515,7 +515,7 @@ let backgroundQueue = Promise.resolve();
 function deferScreenshot(inv: CurrentInvoice) {
   inv.status = 'queued';
   backgroundQueue = backgroundQueue.then(async () => {
-    await yieldToBackground();
+    await ocr.yieldToBackground();
     while (invoiceStore.busy && !inv.removed) await new Promise(resolve => setTimeout(resolve, 50));
     if (!inv.removed && inv.status === 'queued') await invoiceActions.recognizeOne(inv, { background: true });
   }).catch(error => { inv.error = String((error instanceof Error ? error.message : String(error)) || error); inv.status = 'error'; });
@@ -563,7 +563,7 @@ async function readRecognition(inv: CurrentInvoice, { force, remaining, deferNam
     }
   } else {
     const regions: TextRegion[] = [];
-    const lines = await recognizePages(inv.pages, undefined, { onPageRegions: hits => regions.push(...hits) });
+    const lines = await ocr.recognizePages(inv.pages, undefined, { onPageRegions: hits => regions.push(...hits) });
     const rawText = lines.join('\n');
     result = { rawText, regions, parsedFields: parseInvoice(rawText) };
     await recoverHeader(inv, result, inv.pages[0], true);
@@ -862,11 +862,12 @@ export const invoiceActions = {
         if (invoiceStore.recognitionProgress) invoiceStore.recognitionProgress.done = ++done;
         if (performance.now() - lastYield >= 12) {
           lastYield = performance.now();
-          await yieldToBackground();
+          await ocr.yieldToBackground();
         }
       };
       await mapConcurrent(fast, 4, recognize);
-      for (const inv of slow) await recognize(inv);
+      if (ocr.hasFastOcr()) await mapConcurrent(slow, 4, recognize);
+      else for (const inv of slow) await recognize(inv);
       invoiceStore.recognitionProgress = { label: '核对附件匹配' };
       const duplicateCount = invoiceActions.removeConfirmedDuplicates();
       refreshHistory();
