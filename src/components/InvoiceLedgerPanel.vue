@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { UiModal } from './ui/modal'
+import { Popover } from '@vuetify/v0'
 import { errorText } from '../lib/invoice-ui-types.ts'
 import { useConfirmation } from '../composables/useConfirmation.ts';
 const { confirmation, requestConfirmation, answerConfirmation } = useConfirmation();
@@ -91,14 +92,19 @@ async function clearLedger() {
     <h2 class="shrink-0 whitespace-nowrap text-sm font-semibold">历史进项台账</h2>
     <div class="flex min-w-max items-center gap-1.5">
       <ImportFileDialog label="导入进项 Excel" accept=".xlsx,.xls" multiple primary compact :disabled="busy" @files="importLedgerFiles" />
-      <button class="ui-btn" @click="expenseImportOpen = true">导入报销记录</button>
-      <ExpenseAssignmentImport compact />
-      <button class="ui-btn" :disabled="!stats.total" @click="reconciliationOpen = true">历史报销核对</button>
-      <UiPopover v-model:open="manageOpen" label="导出与管理" position="bottom span-left" :disabled="busy" class="grid min-w-42 gap-1 p-1">
+      <Popover.Root v-model="manageOpen" position-area="bottom span-left">
+        <Popover.Activator class="ui-btn" v-bind="{ disabled: busy }">更多操作</Popover.Activator>
+        <Popover.Content class="ui-popover min-w-42 p-1">
+          <div class="grid gap-1">
+            <ExpenseAssignmentImport compact />
+            <button type="button" class="ui-btn-ghost justify-start" @click="manageOpen=false; expenseImportOpen=true">导入报销记录</button>
+            <button type="button" class="ui-btn-ghost justify-start" :disabled="!stats.total" @click="manageOpen=false; reconciliationOpen=true">历史报销核对</button>
             <button type="button" class="ui-btn-ghost justify-start" :disabled="!stats.total" @click="manageOpen=false; exportHistory()">导出历史台账</button>
             <button type="button" class="ui-btn-ghost justify-start" :disabled="!invoiceStore.invoices.length" @click="manageOpen=false; exportCurrentInputStatus()">导出当前进项状态</button>
             <button type="button" class="ui-btn-ghost justify-start text-danger" :disabled="!stats.total" @click="manageOpen=false; clearLedger()">清空历史台账</button>
-          </UiPopover>
+          </div>
+        </Popover.Content>
+      </Popover.Root>
     </div>
     <span v-if="dragging || busy" class="min-w-0 truncate text-xs text-brand-deep" role="status" :title="msg">{{ dragging ? '松开即可导入进项 Excel' : msg }}</span>
   </section>

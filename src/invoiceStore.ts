@@ -9,6 +9,9 @@ import { directoryBuyerChecker } from './composables/useBuyerCheck.ts';
 import { transferReceipt } from './lib/receipt-transfer.ts';
 import { fileHash, isPdf } from './lib/file-utils.ts';
 import { paymentStore, savePayments } from './lib/payment-store.ts';
+import { dailyJournalStore } from './lib/daily-journal-store.ts';
+import { effectivePaymentInvoiceLinks, invoicePaymentStats, paymentInvoiceLinkStore, type PaymentInvoiceLink } from './lib/payment-invoice-links.ts';
+import { inferInvoiceAccountBook, invoiceSettlementBadge, type AccountBook } from './lib/account-book.ts';
 import { getLedgerAttachment, saveLedgerAttachment, saveLedgerAttachmentsIfMissingBatch, appendInvoiceSupplement } from './lib/ledger-attachments.ts';
 import { withProjectAllocation, isMultiProject, projectAllocationState } from './lib/invoice-allocation.ts';
 import { directory, saveDirectory, resolveArchiveName, suggestAllocation } from './lib/expense-directory.ts';
@@ -17,7 +20,7 @@ import { deleteUnusedLedgerAttachments } from './lib/ledger-attachments.ts';
 import { ledgerTrashKey, loadLedgerTrash, readLedgerTrashForChange, moveLedgerToTrash, restoreLedgerFromTrash, persistLedgerTransition } from './lib/ledger-trash.ts';
 import { normalizeBuyerName } from './lib/invoice-buyer-check.ts';
 import { invoiceProblems } from "./lib/invoice-review.ts";
-import { reactive, markRaw, watch } from "vue";
+import { computed, reactive, markRaw, watch } from "vue";
 import { rotateImageUrl, imgNaturalSize } from './lib/image-utils.ts';
 import { basePrintRotation, planSlots, resolvePageRotation } from './lib/print-layout.ts';
 import { pdfPrintPageDimensions } from './lib/invoice-layout.ts';
@@ -597,7 +600,41 @@ function applyRecognition(inv: CurrentInvoice, result: Recognition) {
   inv.systemNote = [result.note, filled.length && '已按文件名补录，需复核'].filter(Boolean).join('；');
 }
 
+const linksByInvoice = computed(() => {
+  const links = effectivePaymentInvoiceLinks(paymentStore.rows, dailyJournalStore.rows, paymentInvoiceLinkStore.rows, invoiceStore.ledger);
+  const groups = new Map<string, PaymentInvoiceLink[]>();
+  for (const link of links) {
+    const group = groups.get(link.ledgerKey);
+    if (group) group.push(link);
+    else groups.set(link.ledgerKey, [link]);
+  }
+  return groups;
+});
+
+export function invoiceBookState(key: string, entry: InvoiceFact) {
+  const links = linksByInvoice.value.get(key) ?? [];
+  const book = inferInvoiceAccountBook(entry, { hasPaymentLinks: !!links.length, buyerArchive: directory.buyers });
+  const stats = invoicePaymentStats(key, entry, links, [], []);
+  return { book, badge: invoiceSettlementBadge(entry, stats, book), paid: stats.paidAllocatedTotal, balance: stats.unpaidBalance };
+}
+
 export const invoiceActions = {
+  setInvoiceAccountBook(keys: string[], book: AccountBook) {
+    const next = { ...invoiceStore.ledger };
+    let changed = 0;
+    for (const key of new Set(keys)) {
+      const entry = next[key];
+      if (!entry || entry.accountBook === book) continue;
+      next[key] = { ...entry, accountBook: book };
+      changed++;
+    }
+    if (changed) {
+      saveLedger(next);
+      invoiceStore.ledger = next;
+      refreshHistory();
+    }
+    return changed;
+  },
   ensurePreview: queuePreviewRender,
   async addFiles(fileList: ArrayLike<File>, onFile?: (read: number, count: number) => void) {
     const generation = workspaceGeneration;

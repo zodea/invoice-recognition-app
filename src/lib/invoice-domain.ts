@@ -11,6 +11,7 @@ type MetadataField = 'docType' | 'taxKind' | 'type' | 'typeLabel' | 'dateText' |
   'sourcePath' | 'key' | 'buyerTaxId' | 'sellerTaxId' | 'assignmentNote' |
   'invoiceSource' | 'redLockFlag' | 'redOffsetTargetNumber' | 'redConfirmNo'
 export interface InvoiceFact extends Partial<InvoiceFields>, Partial<Record<MetadataField,string>> {
+  accountBook?: import('./account-book.ts').AccountBook
   rotation?: number
   verified?: boolean
   printed?: boolean

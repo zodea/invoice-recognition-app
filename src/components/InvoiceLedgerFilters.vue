@@ -33,6 +33,9 @@ function chooseDates({ months, offset }:{months:number;offset:number}) {
   </div>
   <div class="flex min-w-0 flex-wrap items-center gap-2 px-3 py-2" aria-label="台账筛选">
     <input v-model="filters.query" @change="emit('apply-input')" @keydown.enter="emit('apply-input')" type="search" class="ui-input w-62 max-w-full" aria-label="搜索台账" placeholder="销售方、票号、费用名或备注" />
+    <select v-model="filters.accountBook" class="ui-input" aria-label="账本" @change="filters.preset = 'all'">
+      <option value="all">全部账本</option><option value="project">工程公账</option><option value="personal">个人报销</option>
+    </select>
     <select v-model="filters.project" class="ui-input w-39 max-w-full" aria-label="使用工地">
       <option value="">全部工地</option><option v-for="value in projects" :key="value">{{ value }}</option>
     </select>

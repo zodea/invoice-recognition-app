@@ -73,6 +73,7 @@ declare module 'vue' {
     ProjectSidebar: typeof import('./components/ProjectSidebar.vue')['default']
     QuickEntryForm: typeof import('./components/bookkeeping/QuickEntryForm.vue')['default']
     RecognitionOverlay: typeof import('./components/RecognitionOverlay.vue')['default']
+    ReimbursementReceiptPanel: typeof import('./components/bookkeeping/ReimbursementReceiptPanel.vue')['default']
     SearchSelect: typeof import('./components/SearchSelect.vue')['default']
     SearchTags: typeof import('./components/SearchTags.vue')['default']
     SettingsDialog: typeof import('./components/SettingsDialog.vue')['default']

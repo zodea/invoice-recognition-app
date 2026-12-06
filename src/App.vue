@@ -82,8 +82,8 @@ const navGroups = computed(() => [
     id: 'finance',
     title: '日常账务',
     items: [
-      { id: 'bookkeeping', label: '每日记账', icon: 'book', badge: 0 },
-      { id: 'payments', label: '付款与报销', icon: 'payment', badge: paymentTodoCount.value },
+      { id: 'bookkeeping', label: '工人费用报销', icon: 'book', badge: 0 },
+      { id: 'payments', label: '工程付款管理', icon: 'payment', badge: paymentTodoCount.value },
       { id: 'invoice', label: '发票工作台', icon: 'invoice', badge: 0 },
       { id: 'ledger', label: '历史进项台账', icon: 'ledger', badge: 0 },
     ],
