@@ -3,7 +3,7 @@ import { expect, test } from './browser'
 
 test('付款清单批量导入后可翻页核对，所有记录仍可选择入库', async ({ page }) => {
   await page.goto('/')
-  await page.getByRole('tab', { name: '付款与报销' }).click()
+  await page.getByRole('tab', { name: '工程付款管理' }).click()
   await page.getByRole('tab', { name: '导入清单与配图核对' }).click()
   const workspace = page.getByRole('region', { name: '导入清单与配图核对工作台' })
   const workbook = XLSX.utils.book_new()

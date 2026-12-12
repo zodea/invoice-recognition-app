@@ -5,6 +5,7 @@ import "@unocss/reset/tailwind.css";
 import "./styles/base-reset.css";
 import "./styles.css";
 import "./styles/finance.css";
+import "./styles/v4-design.css";
 import "virtual:uno.css";
 // Load store singletons only after migration/the disk snapshot is ready.
 async function start() {

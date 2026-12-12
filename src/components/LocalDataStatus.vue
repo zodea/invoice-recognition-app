@@ -1,11 +1,22 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { localDataState as data, flushLocalData } from '../lib/local-data.ts';
 
 withDefaults(defineProps<{ compact?: boolean }>(), { compact: false });
 
+const lastSavedTime = ref(formatNow());
+function formatNow() {
+  const now = new Date();
+  return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+}
+watch(() => [data.pending, data.fileWrites], ([pending, writes], [prevPending, prevWrites]) => {
+  if ((prevPending || prevWrites) && !pending && !writes && !data.error) {
+    lastSavedTime.value = formatNow();
+  }
+});
+
 const label = computed(() =>
-  data.error ? '保存失败，请重试' : data.pending || data.fileWrites ? '正在保存…' : '本地数据已同步'
+  data.error ? '保存失败，请重试' : data.pending || data.fileWrites ? '正在保存…' : `本地数据已保存 · ${lastSavedTime.value}`
 );
 
 async function retry() {
@@ -17,7 +28,7 @@ async function retry() {
 </script>
 
 <template>
-  <div v-if="data.desktop || data.pending || data.error || data.notice" class="local-data-status" :class="{ 'is-compact': compact }" aria-live="polite" :title="data.root || label">
+  <div class="local-data-status" :class="{ 'is-compact': compact }" aria-live="polite" :title="data.root || label">
     <span class="status-dot" :class="data.error ? 'is-error' : data.pending || data.fileWrites ? 'is-pending' : 'is-ok'" aria-hidden="true"></span>
     <span v-show="!compact" class="status-text" :class="data.error ? 'text-danger' : ''">{{ label }}</span>
     <div v-if="data.error || data.notice" class="local-data-error" role="alert">
@@ -32,14 +43,14 @@ async function retry() {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 10px;
-  font-size: 11px;
+  padding: 8px 12px;
+  font-size: 12px;
   color: #64748b;
   white-space: nowrap;
 }
 .local-data-status.is-compact {
   justify-content: center;
-  padding: 6px 0;
+  padding: 8px 0;
 }
 .status-dot {
   width: 7px;
@@ -47,9 +58,18 @@ async function retry() {
   border-radius: 999px;
   flex-shrink: 0;
 }
-.status-dot.is-ok { background: #10b981; }
-.status-dot.is-pending { background: #f59e0b; }
-.status-dot.is-error { background: #ef4444; }
+.status-dot.is-ok {
+  background: #10b981;
+  box-shadow: 0 0 0 3px #10b98122;
+}
+.status-dot.is-pending {
+  background: #f59e0b;
+  box-shadow: 0 0 0 3px #f59e0b22;
+}
+.status-dot.is-error {
+  background: #ef4444;
+  box-shadow: 0 0 0 3px #ef444422;
+}
 .status-text {
   overflow: hidden;
   text-overflow: ellipsis;

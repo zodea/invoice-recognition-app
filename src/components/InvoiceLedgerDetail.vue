@@ -34,6 +34,7 @@ import { isPdf } from '../lib/file-utils.ts';
 import { invoiceProblems } from "../lib/invoice-review";
 const editing = ref(false);
 const allocationOpen = ref(false);
+const detailTab = ref<'face' | 'pay' | 'alloc' | 'print'>('face');
 const props = withDefaults(defineProps<{entry:KeyedInvoice;version?:number;editInitially?:boolean;initialSupplement?:string}>(),{version:0,initialSupplement:''});
 const emit = defineEmits<{close:[];'attachment-change':[];'select-entry':[key:string]}>();
 const counterparts = computed(() => findRedBlueCounterparts(props.entry, invoiceStore.ledger));
@@ -295,94 +296,170 @@ function update(key:keyof InvoiceFact, event:Event) {
         </UiDocumentViewport>
 
       </section>
-      <aside class="detail-scroll" aria-label="票面和报销信息" tabindex="0">
-        <div class="detail-status"><UiTag :tone="settlement.tone">{{ settlement.label }}</UiTag><span :class="{ deducted: deductionStatus(entry) === '已抵税' }">抵税：{{ deductionStatus(entry) }}</span><span>报销：{{ entry.reimbursement || '未核对' }}</span><UiTag v-for="tag in invoiceStatusTags(entry, true)" :key="tag.label" :tone="tag.tone">{{ tag.label }}</UiTag></div>
-
-        <p v-if="invoiceProblems(entry).length" class="form-notice">待复核：{{ invoiceProblems(entry).join("、") }}</p><InvoiceReviewEditor v-if="editing" :entry="entry" @close="editing=false" /><p v-if="entry.reviewedAt">已人工复核</p><p v-if="entry.reimbursementPeriod">报销期间：{{ entry.reimbursementPeriod }}（具体日期以原记录为准）</p><h3>票面信息</h3>
-        <dl class="detail-grid">
-          <div><dt>开票日期</dt><dd>{{ entry.date || '—' }}</dd></div><div><dt>票种</dt><dd><InvoiceTypeTags :entry="entry" /></dd></div>
-          <div class="wide"><dt>销售方</dt><dd>{{ entry.seller || '—' }}</dd></div><div class="wide"><dt>购买方</dt><dd>{{ entry.buyer || '—' }}</dd></div>
-          <div v-if="entry.service" class="wide"><dt>费用名称</dt><dd>{{ entry.service }}</dd></div>
-          <div v-if="entry.remark" class="wide"><dt>票面备注</dt><dd>{{ entry.remark }}</dd></div>
-          <div><dt>金额</dt><dd>{{ money(entry.amount) }}</dd></div><div><dt>税额</dt><dd>{{ money(entry.tax) }}</dd></div>
-          <div><dt>价税合计</dt><dd>{{ money(entry.total) }}</dd></div><div><dt>有效抵扣税额</dt><dd>{{ money(entry.validTax) }}</dd></div>
-          <div><dt>票种标签</dt><dd>{{ entry.typeLabel || '—' }}</dd></div><div><dt>勾选时间</dt><dd>{{ entry.selectionTime || '—' }}</dd></div>
-          <div><dt>官方勾选状态</dt><dd>{{ entry.officialSelection || '—' }}</dd></div><div><dt>发票状态</dt><dd>{{ entry.invoiceStatus || '—' }}</dd></div>
-          <div v-if="entry.invoiceSource"><dt>发票来源</dt><dd>{{ entry.invoiceSource }}</dd></div>
-          <div v-if="entry.redLockFlag"><dt>红字锁定标志</dt><dd>{{ entry.redLockFlag }}</dd></div>
-          <div v-if="entry.redConfirmNo || remarkRefs.redConfirmNo"><dt>红字确认单号</dt><dd>{{ entry.redConfirmNo || remarkRefs.redConfirmNo }}</dd></div>
-          <div v-if="counterparts.blueTarget || entry.redOffsetTargetNumber || remarkRefs.redOffsetTargetNumber" class="wide">
-            <dt>对应蓝字原票</dt><dd><button v-if="counterparts.blueTarget" class="ui-btn-sm" @click="emit('select-entry', counterparts.blueTarget.key)">{{ counterparts.blueTarget.number || counterparts.blueTarget.key }}</button>
-            <span v-else>{{ entry.redOffsetTargetNumber || remarkRefs.redOffsetTargetNumber }}（台账未收录）</span></dd>
+      <aside class="detail-scroll v4-scope" aria-label="票面和报销信息" tabindex="0">
+        <div class="hero" style="margin-bottom:10px">
+          <div class="row" style="align-items:flex-start">
+            <div style="min-width:0">
+              <div class="lb truncate">{{ entry.seller || '—' }} → {{ entry.buyer || '—' }}</div>
+              <div class="big"><small>¥</small>{{ money(entry.total) }}</div>
+            </div>
+            <span class="sp1"></span>
+            <InvoiceTypeTags :entry="entry" />
           </div>
-          <div v-if="counterparts.redOffsets.length" class="wide"><dt>关联红字冲红票</dt><dd class="flex flex-wrap gap-1">
-            <button v-for="red in counterparts.redOffsets" :key="red.key" class="ui-btn-sm" @click="emit('select-entry', red.key)">{{ red.number || red.key }}</button>
-          </dd></div>
-          <div><dt>红字蓝字 / 正数</dt><dd>{{ entry.redBlue || '—' }}</dd></div>
-        </dl>
-        <template v-if="entry.details?.length">
-          <h3>发票明细 · {{ entry.details.length }} 行</h3>
-          <div class="detail-lines"><table><thead><tr><th>项目</th><th>数量 / 单位</th><th>税率</th><th>金额</th><th>税额</th></tr></thead><tbody><tr v-for="(line, index) in entry.details" :key="index"><td>{{ line.service || '—' }}<small v-if="line.specification">{{ line.specification }}</small></td><td>{{ line.quantity || '—' }} {{ line.unit }}</td><td>{{ line.rate || '—' }}</td><td>{{ money(line.amount) }}</td><td>{{ money(line.tax) }}</td></tr></tbody><tfoot><tr><th colspan="3">明细合计</th><td>{{ money(detailTotals.amount) }}</td><td>{{ money(detailTotals.tax) }}</td></tr></tfoot></table></div>
-          <div class="detail-total">价税合计 <strong>{{ money(detailTotals.total) }}</strong></div>
-        </template>
-        <section aria-label="关联付款凭证（M:N）">
-          <h3 class="flex items-center gap-2">关联付款凭证（M:N） <UiTag :tone="settlement.tone">{{ settlement.label }}</UiTag></h3>
-          <p class="section-note">累计核销实付 ¥{{ money(paymentStats.paidAllocatedTotal) }} / 票面 ¥{{ money(paymentStats.invoiceTotal) }} · 未付余额 ¥{{ money(paymentStats.unpaidBalance) }}</p>
-          <article v-for="link in paymentStats.links" :key="link.id" class="border-b border-line py-2 text-xs">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <strong>{{ link.payment?.date || link.payment?.dateRange || '日期未填' }} · 收款方 {{ link.payment?.seller || link.paymentId }}</strong>
-              <button type="button" class="ui-btn-sm text-danger" @click="unlinkPayment(link.id)">解除关联</button>
+          <div class="ln">
+            <span>开票<b>{{ entry.date || '—' }}</b></span>
+            <span>不含税<b>¥{{ money(entry.amount) }}</b></span>
+            <span>税额<b>¥{{ money(entry.tax) }}</b></span>
+            <span>工地<b>{{ isMultiProject(entry) ? `${(entry.projectAllocations || []).length} 个分摊` : (entry.project || entry.allocation || '待确认') }}</b></span>
+          </div>
+        </div>
+
+        <div class="detail-status mb-2"><UiTag :tone="settlement.tone">{{ settlement.label }}</UiTag><span :class="{ deducted: deductionStatus(entry) === '已抵税' }">抵税：{{ deductionStatus(entry) }}</span><span>报销：{{ entry.reimbursement || '未核对' }}</span><UiTag v-for="tag in invoiceStatusTags(entry, true)" :key="tag.label" :tone="tag.tone">{{ tag.label }}</UiTag></div>
+
+        <p v-if="invoiceProblems(entry).length" class="form-notice mb-2">待复核：{{ invoiceProblems(entry).join("、") }}</p>
+        <InvoiceReviewEditor v-if="editing" :entry="entry" @close="editing=false" />
+
+        <div class="v4-mtabs">
+          <button type="button" :class="{ on: detailTab === 'face' }" @click="detailTab = 'face'">票面信息</button>
+          <button type="button" :class="{ on: detailTab === 'pay' }" @click="detailTab = 'pay'">付款核销<b v-if="paymentStats.links.length">{{ paymentStats.links.length }}</b></button>
+          <button type="button" :class="{ on: detailTab === 'alloc' }" @click="detailTab = 'alloc'">归属与报销</button>
+          <button type="button" :class="{ on: detailTab === 'print' }" @click="detailTab = 'print'">打印与批次</button>
+        </div>
+
+        <div v-show="detailTab === 'face'">
+          <p v-if="entry.reviewedAt" class="fs12 muted mt-2">已人工复核</p>
+          <p v-if="entry.reimbursementPeriod" class="fs12 muted mt-1">报销期间：{{ entry.reimbursementPeriod }}（具体日期以原记录为准）</p>
+          <h3>票面信息</h3>
+          <dl class="detail-grid">
+            <div><dt>开票日期</dt><dd>{{ entry.date || '—' }}</dd></div><div><dt>票种</dt><dd><InvoiceTypeTags :entry="entry" /></dd></div>
+            <div class="wide"><dt>销售方</dt><dd>{{ entry.seller || '—' }}</dd></div><div class="wide"><dt>购买方</dt><dd>{{ entry.buyer || '—' }}</dd></div>
+            <div v-if="entry.service" class="wide"><dt>费用名称</dt><dd>{{ entry.service }}</dd></div>
+            <div v-if="entry.remark" class="wide"><dt>票面备注</dt><dd>{{ entry.remark }}</dd></div>
+            <div><dt>金额</dt><dd>{{ money(entry.amount) }}</dd></div><div><dt>税额</dt><dd>{{ money(entry.tax) }}</dd></div>
+            <div><dt>价税合计</dt><dd>{{ money(entry.total) }}</dd></div><div><dt>有效抵扣税额</dt><dd>{{ money(entry.validTax) }}</dd></div>
+            <div><dt>票种标签</dt><dd>{{ entry.typeLabel || '—' }}</dd></div><div><dt>勾选时间</dt><dd>{{ entry.selectionTime || '—' }}</dd></div>
+            <div><dt>官方勾选状态</dt><dd>{{ entry.officialSelection || '—' }}</dd></div><div><dt>发票状态</dt><dd>{{ entry.invoiceStatus || '—' }}</dd></div>
+            <div v-if="entry.invoiceSource"><dt>发票来源</dt><dd>{{ entry.invoiceSource }}</dd></div>
+            <div v-if="entry.redLockFlag"><dt>红字锁定标志</dt><dd>{{ entry.redLockFlag }}</dd></div>
+            <div v-if="entry.redConfirmNo || remarkRefs.redConfirmNo"><dt>红字确认单号</dt><dd>{{ entry.redConfirmNo || remarkRefs.redConfirmNo }}</dd></div>
+            <div v-if="counterparts.blueTarget || entry.redOffsetTargetNumber || remarkRefs.redOffsetTargetNumber" class="wide">
+              <dt>对应蓝字原票</dt><dd><button v-if="counterparts.blueTarget" class="ui-btn-sm" @click="emit('select-entry', counterparts.blueTarget.key)">{{ counterparts.blueTarget.number || counterparts.blueTarget.key }}</button>
+              <span v-else>{{ entry.redOffsetTargetNumber || remarkRefs.redOffsetTargetNumber }}（台账未收录）</span></dd>
             </div>
-            <p>付款人 {{ link.payment?.payer || '未填' }} · 核销实付 ¥{{ money(link.allocatedAmount) }}</p>
-            <p v-if="link.varianceAmount || link.varianceReason" class="ui-badge-warn">未红冲差额 ¥{{ money(link.varianceAmount ?? 0) }} {{ link.varianceReason }}</p>
-            <p v-if="link.note" class="break-words">备注：{{ link.note }}</p>
-            <div v-for="(voucher, index) in paymentVoucherMap.get(link.paymentId)?.receipts" :key="voucher.hash || index"
-              class="mt-2 flex items-center gap-2">
-              <DocumentImage v-if="isPdf(voucher)" :file="voucher.blob" :name="voucher.name" class="h-13 w-19 rounded border border-line object-contain" alt="回单首页" />
-              <EvidenceThumbnail v-else :file="voucher.blob" />
-              <span class="min-w-0 flex-1 break-all">{{ voucher.name }}</span>
-              <button type="button" class="ui-btn-sm" :aria-label="'查看回单原件 ' + voucher.name" @click="openVoucher = voucher">查看回单原件</button>
+            <div v-if="counterparts.redOffsets.length" class="wide"><dt>关联红字冲红票</dt><dd class="flex flex-wrap gap-1">
+              <button v-for="red in counterparts.redOffsets" :key="red.key" class="ui-btn-sm" @click="emit('select-entry', red.key)">{{ red.number || red.key }}</button>
+            </dd></div>
+            <div><dt>红字蓝字 / 正数</dt><dd>{{ entry.redBlue || '—' }}</dd></div>
+          </dl>
+          <template v-if="entry.details?.length">
+            <h3>发票明细 · {{ entry.details.length }} 行</h3>
+            <div class="detail-lines"><table><thead><tr><th>项目</th><th>数量 / 单位</th><th>税率</th><th>金额</th><th>税额</th></tr></thead><tbody><tr v-for="(line, index) in entry.details" :key="index"><td>{{ line.service || '—' }}<small v-if="line.specification">{{ line.specification }}</small></td><td>{{ line.quantity || '—' }} {{ line.unit }}</td><td>{{ line.rate || '—' }}</td><td>{{ money(line.amount) }}</td><td>{{ money(line.tax) }}</td></tr></tbody><tfoot><tr><th colspan="3">明细合计</th><td>{{ money(detailTotals.amount) }}</td><td>{{ money(detailTotals.tax) }}</td></tr></tfoot></table></div>
+            <div class="detail-total">价税合计 <strong>{{ money(detailTotals.total) }}</strong></div>
+          </template>
+        </div>
+
+        <section v-show="detailTab === 'pay'" aria-label="关联付款凭证（M:N）" class="mt-3">
+          <div class="sec">
+            <h4><span class="bar"></span>核销进度<span class="sp1"></span><UiTag :tone="settlement.tone">{{ settlement.label }}</UiTag></h4>
+            <p class="section-note">累计核销实付 ¥{{ money(paymentStats.paidAllocatedTotal) }} / 票面 ¥{{ money(paymentStats.invoiceTotal) }} · 未付余额 ¥{{ money(paymentStats.unpaidBalance) }}</p>
+            <div class="prog mt-2" style="height:8px"><i :style="{ width: Math.min(100, paymentStats.invoiceTotal > 0 ? Math.round(paymentStats.paidAllocatedTotal / paymentStats.invoiceTotal * 100) : 0) + '%', background: '#10b981' }"></i></div>
+          </div>
+          <div class="sec">
+            <h4><span class="bar"></span>关联付款<span class="pill n">{{ paymentStats.links.length }} 笔</span></h4>
+            <article v-for="link in paymentStats.links" :key="link.id" class="paycard">
+              <div class="r1">
+                <strong>{{ link.payment?.date || link.payment?.dateRange || '日期未填' }} · 收款方 {{ link.payment?.seller || link.paymentId }}</strong>
+                <span class="sp1"></span>
+                <button type="button" class="v4-btn s d" @click="unlinkPayment(link.id)">解除关联</button>
+              </div>
+              <p class="fs12 soft">付款人 {{ link.payment?.payer || '未填' }} · 核销实付 ¥{{ money(link.allocatedAmount) }}</p>
+              <p v-if="link.varianceAmount || link.varianceReason" class="pill w">未红冲差额 ¥{{ money(link.varianceAmount ?? 0) }} {{ link.varianceReason }}</p>
+              <p v-if="link.note" class="fs12 break-words">备注：{{ link.note }}</p>
+              <div v-for="(voucher, index) in paymentVoucherMap.get(link.paymentId)?.receipts" :key="voucher.hash || index" class="voucher">
+                <DocumentImage v-if="isPdf(voucher)" :file="voucher.blob" :name="voucher.name" class="h-13 w-19 rounded border border-line object-contain" alt="回单首页" />
+                <EvidenceThumbnail v-else :file="voucher.blob" />
+                <span class="min-w-0 flex-1 break-all fs12">{{ voucher.name }}</span>
+                <button type="button" class="v4-btn s" :aria-label="'查看回单原件 ' + voucher.name" @click="openVoucher = voucher">查看回单原件</button>
+              </div>
+              <p v-if="!paymentVoucherMap.get(link.paymentId)?.receipts.length" class="section-note">
+                {{ paymentVoucherMap.get(link.paymentId)?.error || (paymentVoucherMap.has(link.paymentId) ? '暂无付款回单原件' : '正在读取回单…') }}
+              </p>
+            </article>
+            <p v-if="!paymentStats.links.length" class="section-note">暂无关联付款</p>
+            <div v-if="availableVouchers.length" class="row mt-3">
+              <select v-model="voucherHash" class="sel" aria-label="选择付款凭证附件">
+                <option value="">选择付款凭证附件</option>
+                <option v-for="voucher in availableVouchers" :key="voucher.hash" :value="voucher.hash">{{ voucher.name }}</option>
+              </select>
+              <button type="button" class="v4-btn l" style="flex:none" :disabled="!voucherHash || invoiceStore.savingIntake" @click="attachVoucher">关联附件</button>
             </div>
-            <p v-if="!paymentVoucherMap.get(link.paymentId)?.receipts.length" class="section-note">
-              {{ paymentVoucherMap.get(link.paymentId)?.error || (paymentVoucherMap.has(link.paymentId) ? '暂无付款回单原件' : '正在读取回单…') }}
-            </p>
-          </article>
-          <p v-if="!paymentStats.links.length" class="section-note">暂无关联付款</p>
-          <div v-if="availableVouchers.length" class="mt-2 flex items-center gap-1">
-            <select v-model="voucherHash" class="ui-input min-w-0 flex-1" aria-label="选择付款凭证附件">
-              <option value="">选择付款凭证附件</option>
-              <option v-for="voucher in availableVouchers" :key="voucher.hash" :value="voucher.hash">{{ voucher.name }}</option>
-            </select>
-            <button type="button" class="ui-btn-sm" :disabled="!voucherHash || invoiceStore.savingIntake" @click="attachVoucher">关联附件</button>
           </div>
         </section>
-        <h3>工地归属 <button class="btn" @click="allocationOpen=true">工地分配</button></h3>
-        <template v-if="isMultiProject(entry)"><p class="section-note">{{ projectAllocationState(entry).label }} · {{ projectNames(entry) || '尚未指定工地' }}</p><div class="allocation-detail-row" v-for="(row,index) in projectExpenseRows(entry)" :key="index"><span>{{ row.project }}<small v-if="row.remark">{{ row.remark }}</small></span><b>¥{{ money(row.total) }}</b></div></template>
-        <p v-else class="section-note">{{ entry.project || entry.allocation || '待确认' }}</p>
-        <InvoiceProjectAllocationDialog v-if="allocationOpen" :entry="entry" @close="allocationOpen=false" />
-        <p v-if="entry.expenseOwner" class="section-note">费用归属人：{{ entry.expenseOwner }}</p><p v-if="entry.assignmentNote" class="section-note">归属备注：{{ entry.assignmentNote }}</p>        <h3>个人报销</h3>
-        <dl v-if="!editing" class="detail-grid">
-          <div><dt>报销日期</dt><dd>{{ entry.reimbursementDate || '—' }}</dd></div>
-          <div><dt>报销人</dt><dd>{{ entry.reimburser || '—' }}</dd></div>
-          <div><dt>付款账户 / 付款人</dt><dd>{{ entry.payer || '—' }}</dd></div>
-          <div><dt>付款方式</dt><dd>{{ entry.payment || '—' }}</dd></div>
-          <div class="wide"><dt>用途</dt><dd>{{ entry.purpose || '—' }}</dd></div>
-          <div><dt>自定义标签</dt><dd>{{ entry.tags || '—' }}</dd></div>
-        </dl>
-        <template v-else>
 
-        <label>付款账户 / 付款人<input class="field-input" :value="entry.payer || ''" placeholder="付款账户或付款人" @change="update('payer', $event)" /></label>
-        <label>报销日期<input class="field-input" type="date" :value="entry.reimbursementDate || ''" @change="update('reimbursementDate', $event)" /></label>
-        <p v-if="entry.reimbursement === '已报销' && missing.length" class="form-notice">这条已有报销记录还缺少：{{ missing.join('、') }}，请补充。</p>
-        <p v-if="formMessage" class="form-notice" role="status">{{ formMessage }}</p>
-        <div class="detail-fields"><label>报销人<SearchSelect :model-value="entry.reimburser || ''" :options="expenseChoices.reimburser" label="报销人"  @update:model-value="updateValue('reimburser', $event)" /></label><label v-if="!isMultiProject(entry)">工地<SearchSelect :model-value="entry.project || ''" :options="expenseChoices.project" label="工地"  @update:model-value="updateValue('project', $event)" /></label><label class="wide">用途<SearchSelect :model-value="entry.purpose || ''" :options="expenseChoices.purpose" label="用途" allow-custom @update:model-value="updateValue('purpose', $event)" /></label><label>报销状态<select class="field-input" :value="entry.reimbursement || '未核对'" @change="update('reimbursement', $event)"><option>未核对</option><option>已报销</option><option>未报销</option></select></label><label>付款方式<SearchSelect :model-value="entry.payment || ''" :options="expenseChoices.payment" label="付款方式"  @update:model-value="updateValue('payment', $event)" /></label><label class="wide">自定义标签<SearchTags :model-value="entry.tags || ''" :options="expenseChoices.tags" @update:model-value="updateValue('tags', $event)" /></label></div>
-        </template>
-        <h3>打印与批次记录</h3>
-        <dl class="detail-grid">
-          <div><dt>打印状态</dt><dd>{{ entry.printed ? '已打印' : '未打印' }}</dd></div>
-          <div><dt>打印日期</dt><dd>{{ entry.printedAt || '—' }}</dd></div>
-          <div v-if="entry.batches?.length" class="wide"><dt>批次</dt><dd v-for="(batch, index) in entry.batches" :key="index">{{ batch.name || batch.id || '批次' }} {{ batch.date || '' }}</dd></div>
-        </dl>
+        <div v-show="detailTab === 'alloc'">
+          <div class="sec mt-3">
+            <h4><span class="bar"></span>工地归属<span class="sp1"></span><button type="button" class="v4-btn s" @click="allocationOpen = true">工地分配</button></h4>
+            <template v-if="isMultiProject(entry)">
+              <p class="section-note">{{ projectAllocationState(entry).label }} · {{ projectNames(entry) || '尚未指定工地' }}</p>
+              <div class="split" v-for="(row, index) in projectExpenseRows(entry)" :key="index">
+                <div><b>{{ row.project }}</b><div v-if="row.remark" class="fs12 muted">{{ row.remark }}</div></div>
+                <span></span>
+                <b class="mono">¥{{ money(row.total) }}</b>
+              </div>
+            </template>
+            <p v-else class="section-note">{{ entry.project || entry.allocation || '待确认' }}</p>
+            <p v-if="entry.expenseOwner" class="section-note">费用归属人：{{ entry.expenseOwner }}</p>
+            <p v-if="entry.assignmentNote" class="section-note">归属备注：{{ entry.assignmentNote }}</p>
+          </div>
+          <InvoiceProjectAllocationDialog v-if="allocationOpen" :entry="entry" @close="allocationOpen = false" />
+
+          <div class="sec">
+            <h4><span class="bar"></span>个人报销</h4>
+            <dl v-if="!editing" class="detail-grid">
+              <div><dt>报销日期</dt><dd>{{ entry.reimbursementDate || '—' }}</dd></div>
+              <div><dt>报销人</dt><dd>{{ entry.reimburser || '—' }}</dd></div>
+              <div><dt>付款账户 / 付款人</dt><dd>{{ entry.payer || '—' }}</dd></div>
+              <div><dt>付款方式</dt><dd>{{ entry.payment || '—' }}</dd></div>
+              <div class="wide"><dt>用途</dt><dd>{{ entry.purpose || '—' }}</dd></div>
+              <div><dt>自定义标签</dt><dd>{{ entry.tags || '—' }}</dd></div>
+            </dl>
+            <template v-else>
+              <label class="f mb-2">付款账户 / 付款人<input class="in" :value="entry.payer || ''" placeholder="付款账户或付款人" @change="update('payer', $event)" /></label>
+              <label class="f mb-2">报销日期<input class="in" type="date" :value="entry.reimbursementDate || ''" @change="update('reimbursementDate', $event)" /></label>
+              <p v-if="entry.reimbursement === '已报销' && missing.length" class="form-notice">这条已有报销记录还缺少：{{ missing.join('、') }}，请补充。</p>
+              <p v-if="formMessage" class="form-notice" role="status">{{ formMessage }}</p>
+              <div class="detail-fields">
+                <label>报销人<SearchSelect :model-value="entry.reimburser || ''" :options="expenseChoices.reimburser" label="报销人" @update:model-value="updateValue('reimburser', $event)" /></label>
+                <label v-if="!isMultiProject(entry)">工地<SearchSelect :model-value="entry.project || ''" :options="expenseChoices.project" label="工地" @update:model-value="updateValue('project', $event)" /></label>
+                <label class="wide">用途<SearchSelect :model-value="entry.purpose || ''" :options="expenseChoices.purpose" label="用途" allow-custom @update:model-value="updateValue('purpose', $event)" /></label>
+                <label>报销状态<select class="sel" :value="entry.reimbursement || '未核对'" @change="update('reimbursement', $event)"><option>未核对</option><option>已报销</option><option>未报销</option></select></label>
+                <label>付款方式<SearchSelect :model-value="entry.payment || ''" :options="expenseChoices.payment" label="付款方式" @update:model-value="updateValue('payment', $event)" /></label>
+                <label class="wide">自定义标签<SearchTags :model-value="entry.tags || ''" :options="expenseChoices.tags" @update:model-value="updateValue('tags', $event)" /></label>
+              </div>
+            </template>
+          </div>
+        </div>
+
+        <div v-show="detailTab === 'print'">
+          <div class="sec mt-3">
+            <h4><span class="bar"></span>打印与复核</h4>
+            <dl class="detail-grid">
+              <div><dt>打印状态</dt><dd><span class="pill" :class="entry.printed ? 'o' : 'n'">{{ entry.printed ? '已打印' : '未打印' }}</span></dd></div>
+              <div><dt>打印日期</dt><dd>{{ entry.printedAt || '—' }}</dd></div>
+              <div><dt>人工复核</dt><dd>{{ entry.reviewedAt || '—' }}</dd></div>
+            </dl>
+          </div>
+          <div class="sec">
+            <h4><span class="bar"></span>批次记录<span class="pill n">{{ entry.batches?.length || 0 }}</span></h4>
+            <div v-if="entry.batches?.length" class="timeline">
+              <div v-for="(batch, index) in entry.batches" :key="index" class="tl">
+                <b>{{ batch.name || batch.id || '批次' }}</b>
+                <span>{{ batch.date || '—' }}</span>
+              </div>
+            </div>
+            <p v-else class="section-note">暂无批次记录</p>
+          </div>
+        </div>
       </aside>
     </div>
     <UiModal.Root :model-value="!!openVoucher" @update:model-value="value => { if (!value) openVoucher = null }">
@@ -420,6 +497,11 @@ function update(key:keyof InvoiceFact, event:Event) {
 .preview-scroll.can-pan { cursor:grab; touch-action:none; }
 .preview-scroll.panning { cursor:grabbing; user-select:none; }
 .detail-scroll { padding:14px; }
+.v4-mtabs { display:flex; gap:20px; border-bottom:1px solid var(--bd2); margin-top:6px; }
+.v4-mtabs button { height:40px; border:0; background:transparent; color:var(--tx2); font-weight:500; position:relative; cursor:pointer; font-size:13px; }
+.v4-mtabs button.on { color:var(--a-d); font-weight:650; }
+.v4-mtabs button.on::after { content:""; position:absolute; left:0; right:0; bottom:-1px; height:2px; border-radius:2px; background:var(--a); }
+.v4-mtabs b { margin-left:4px; font-size:11px; color:var(--tx3); }
 @media(max-width:680px) {
   .comparison-body { display:grid; grid-template-rows:minmax(170px,45%) minmax(0,1fr); }
   .preview-pane { min-height:0; }

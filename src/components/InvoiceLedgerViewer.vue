@@ -22,7 +22,10 @@ import { accountBookLabels } from '../lib/account-book.ts';
 import { deductionStatus } from "../lib/invoice-ledger-state.ts";
 import { planLedgerMatches } from "../lib/ledger-matching";
 
-const props = withDefaults(defineProps<{initialBuyerCheck?:string}>(),{initialBuyerCheck:'all'});
+import type { LedgerDrillFilter } from './ledger/LedgerReportOverview.vue';
+
+const props = withDefaults(defineProps<{ initialBuyerCheck?: string; drillFilter?: LedgerDrillFilter | null }>(), { initialBuyerCheck: 'all', drillFilter: null });
+const emit = defineEmits<{ 'back-report': [] }>();
 
 const defaultFilters:import('../lib/invoice-ui-types.ts').LedgerFilters = {
   accountBook: 'all', preset: 'all', query: '', project: '', buyer: '', startDate: '', endDate: '',
@@ -46,6 +49,18 @@ const hasFilters = computed(() => (Object.keys(defaultFilters) as (keyof typeof 
 const { checker: buyerChecker, configured: buyersConfigured, counts: buyerCounts } = useBuyerCheck(() => entries.value);
 function scanBuyers() { filters.value = { ...defaultFilters, preset: 'buyer' }; }
 watch(() => props.initialBuyerCheck, value => { if (value === 'issues') scanBuyers(); });
+watch(() => props.drillFilter, df => {
+  if (!df) return;
+  filters.value = {
+    ...defaultFilters,
+    preset: df.preset || 'all',
+    project: df.project || '',
+    query: df.query || '',
+    startDate: df.startDate || '',
+    endDate: df.endDate || '',
+  };
+  flushFilters();
+}, { immediate: true });
 const checkedKeys = ref<string[]>([]);
 const trashOpen = ref(false);
 const trashNotice = ref('');
@@ -256,28 +271,33 @@ onMounted(refreshAttachments);
 </script>
 
 <template>
-  <section class="ledger-workspace" aria-label="历史进项台账列表">
+  <section class="ledger-workspace card" aria-label="历史进项台账列表">
     <ConfirmAction :request="confirmation" @answer="answerConfirmation" />
+    <div class="ch" style="padding:12px 18px">
+      <div class="crumb"><button type="button" @click="emit('back-report')">报表总览</button><AppIcon name="right" :size="14" /><b>发票清单</b></div>
+      <span class="sp1"></span>
+      <button v-if="eligibleCount || syncing" type="button" class="v4-btn s" :disabled="syncing" @click="syncCurrent"><AppIcon name="refresh" :size="14" />{{ syncing ? '正在同步…' : '同步原件 (' + eligibleCount + ')' }}</button>
+      <button type="button" class="v4-btn s" @click="openTrash"><AppIcon name="trash" :size="14" />回收站（{{ invoiceStore.ledgerTrash.length }}）</button>
+    </div>
     <InvoiceLedgerFilters @apply-input="flushFilters" v-model="filters" :presets="presets" :counts="presetCounts" :projects="projectOptions"
-      :buyers="buyerOptions" :buyers-configured="buyersConfigured" :buyer-counts="buyerCounts" :has-filters="hasFilters" @reset="resetFilters" @scan="scanBuyers">
-      <button v-if="eligibleCount || syncing" type="button" class="ui-btn" :disabled="syncing" @click="syncCurrent">{{ syncing ? '正在同步…' : '同步原件 ('+eligibleCount+')' }}</button>
-      <button type="button" class="ui-btn ml-auto" @click="openTrash">回收站（{{ invoiceStore.ledgerTrash.length }}）</button>
-    </InvoiceLedgerFilters>
+      :buyers="buyerOptions" :buyers-configured="buyersConfigured" :buyer-counts="buyerCounts" :has-filters="hasFilters" @reset="resetFilters" @scan="scanBuyers" />
     <p v-if="invalidRange" class="ledger-notice" role="alert">{{ invalidRange }}</p>
     <p v-if="notice" class="ledger-notice" role="status">{{ notice }}<button aria-label="关闭提示" class="ui-focus ml-auto" @click="notice=''">×</button></p>
     <p v-else-if="invoiceStore.attachmentSync && invoiceStore.invoices.length" class="ledger-notice" role="status">
       自动匹配 {{ invoiceStore.attachmentSync.matched }} 张，新增关联 {{ invoiceStore.attachmentSync.saved }} 张<span v-if="invoiceStore.attachmentSync.needsReview">，{{ invoiceStore.attachmentSync.needsReview }} 张需人工核对</span><span v-if="invoiceStore.attachmentSync.failed">，{{ invoiceStore.attachmentSync.failed }} 张保存失败</span>。
     </p>
     <InvoiceLedgerTotals :totals="totals" :count="filtered.length" :project="filters.project" :project-total="filteredProjectTotal" />
-    <div v-if="checkedEntries.length" class="ledger-delete-tools flex flex-wrap items-center gap-2 border-y border-line bg-brand-soft px-3 py-1.5">
-      <strong class="ui-money mr-1 text-xs">已选 {{ checkedEntries.length }} 张 <span class="font-normal">（合计 ¥{{ money(checkedTotal) }}）</span></strong>
-      <button class="ui-btn-primary" @click="printEntries = checkedEntries.slice()">批量打印排版预览</button>
-      <button class="ui-btn" @click="reviewSelection">查看所选</button>
-      <button class="ui-btn" @click="openBatch('book')">划分账本</button>
-      <button class="ui-btn" @click="openBatch('project')">批量改工地</button>
-      <button class="ui-btn" :disabled="checkedEntries.some(entry => entry.settlement.book !== 'personal')" @click="openBatch('reimburse')">批量标记已报销</button>
-      <button class="ui-btn-danger" @click="deleteEntries(checkedKeys)">批量删除</button>
-      <button class="ui-btn-ghost" @click="checkedKeys=[]">清空选择</button>
+    <div v-if="checkedEntries.length" class="ledger-delete-tools v4-batch-bar">
+      <strong class="mono">已选 {{ checkedEntries.length }} 张</strong>
+      <span class="mono" style="color:#94a3b8">合计 ¥{{ money(checkedTotal) }}</span>
+      <span class="sp1"></span>
+      <button type="button" class="v4-btn s p" @click="printEntries = checkedEntries.slice()">批量打印排版预览</button>
+      <button type="button" class="v4-btn s b-dark" @click="reviewSelection">查看所选</button>
+      <button type="button" class="v4-btn s b-dark" @click="openBatch('book')">划分账本</button>
+      <button type="button" class="v4-btn s b-dark" @click="openBatch('project')">批量改工地</button>
+      <button type="button" class="v4-btn s b-dark" :disabled="checkedEntries.some(entry => entry.settlement.book !== 'personal')" @click="openBatch('reimburse')">批量标记已报销</button>
+      <button type="button" class="v4-btn s b-dark" style="color:#fda4af" @click="deleteEntries(checkedKeys)">批量删除</button>
+      <button type="button" class="v4-btn s g" style="color:#94a3b8" @click="checkedKeys = []">清空选择</button>
     </div>
     <div class="ledger-body">
       <div class="ledger-table-wrap" tabindex="0" aria-label="发票列表，可上下及左右滚动">
@@ -367,4 +387,7 @@ onMounted(refreshAttachments);
 .detail-link.text-danger { color:#b91c1c; }
 .detail-link:hover { text-decoration:underline; }
 .ledger-notice { display:flex; align-items:center; gap:8px; padding:4px 12px; background:#fffbeb; color:#92400e; font-size:12px; }
+.v4-batch-bar { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:10px 18px; background:#0f172a; color:#fff; }
+.v4-batch-bar .b-dark { background:#1e293b; border-color:#334155; color:#e2e8f0; }
+.v4-batch-bar .b-dark:hover:not(:disabled) { background:#334155; }
 </style>

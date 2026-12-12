@@ -5,7 +5,7 @@ import { normalizeCompanyName, matchSupplierExact, supplierStore } from './suppl
 import type { ExpenseDirectory, DirectoryKind, ArchiveAlias, DeletedArchive, AllocationRule } from './expense-types.ts';
 const key='expenseDirectory.v1';
 let saved: Partial<ExpenseDirectory>={}; try { saved=JSON.parse(appStorage.getItem(key)||'{}'); } catch {}
-export const directory=reactive<ExpenseDirectory>({buyers:[],projects:[],allocations:[],people:[],tags:[],purposes:[],paymentMethods:["微信","支付宝","银行转账","现金","其他"],rules:[],aliases:[],deletedArchives:[],...saved});
+export const directory=reactive<ExpenseDirectory>({buyers:[],projects:[],allocations:[],people:[],tags:[],purposes:[],paymentMethods:["微信","支付宝","银行转账","现金","其他"],rules:[],aliases:[],deletedArchives:[],projectMeta:{},buyerMeta:{},peopleMeta:{},...saved});
 export function saveDirectory(next: ExpenseDirectory) { appStorage.setItem(key,JSON.stringify(next)); Object.assign(directory,next); }
 export function deleteArchive(kind: DirectoryKind, value: string) {
  if (!Array.isArray(directory[kind]) || !directory[kind].includes(value)) return;

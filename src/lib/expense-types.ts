@@ -31,4 +31,31 @@ export type DirectoryKind = 'buyers' | 'projects' | 'allocations' | 'people' | '
 export interface ArchiveAlias { kind: 'buyers' | 'projects', name: string, target: string }
 export interface AllocationRule { buyer: string, project: string, seller: string, allocation?: string, payer?: string, purpose?: string }
 export interface DeletedArchive { kind: DirectoryKind | 'aliases', value: string, deletedAt: string, alias?: ArchiveAlias }
-export interface ExpenseDirectory extends Record<DirectoryKind, string[]> { rules: AllocationRule[], aliases: ArchiveAlias[], deletedArchives: DeletedArchive[] }
+export interface ProjectArchiveMeta {
+  status?: '在建' | '收尾' | '已完工'
+  startDate?: string
+  defaultBuyer?: string
+  leader?: string
+  address?: string
+}
+export interface BuyerArchiveMeta {
+  taxNo?: string
+  shortName?: string
+  accountBook?: 'project' | 'personal'
+  sheetName?: string
+}
+export interface PersonArchiveMeta {
+  role?: '报销人' | '经办人'
+  defaultMethod?: string
+  defaultProject?: string
+  account?: string
+  active?: boolean
+}
+export interface ExpenseDirectory extends Record<DirectoryKind, string[]> {
+  rules: AllocationRule[]
+  aliases: ArchiveAlias[]
+  deletedArchives: DeletedArchive[]
+  projectMeta?: Record<string, ProjectArchiveMeta>
+  buyerMeta?: Record<string, BuyerArchiveMeta>
+  peopleMeta?: Record<string, PersonArchiveMeta>
+}

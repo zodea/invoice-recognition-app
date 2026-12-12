@@ -40,7 +40,7 @@ test('导入文字 PDF，复核并匹配分供方，保存原件，导出后重�
   })
   const fields = page.getByRole('region', { name: '票面核心信息' })
   await expect(fields.getByLabel('发票号码')).toHaveValue(number, {timeout:20_000})
-  await expect(fields.getByLabel('价税合计')).toHaveValue(/106/)
+  await expect(page.locator('.review-workspace')).toContainText('106.00')
   // 对照原件补全开户名称，检查匹配结果，再明确保存。
   await fields.getByRole('textbox', { name: /^销售方/ }).fill(seller)
   await expect(fields.getByText('已匹配分供方：' + seller, { exact: false })).toBeVisible()
@@ -105,6 +105,7 @@ test('导入文字 PDF，复核并匹配分供方，保存原件，导出后重�
 
   await page.reload()
   await page.getByRole('tab', { name: /历史进项台账/ }).click()
+  await page.getByRole('button', { name: '查看全部发票清单' }).click()
   const row = page.getByRole('row').filter({ has: page.getByRole('checkbox', { name: '选择发票 ' + number }) })
   await expect(row).toContainText(seller)
   await expect(row).toContainText('106')

@@ -18,7 +18,7 @@ test('发票筛选可用键盘打开和取消，保持当前工作台', async ({
     altKey:true,key:'Enter',cancelable:true,
   })))
   expect(await shortcutsHandled()).toBe(true)
-  await page.getByRole('tab',{name:'每日记账'}).click()
+  await page.getByRole('tab',{name:'工人费用报销'}).click()
   expect(await shortcutsHandled()).toBe(false)
   await workspace.click()
   expect(await shortcutsHandled()).toBe(true)
@@ -42,7 +42,7 @@ test('按当前搜索结果移除发票，接着核对下一张或紧邻的上�
   await expect(list.getByText('3 张', {exact:true})).toBeVisible()
   const selected = (name:string) => expect(list.getByRole('button', {name:new RegExp(name)})).toHaveAttribute('aria-pressed', 'true')
   await list.getByRole('button', {name:/组合中间/}).click()
-  const remove = page.getByRole('region', {name:'票面核心信息'}).getByRole('button', {name:'移除',exact:true})
+  const remove = page.getByRole('button', {name:'移除',exact:true})
   await remove.click()
   await selected('组合末张')
   await remove.click()

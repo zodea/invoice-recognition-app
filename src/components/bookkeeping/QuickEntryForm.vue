@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import { computed, onActivated, onDeactivated, reactive, shallowRef, useId } from 'vue';
+import { computed, onActivated, onDeactivated, reactive, ref, shallowRef, watch } from 'vue';
 import { defaultWindow, useEventListener } from '@vueuse/core';
-import UiFileDropzone from '../ui/UiFileDropzone.vue'
-import { UiModal } from '../ui/modal'
+import UiFileDropzone from '../ui/UiFileDropzone.vue';
+import { UiModal } from '../ui/modal';
 import AppIcon from '../AppIcon.vue';
 import EvidenceDocument from '../EvidenceDocument.vue';
 import EvidenceThumbnail from '../EvidenceThumbnail.vue';
-import SupplierMatch from '../SupplierMatch.vue';
-import { directory, saveDirectory, suggestAllocation } from '../../lib/expense-directory.ts';
+import V4DateInput from '../v4/V4DateInput.vue';
+import V4SiteCombobox from '../v4/V4SiteCombobox.vue';
+import { directory, suggestAllocation } from '../../lib/expense-directory.ts';
 import { formatMoney } from '../../lib/format.ts';
 import {
   INFLOW_KINDS,
@@ -16,32 +17,46 @@ import {
   calcLineSubtotal,
 } from '../../lib/bookkeeping.ts';
 import { recognizePaymentEvidenceFile } from '../../lib/payment-evidence-import.ts';
-import { matchSupplierExact, supplierStore } from '../../lib/supplier-directory.ts';
-import { toastInfo, toastWarn } from '../../lib/toast.ts';
-
+import { emptySupplier, matchSupplierExact, saveSuppliers, supplierStore } from '../../lib/supplier-directory.ts';
+import { toast, toastInfo, toastWarn } from '../../lib/toast.ts';
 import type { PaymentCandidate, QuickEntrySubmission } from '../../lib/payment-types.ts';
-const props = withDefaults(defineProps<{recentProjects?:string[],defaultPayer?:string,defaultPaymentMethod?:string,historicalPayers?:string[],saving?:boolean,active?:boolean}>(),{recentProjects:()=>[],historicalPayers:()=>[],active:true});
-const emit = defineEmits<{submit:[value:QuickEntrySubmission]}>();
 
-const kindName = useId()
+const props = withDefaults(defineProps<{
+  recentProjects?: string[];
+  defaultPayer?: string;
+  defaultPaymentMethod?: string;
+  historicalPayers?: string[];
+  saving?: boolean;
+  active?: boolean;
+}>(), {
+  recentProjects: () => [],
+  historicalPayers: () => [],
+  active: true,
+});
+
+const emit = defineEmits<{ submit: [value: QuickEntrySubmission] }>();
+
 const entryKinds = [
-  { id:'site_expense', label:'工地支出' },
-  { id:'personal_expense', label:'个人开销' },
-  { id:'inflow', label:'备用金/回款' },
-] as const
+  { id: 'site_expense', label: '工地支出' },
+  { id: 'personal_expense', label: '个人开销' },
+  { id: 'inflow', label: '备用金 / 回款' },
+] as const;
+
+const paymentSubKinds = ['转账截图', '货拉拉 / 运输行程单', '收据 / 白条', '订单详情', '其他附件'] as const;
+const invoiceSubKinds = ['普通发票', '专用发票', '医疗票据'] as const;
+
 const recognizing = shallowRef(false);
-const pendingEvidence = shallowRef<PaymentCandidate|null>(null);
-const inlinePreviewOpen = shallowRef(true);
+const attachments = ref<PaymentCandidate[]>([]);
+const activeAttIdx = shallowRef(0);
 const modalPreviewOpen = shallowRef(false);
-const newProjectName = shallowRef('');
-const addingProject = shallowRef(false);
+const aliasPickerOpen = shallowRef(false);
+const aliasTargetId = shallowRef('');
+const sellerDismissed = shallowRef(false);
+const recognizedRawSeller = shallowRef('');
 
 function todayIso() {
   const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 }
 
 function emptyLine() {
@@ -51,6 +66,8 @@ function emptyLine() {
 const form = reactive({
   kind: 'site_expense',
   inflowKind: INFLOW_KINDS[0] ?? '备用金拨入',
+  voucherType: 'payment' as 'payment' | 'invoice',
+  voucherSubType: '转账截图',
   date: todayIso(),
   payer: props.defaultPayer || directory.people[0] || '',
   paymentMethod: props.defaultPaymentMethod || directory.paymentMethods[0] || '微信',
@@ -59,17 +76,47 @@ const form = reactive({
   seller: '',
   amount: '',
   amountManual: false,
-  invoiceState: 'none',
+  invoiceNumber: '',
+  invoiceTax: '',
+  invoiceRate: '',
+  invoiceState: 'pending',
   cashWithoutEvidence: false,
+  team: '',
+  deliveryNumber: '',
+  refund: '',
   note: '',
   lines: [emptyLine()],
 });
 
-const projectChoices = computed(() => [...new Set([...directory.projects, ...props.recentProjects].filter(Boolean))]);
+const currentAttachment = computed(() => attachments.value[activeAttIdx.value] || null);
 const payerChoices = computed(() => [...new Set([...directory.people, ...props.historicalPayers].filter(Boolean))]);
 const paymentMethods = computed(() => (directory.paymentMethods?.length ? directory.paymentMethods : ['微信', '支付宝', '银行转账', '现金', '其他']));
-
 const linesTotal = computed(() => calcDraftLinesTotal(form.lines));
+
+const matchedSupplier = computed(() => {
+  const s = form.seller.trim();
+  return s ? matchSupplierExact(supplierStore.list, s)?.supplier || null : null;
+});
+
+watch(() => form.project, project => {
+  if (!project) return;
+  const defaultBuyer = directory.projectMeta?.[project]?.defaultBuyer;
+  if (defaultBuyer) form.buyer = defaultBuyer;
+});
+
+watch(() => form.voucherType, type => {
+  if (type === 'invoice') {
+    if (!invoiceSubKinds.includes(form.voucherSubType as typeof invoiceSubKinds[number])) {
+      form.voucherSubType = '专用发票';
+    }
+    form.invoiceState = 'received';
+  } else {
+    if (!paymentSubKinds.includes(form.voucherSubType as typeof paymentSubKinds[number])) {
+      form.voucherSubType = '转账截图';
+    }
+    if (form.invoiceState === 'received') form.invoiceState = 'pending';
+  }
+});
 
 function syncCalculatedAmount() {
   if (!form.amountManual) {
@@ -82,55 +129,31 @@ function onLineInput() {
   syncCalculatedAmount();
 }
 
-function onCashCheckChange(checked:boolean) {
+function onCashCheckChange(checked: boolean) {
   form.cashWithoutEvidence = checked;
-  if (checked) {
-    form.paymentMethod = '现金';
-  }
+  if (checked) form.paymentMethod = '现金';
 }
 
 function addLine() {
   form.lines.push(emptyLine());
 }
 
-function removeLine(index:number) {
-  if (form.lines.length <= 1) {
-    form.lines[0] = emptyLine();
-  } else {
-    form.lines.splice(index, 1);
-  }
+function removeLine(index: number) {
+  if (form.lines.length <= 1) form.lines[0] = emptyLine();
+  else form.lines.splice(index, 1);
   form.amountManual = false;
   syncCalculatedAmount();
 }
 
-function selectProject(name:string) {
-  if (!name) return;
-  form.project = name;
-}
-
-function confirmQuickProject() {
-  const name = newProjectName.value.trim();
-  if (!name) {
-    addingProject.value = false;
-    return;
-  }
-  if (!directory.projects.includes(name)) {
-    saveDirectory({ ...directory, projects: [...directory.projects, name] });
-  }
-  form.project = name;
-  newProjectName.value = '';
-  addingProject.value = false;
-}
-
-function applySellerIntelligence(sellerName:string) {
+function applySellerIntelligence(sellerName: string) {
   const clean = String(sellerName || '').trim();
   if (!clean) return;
+  recognizedRawSeller.value = clean;
+  sellerDismissed.value = false;
   const matched = matchSupplierExact(supplierStore.list, clean);
   if (matched?.supplier?.name) {
     form.seller = matched.supplier.name;
-    if (!form.project && matched.supplier.project) {
-      form.project = matched.supplier.project;
-    }
+    if (!form.project && matched.supplier.project) form.project = matched.supplier.project;
   }
   const suggested = suggestAllocation(form.seller || clean, form.buyer);
   if (suggested) {
@@ -139,38 +162,86 @@ function applySellerIntelligence(sellerName:string) {
   }
 }
 
-async function processEvidenceFile(file:File) {
-  if (!file || recognizing.value) return;
+function addSupplierNow() {
+  const name = form.seller.trim();
+  if (!name) return;
+  const next = emptySupplier();
+  next.name = name;
+  if (recognizedRawSeller.value && recognizedRawSeller.value !== name) {
+    next.aliases = [recognizedRawSeller.value];
+  }
+  next.project = form.project || '';
+  saveSuppliers([next, ...supplierStore.list]);
+  sellerDismissed.value = true;
+  toast(`已将「${name}」加入分供方库`);
+}
+
+function saveAsSupplierAlias() {
+  const alias = (recognizedRawSeller.value || form.seller).trim();
+  const target = supplierStore.list.find(s => s.id === aliasTargetId.value);
+  if (!alias || !target) return;
+  const aliases = [...new Set([...(target.aliases || []), alias])];
+  saveSuppliers(supplierStore.list.map(s => (s.id === target.id ? { ...s, aliases } : s)));
+  form.seller = target.name;
+  aliasPickerOpen.value = false;
+  aliasTargetId.value = '';
+  toast(`已将「${alias}」设为「${target.name}」的别名`);
+}
+
+async function processEvidenceFiles(files: File[]) {
+  if (!files.length || recognizing.value) return;
   recognizing.value = true;
-  pendingEvidence.value = { file, fields: {}, warnings: [] };
-  inlinePreviewOpen.value = true;
   try {
-    const candidate = await recognizePaymentEvidenceFile(file);
-    pendingEvidence.value = candidate;
-    const f = candidate.fields || {};
-    if (f.direction === 'income') {
-      form.kind = 'inflow';
-      form.inflowKind = '商家退款';
-    }
-    if (f.date) form.date = f.date;
-    if (f.seller || f.counterparty) {
-      form.seller = f.seller || f.counterparty || '';
-      applySellerIntelligence(form.seller);
-    }
-    if (f.total !== '' && f.total != null && Number.isFinite(Number(f.total))) {
-      form.amount = Number(f.total).toFixed(2);
-      form.amountManual = true;
-      if (form.lines.length === 1 && !form.lines[0]!.purpose && f.message) {
-        form.lines[0]!.purpose = f.message;
+    for (const file of files) {
+      const placeholder: PaymentCandidate = { file, fields: {}, warnings: [] };
+      attachments.value.push(placeholder);
+      const idx = attachments.value.length - 1;
+      activeAttIdx.value = idx;
+      try {
+        const candidate = await recognizePaymentEvidenceFile(file);
+        attachments.value[idx] = candidate;
+        const f = candidate.fields || {};
+        if (idx === 0) {
+          if (f.direction === 'income') {
+            form.kind = 'inflow';
+            form.inflowKind = '商家退款';
+          }
+          if (f.date) form.date = f.date;
+          if (f.seller || f.counterparty) {
+            form.seller = f.seller || f.counterparty || '';
+            applySellerIntelligence(form.seller);
+          }
+          if (f.total !== '' && f.total != null && Number.isFinite(Number(f.total))) {
+            form.amount = Number(f.total).toFixed(2);
+            form.amountManual = true;
+            if (form.lines.length === 1 && !form.lines[0]!.purpose && f.message) {
+              form.lines[0]!.purpose = f.message;
+            }
+          }
+          // 识别是否像发票
+          if (/发票|医疗/.test(String(f.kind || f.text || ''))) {
+            form.voucherType = 'invoice';
+            if (/专用/.test(String(f.text || ''))) form.voucherSubType = '专用发票';
+            else if (/医疗/.test(String(f.text || ''))) form.voucherSubType = '医疗票据';
+            else form.voucherSubType = '普通发票';
+          }
+          const hintParts = [form.seller, form.amount ? `¥${form.amount}` : ''].filter(Boolean);
+          toastInfo(hintParts.length ? `已识别凭证：${hintParts.join(' · ')}` : '已载入原件预览，可对照原图补全信息');
+        }
+      } catch (err) {
+        attachments.value[idx] = { file, fields: {}, warnings: [err instanceof Error ? err.message : String(err)] };
+        if (idx === 0) toastWarn('已载入原件预览，自动识别未完成：' + (err instanceof Error ? err.message : err));
       }
     }
-    const hintParts = [form.seller, form.amount ? `¥${form.amount}` : ''].filter(Boolean);
-    toastInfo(hintParts.length ? `已识别凭证：${hintParts.join(' · ')}` : '已载入原件预览，可对照原图补全信息');
-  } catch (err) {
-    pendingEvidence.value = { file, fields: {}, warnings: [err instanceof Error ? err.message : String(err)] };
-    toastWarn('已载入原件预览，自动识别未完成：' + (err instanceof Error ? err.message : err));
   } finally {
     recognizing.value = false;
+  }
+}
+
+function removeAttachment(idx: number) {
+  attachments.value.splice(idx, 1);
+  if (activeAttIdx.value >= attachments.value.length) {
+    activeAttIdx.value = Math.max(0, attachments.value.length - 1);
   }
 }
 
@@ -178,7 +249,8 @@ const viewActive = shallowRef(true);
 onActivated(() => { viewActive.value = true; });
 onDeactivated(() => { viewActive.value = false; });
 const pasteEnabled = computed(() => props.active && viewActive.value && !props.saving && !recognizing.value && !modalPreviewOpen.value);
-function onPaste(event:ClipboardEvent) {
+
+function onPaste(event: ClipboardEvent) {
   if (!pasteEnabled.value) return;
   const items = Array.from(event.clipboardData?.items || []);
   const imgItem = items.find(item => item.type.startsWith('image/'));
@@ -188,11 +260,9 @@ function onPaste(event:ClipboardEvent) {
   event.preventDefault();
   const ext = (blob.type.split('/')[1] || 'png').replace(/[^a-z0-9]/gi, '');
   const named = new File([blob], `粘贴截图_${todayIso()}.${ext}`, { type: blob.type });
-  processEvidenceFile(named);
+  void processEvidenceFiles([named]);
 }
-
-
-useEventListener(() => pasteEnabled.value ? defaultWindow : undefined, 'paste', onPaste);
+useEventListener(() => (pasteEnabled.value ? defaultWindow : undefined), 'paste', onPaste);
 
 function handleSubmit() {
   if (props.saving || recognizing.value) return;
@@ -200,6 +270,8 @@ function handleSubmit() {
     draft: {
       kind: form.kind,
       inflowKind: form.inflowKind,
+      voucherType: form.voucherType,
+      voucherSubType: form.voucherSubType,
       date: form.date,
       payer: form.payer,
       paymentMethod: form.cashWithoutEvidence ? '现金' : form.paymentMethod,
@@ -207,20 +279,36 @@ function handleSubmit() {
       buyer: form.buyer,
       seller: form.seller,
       amount: form.amount,
-      invoiceState: form.invoiceState,
+      invoiceNumber: form.voucherType === 'invoice' ? form.invoiceNumber : undefined,
+      invoiceTax: form.voucherType === 'invoice' ? form.invoiceTax : undefined,
+      invoiceRate: form.voucherType === 'invoice' ? form.invoiceRate : undefined,
+      invoiceState: form.voucherType === 'invoice' ? 'received' : form.invoiceState,
       cashWithoutEvidence: form.cashWithoutEvidence,
+      team: form.team,
+      deliveryNumber: form.deliveryNumber,
+      refund: form.refund,
       note: form.note,
       lines: form.lines.map(l => ({ ...l })),
     },
-    evidenceCandidate: pendingEvidence.value,
+    evidenceCandidate: attachments.value[0] || null,
+    extraEvidenceCandidates: attachments.value.slice(1),
     onSuccess: () => {
       form.seller = '';
       form.amount = '';
       form.amountManual = false;
+      form.invoiceNumber = '';
+      form.invoiceTax = '';
+      form.invoiceRate = '';
+      form.team = '';
+      form.deliveryNumber = '';
+      form.refund = '';
       form.note = '';
       form.cashWithoutEvidence = false;
       form.lines = [emptyLine()];
-      pendingEvidence.value = null;
+      attachments.value = [];
+      activeAttIdx.value = 0;
+      recognizedRawSeller.value = '';
+      sellerDismissed.value = false;
       modalPreviewOpen.value = false;
     },
   });
@@ -228,365 +316,516 @@ function handleSubmit() {
 </script>
 
 <template>
-  <section class="quick-entry-pane" aria-label="快速记一笔">
-  <UiFileDropzone v-slot="{pickFiles}" class="flex min-h-0 flex-1 flex-col"
-    accept="image/*,.pdf,.png,.jpg,.jpeg,.bmp,.tiff,.tif,.gif,.webp" :disabled="recognizing || saving"
-    @files="files => files[0] && processEvidenceFile(files[0])" @invalid="toastWarn">
-    <div class="entry-scroll">
-      <div class="entry-head">
-        <h2 class="entry-title">快速记一笔</h2>
-        <button type="button" class="scan-btn" :disabled="recognizing || saving" title="支持 Ctrl+V 粘贴截图或拖入图片/PDF" @click="pickFiles">
-          <AppIcon name="scan" :size="14" />
-          <span>{{ recognizing ? '识别中…' : '贴图识别' }}</span>
+  <section class="card qe" aria-label="快速记一笔">
+    <UiFileDropzone
+      v-slot="{ pickFiles }"
+      class="flex min-h-0 flex-1 flex-col"
+      accept="image/*,.pdf,.png,.jpg,.jpeg,.bmp,.tiff,.tif,.gif,.webp"
+      multiple
+      :disabled="recognizing || saving"
+      @files="processEvidenceFiles"
+      @invalid="toastWarn"
+    >
+      <div class="ch">
+        <h3>快速记一笔</h3>
+        <span class="sp1"></span>
+        <button
+          type="button"
+          class="v4-btn s l"
+          :disabled="recognizing || saving"
+          title="支持 Ctrl+V 粘贴截图或拖入图片/PDF"
+          @click="pickFiles"
+        >
+          <AppIcon name="image" :size="15" />
+          {{ recognizing ? '识别中…' : '贴图识别' }}
         </button>
+        <span class="fs11 muted">或 Ctrl+V / 拖入</span>
       </div>
 
-      <fieldset class="kind-segmented">
-        <legend class="sr-only">记账类型</legend>
-        <label v-for="option in entryKinds" :key="option.id" class="kind-option">
-          <input v-model="form.kind" class="peer sr-only" type="radio" :name="kindName" :value="option.id" />
-          <span class="ui-focus grid h-full place-items-center rounded-full peer-focus-visible:outline peer-focus-visible:outline-2">{{ option.label }}</span>
-        </label>
-      </fieldset>
-
-      <!-- 上传文件后可直接内嵌对照原件或放大查看（解决忘记内容无法查看的问题） -->
-      <div v-if="pendingEvidence" class="attached-preview-card">
-        <div class="attached-header">
-          <button type="button" class="thumb-trigger" title="点击放大查看原件" @click="modalPreviewOpen = true">
-            <EvidenceThumbnail :file="pendingEvidence.file" />
+      <div class="cb qe-scroll">
+        <div class="seg" role="radiogroup" aria-label="记账类型">
+          <button
+            v-for="opt in entryKinds"
+            :key="opt.id"
+            type="button"
+            :class="{ on: form.kind === opt.id }"
+            @click="form.kind = opt.id"
+          >
+            {{ opt.label }}
           </button>
-          <div class="min-w-0 flex-1">
-            <div class="attached-filename" :title="pendingEvidence.file.name">{{ pendingEvidence.file.name }}</div>
-            <div class="attached-actions">
-              <button type="button" class="link-action" @click="inlinePreviewOpen = !inlinePreviewOpen">
-                {{ inlinePreviewOpen ? '收起对照图' : '展开对照图' }}
+        </div>
+
+        <!-- 原件预览卡片（支持多附件缩略图切换） -->
+        <div v-if="currentAttachment" class="orig">
+          <div class="opv" title="点击放大查看原件" @click="modalPreviewOpen = true">
+            <EvidenceThumbnail :file="currentAttachment.file" />
+            <span class="cnt">{{ activeAttIdx + 1 }} / {{ attachments.length }}</span>
+            <button type="button" class="zoom" aria-label="大图查看" @click.stop="modalPreviewOpen = true">
+              <AppIcon name="eye" :size="14" />
+            </button>
+          </div>
+          <div class="info">
+            <div class="row nowrap">
+              <b style="font-size:13px">原件</b>
+              <span class="pill" :class="form.voucherType === 'invoice' ? 'a' : 'o'" style="height:22px">
+                {{ form.voucherType === 'invoice' ? '识别为发票' : '识别为付款截图' }}
+              </span>
+              <button type="button" class="v4-btn g s ico ml-auto" title="移除当前附件" @click="removeAttachment(activeAttIdx)">
+                <AppIcon name="close" :size="13" />
               </button>
-              <span>·</span>
-              <button type="button" class="link-action" @click="modalPreviewOpen = true">大图查看</button>
+            </div>
+            <dl class="kvs">
+              <dt>{{ form.voucherType === 'invoice' ? '销售方' : '收款方' }}</dt>
+              <dd :title="currentAttachment.fields?.seller || form.seller">{{ currentAttachment.fields?.seller || form.seller || '待确认' }}</dd>
+              <dt>{{ form.voucherType === 'invoice' ? '价税合计' : '金额' }}</dt>
+              <dd class="ok mono">{{ currentAttachment.fields?.total ? `¥${formatMoney(currentAttachment.fields.total)} ✓` : form.amount ? `¥${form.amount}` : '—' }}</dd>
+              <dt>{{ form.voucherType === 'invoice' ? '开票' : '时间' }}</dt>
+              <dd class="mono">{{ currentAttachment.fields?.date || form.date }}</dd>
+              <dt>{{ form.voucherType === 'invoice' ? '票号' : '单号' }}</dt>
+              <dd class="mono">{{ currentAttachment.fields?.transactionId || form.invoiceNumber || currentAttachment.file.name }}</dd>
+            </dl>
+            <div class="tms">
+              <button
+                v-for="(att, idx) in attachments"
+                :key="idx"
+                type="button"
+                class="tmb"
+                :class="{ on: idx === activeAttIdx }"
+                :title="att.file.name"
+                @click="activeAttIdx = idx"
+              >
+                {{ idx === 0 ? '主图' : `附${idx}` }}
+              </button>
+              <button type="button" class="tmb add" title="继续添加附件" @click="pickFiles">
+                <AppIcon name="plus" :size="14" />
+              </button>
             </div>
           </div>
-          <button type="button" class="pill-remove" aria-label="移除凭证" title="移除凭证" @click="pendingEvidence = null">×</button>
         </div>
-        <div v-if="inlinePreviewOpen" class="inline-evidence-box">
-          <EvidenceDocument :file="pendingEvidence.file" />
-        </div>
-      </div>
 
-      <!-- 第一行：日期 · 付款人 · 方式 -->
-      <div class="row-three">
-        <label class="field-block col-date">
-          <span class="field-caption">日期</span>
-          <input v-model="form.date" type="date" class="hl-input ui-money" />
-        </label>
-        <label class="field-block col-payer">
-          <span class="field-caption">{{ form.kind === 'inflow' ? '经办人' : '付款人' }}</span>
-          <input v-model="form.payer" list="bookkeeping-payers" placeholder="如：赵东" class="hl-input" />
-          <datalist id="bookkeeping-payers">
-            <option v-for="p in payerChoices" :key="p" :value="p" />
-          </datalist>
-        </label>
-        <label class="field-block col-method">
-          <span class="field-caption">方式</span>
-          <select v-model="form.paymentMethod" class="hl-input">
-            <option v-for="m in paymentMethods" :key="m" :value="m">{{ m }}</option>
-          </select>
-        </label>
-      </div>
-
-      <!-- 第二行：使用工地（下拉框 + 最近常用2个工地定位小图标胶囊） -->
-      <div v-if="form.kind === 'site_expense'" class="field-block">
-        <div class="field-caption-row">
-          <span class="field-caption">使用工地</span>
-          <div class="recent-pins">
-            <button
-              v-for="proj in recentProjects.slice(0, 2)"
-              :key="proj"
-              type="button"
-              class="site-pin-capsule"
-              :class="{ 'is-selected': form.project === proj }"
-              :title="'常用工地：' + proj"
-              @click="selectProject(proj)"
-            >
-              <AppIcon name="pin" :size="11" />
-              <span class="pin-text">{{ proj }}</span>
+        <!-- 凭证类型 -->
+        <div v-if="form.kind !== 'inflow'" class="col" style="gap:8px">
+          <div class="fs12 soft">凭证类型</div>
+          <div class="vtype">
+            <button type="button" :class="{ on: form.voucherType === 'payment' }" @click="form.voucherType = 'payment'">
+              <span class="ic"><AppIcon name="wallet" :size="16" /></span>
+              <span><b>付款凭证</b><small>转账截图、行程单、收据…</small></span>
             </button>
-            <button v-if="!addingProject" type="button" class="quick-add-link" title="快速新建工地档案" @click="addingProject = true">+ 新工地</button>
+            <button type="button" :class="{ on: form.voucherType === 'invoice' }" @click="form.voucherType = 'invoice'">
+              <span class="ic"><AppIcon name="receipt" :size="16" /></span>
+              <span><b>发票</b><small>普票、专票、医疗票据</small></span>
+            </button>
+          </div>
+          <div class="subk">
+            <button
+              v-for="sub in (form.voucherType === 'invoice' ? invoiceSubKinds : paymentSubKinds)"
+              :key="sub"
+              type="button"
+              :class="{ on: form.voucherSubType === sub }"
+              @click="form.voucherSubType = sub"
+            >
+              {{ sub }}
+            </button>
           </div>
         </div>
-        <div v-if="addingProject" class="inline-project-add">
-          <input v-model="newProjectName" class="hl-input flex-1" placeholder="输入新工地名称回车保存" @keydown.enter.prevent="confirmQuickProject" />
-          <button type="button" class="scan-btn" @click="confirmQuickProject">确定</button>
-          <button type="button" class="scan-btn" @click="addingProject = false">取消</button>
-        </div>
-        <select v-else v-model="form.project" class="hl-input">
-          <option value="">请选择使用工地…</option>
-          <option v-for="p in projectChoices" :key="p" :value="p">{{ p }}</option>
-        </select>
-      </div>
 
-      <div v-else-if="form.kind === 'personal_expense'" class="personal-banner">
-        <span>费用归属：<strong>{{ PERSONAL_PROJECT_LABEL }}</strong></span>
-        <span class="personal-sub">独立统计，不混入工地成本</span>
-      </div>
-
-      <div v-else class="row-two">
-        <label class="field-block">
-          <span class="field-caption">流入类型</span>
-          <select v-model="form.inflowKind" class="hl-input">
+        <!-- 备用金/回款类型 -->
+        <label v-if="form.kind === 'inflow'" class="f">
+          流入类型
+          <select v-model="form.inflowKind" class="sel">
             <option v-for="k in INFLOW_KINDS" :key="k" :value="k">{{ k }}</option>
           </select>
         </label>
-        <label class="field-block">
-          <span class="field-caption">关联工地（选填）</span>
-          <select v-model="form.project" class="hl-input">
-            <option value="">通用备用金 / 不限工地</option>
-            <option v-for="p in projectChoices" :key="p" :value="p">{{ p }}</option>
-          </select>
-        </label>
-      </div>
 
-      <!-- 第三行：收款方 -->
-      <div class="field-block">
-        <span class="field-caption">{{ form.kind === 'inflow' ? '款项来源 / 对方名称' : '收款方 / 分供方' }}</span>
-        <input
-          v-model="form.seller"
-          placeholder="输入商户名称或简称…"
-          class="hl-input"
-          @change="applySellerIntelligence(form.seller)"
-        />
-        <SupplierMatch v-if="form.kind !== 'inflow' && form.seller" v-model="form.seller" />
-      </div>
-
-      <!-- 第四块：简易材料/费用清单表格（名称、单位、数量、单价、小计） -->
-      <div class="field-block">
-        <div class="field-caption-row">
-          <span class="field-caption">{{ form.kind === 'inflow' ? '款项明细说明' : '材料 / 费用清单' }}</span>
-          <button type="button" class="add-line-btn" @click="addLine">
-            <AppIcon name="plus" :size="12" />
-            <span>添加一行</span>
-          </button>
+        <!-- 日期 · 付款人 · 方式 -->
+        <div class="f3">
+          <label class="f">
+            日期
+            <V4DateInput v-model="form.date" show-hint label="记账日期" />
+          </label>
+          <label class="f">
+            {{ form.kind === 'inflow' ? '经办人' : '付款人' }}
+            <div class="ifx">
+              <input v-model="form.payer" list="bookkeeping-payers-v4" class="in" placeholder="如：赵东" />
+              <span class="sfx" aria-hidden="true"><AppIcon name="down" :size="15" /></span>
+              <datalist id="bookkeeping-payers-v4">
+                <option v-for="p in payerChoices" :key="p" :value="p" />
+              </datalist>
+            </div>
+          </label>
+          <label class="f">
+            方式
+            <select v-model="form.paymentMethod" class="sel">
+              <option v-for="m in paymentMethods" :key="m" :value="m">{{ m }}</option>
+            </select>
+          </label>
         </div>
 
-        <div class="mini-lines-wrap">
-          <table class="mini-lines-table">
-            <thead>
-              <tr>
-                <th class="col-name">名称</th>
-                <th class="col-unit">单位</th>
-                <th class="col-qty">数量</th>
-                <th class="col-price">单价</th>
-                <th class="col-sub">小计</th>
-                <th class="col-del" aria-label="删除"></th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="(line, idx) in form.lines" :key="idx">
-                <td class="col-name">
-                  <input v-model="line.purpose" placeholder="材料或费用名称" class="cell-input" @keydown.enter.prevent="handleSubmit" />
-                </td>
-                <td class="col-unit">
-                  <input v-model="line.unit" placeholder="包" class="cell-input text-center" />
-                </td>
-                <td class="col-qty">
-                  <input v-model="line.quantity" type="number" step="any" placeholder="0" class="cell-input text-right ui-money" @input="onLineInput" />
-                </td>
-                <td class="col-price">
-                  <input v-model="line.unitPrice" type="number" step="0.01" placeholder="0.00" class="cell-input text-right ui-money" @input="onLineInput" />
-                </td>
-                <td class="col-sub ui-money">
-                  {{ calcLineSubtotal(line) > 0 ? formatMoney(calcLineSubtotal(line)) : '-' }}
-                </td>
-                <td class="col-del">
-                  <button type="button" class="del-line-btn" aria-label="删除此行" @click="removeLine(idx)">×</button>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      <!-- 第五行：实付合计 + 发票状态 / 备注 -->
-      <div class="row-two">
-        <label class="field-block">
-          <span class="field-caption">{{ form.kind === 'inflow' ? '入账金额 (元)' : '实付合计 (可抹零)' }}</span>
-          <input
-            v-model="form.amount"
-            type="number"
-            step="0.01"
-            placeholder="0.00"
-            class="hl-input amount-emphasis ui-money"
-            @input="form.amountManual = true"
-            @keydown.enter.prevent="handleSubmit"
-          />
+        <!-- 使用工地 -->
+        <label v-if="form.kind === 'site_expense'" class="f">
+          <span class="lbl">
+            <span>使用工地</span>
+            <span v-if="recentProjects.length" class="capsrow">
+              <button
+                v-for="proj in recentProjects.slice(0, 2)"
+                :key="proj"
+                type="button"
+                class="cap"
+                :class="form.project === proj ? 'site' : 'ghost'"
+                style="height:22px;cursor:pointer"
+                @click="form.project = proj"
+              >
+                <AppIcon v-if="form.project === proj" name="map" :size="12" />
+                {{ proj }}
+              </button>
+            </span>
+          </span>
+          <V4SiteCombobox v-model="form.project" placeholder="搜索工地档案" />
         </label>
-        <label v-if="form.kind === 'site_expense'" class="field-block">
-          <span class="field-caption">发票状态</span>
-          <select v-model="form.invoiceState" class="hl-input">
-            <option value="none">无票垫资</option>
-            <option value="pending_invoice">待收发票</option>
-            <option value="linked_invoice">已有发票</option>
-          </select>
-        </label>
-        <label v-else class="field-block">
-          <span class="field-caption">备注说明</span>
-          <input v-model="form.note" placeholder="选填备注" class="hl-input" @keydown.enter.prevent="handleSubmit" />
-        </label>
-      </div>
 
-      <div v-if="form.kind !== 'inflow'" class="cash-row">
-        <label class="cash-check">
-          <input :checked="form.cashWithoutEvidence" type="checkbox" @change="onCashCheckChange(($event.target as HTMLInputElement).checked)" />
-          <span>现金免凭（自动设为现金方式）</span>
-        </label>
-        <span v-if="linesTotal > 0" class="ui-money text-xs text-slate-400">明细合计 ¥{{ formatMoney(linesTotal) }}</span>
-      </div>
-    </div>
-
-    <footer class="entry-footer">
-      <button type="button" class="submit-cta" :disabled="saving || recognizing" @click="handleSubmit">
-        {{ saving ? '正在保存…' : '保存记一笔' }}
-      </button>
-    </footer>
-
-    <!-- 高清大图查看弹窗 -->
-    <UiModal.Root v-model="modalPreviewOpen">
-        <UiModal.Content v-if="pendingEvidence" class="preview-modal-content">
-          <header class="preview-modal-head">
-            <UiModal.Title as="h2" class="text-sm font-semibold truncate">{{ pendingEvidence.file.name }}</UiModal.Title>
-            <UiModal.Close class="scan-btn">关闭</UiModal.Close>
-          </header>
-          <UiModal.Description class="sr-only">查看上传的凭证原件大图</UiModal.Description>
-          <div class="preview-modal-body">
-            <EvidenceDocument :file="pendingEvidence.file" fill-height />
+        <!-- 归属公司（发票抬头） -->
+        <label v-if="form.kind !== 'personal_expense'" class="f">
+          <span class="lbl">
+            <span>归属公司（发票抬头）</span>
+            <span class="fs11 muted">随工地带出，可改</span>
+          </span>
+          <div class="ifx">
+            <input v-model="form.buyer" list="bookkeeping-buyers-v4" class="in" placeholder="选择或输入购买方公司" />
+            <span class="sfx" aria-hidden="true"><AppIcon name="down" :size="15" /></span>
+            <datalist id="bookkeeping-buyers-v4">
+              <option v-for="b in directory.buyers" :key="b" :value="b" />
+            </datalist>
           </div>
-        </UiModal.Content>
+        </label>
+
+        <!-- 收款方 / 分供方 -->
+        <label class="f">
+          <span class="lbl">
+            <span>{{ form.voucherType === 'invoice' ? '销售方 / 分供方' : '收款方 / 分供方' }}</span>
+            <span v-if="recognizedRawSeller" class="fs11" style="color:var(--a)">
+              <AppIcon name="scan" :size="12" /> 已从{{ form.voucherType === 'invoice' ? '发票' : '截图' }}识别
+            </span>
+          </span>
+          <div class="ifx rel supin">
+            <input
+              v-model="form.seller"
+              class="in"
+              placeholder="输入商户名称或简称…"
+              @blur="applySellerIntelligence(form.seller)"
+            />
+            <span v-if="form.seller.trim()" class="badge">
+              <span v-if="matchedSupplier" class="pill o" style="height:22px">已匹配</span>
+              <span v-else class="pill w" style="height:22px">不在分供方库</span>
+            </span>
+          </div>
+          <div v-if="form.seller.trim() && !matchedSupplier && !sellerDismissed" class="recline">
+            <span v-if="recognizedRawSeller">识别原文「{{ recognizedRawSeller }}」·</span>
+            <button type="button" class="link-btn" @click="addSupplierNow">加入分供方库</button>
+            <span>·</span>
+            <button type="button" class="link-btn" @click="aliasPickerOpen = !aliasPickerOpen">设为已有分供方的别名</button>
+            <span>·</span>
+            <button type="button" class="link-btn" @click="sellerDismissed = true">仅本次使用</button>
+          </div>
+          <div v-if="aliasPickerOpen && !matchedSupplier" class="row mt-1">
+            <select v-model="aliasTargetId" class="sel" style="height:30px;font-size:12px">
+              <option value="">选择已有分供方…</option>
+              <option v-for="s in supplierStore.list" :key="s.id" :value="s.id">{{ s.name }}</option>
+            </select>
+            <button type="button" class="v4-btn s p" :disabled="!aliasTargetId" @click="saveAsSupplierAlias">保存别名</button>
+          </div>
+        </label>
+
+        <!-- 发票类凭证扩展字段 -->
+        <template v-if="form.kind !== 'inflow' && form.voucherType === 'invoice'">
+          <div class="fg">
+            <label class="f">发票号码<input v-model="form.invoiceNumber" class="in mono" placeholder="如：44021180" /></label>
+            <label class="f">价税合计<input v-model="form.amount" class="in mono" placeholder="0.00" @input="form.amountManual = true" /></label>
+            <label class="f">税额<input v-model="form.invoiceTax" class="in mono" placeholder="0.00" /></label>
+            <label class="f">税率<input v-model="form.invoiceRate" class="in" placeholder="如：13%" /></label>
+          </div>
+          <div class="note blue">
+            <AppIcon name="link" :size="16" />
+            <span>保存后同时写入<b>历史进项台账</b>，并与这笔付款自动核销（M:N 关联）。</span>
+          </div>
+        </template>
+
+        <!-- 材料 / 费用清单 -->
+        <div>
+          <div class="row fs12 soft" style="margin-bottom:8px">
+            <span>材料 / 费用清单</span>
+            <span class="sp1"></span>
+            <button type="button" class="link-btn" @click="addLine">+ 添加一行</button>
+          </div>
+          <div class="lines">
+            <div class="lr h">
+              <span>名称</span><span>单位</span><span>数量</span><span>单价</span><span>小计</span><span></span>
+            </div>
+            <div v-for="(line, idx) in form.lines" :key="idx" class="lr">
+              <input v-model="line.purpose" class="line-in" placeholder="材料或费用名称" @input="onLineInput" />
+              <input v-model="line.unit" class="line-in" placeholder="包" @input="onLineInput" />
+              <input v-model="line.quantity" class="line-in mono" placeholder="1" @input="onLineInput" />
+              <input v-model="line.unitPrice" class="line-in mono" placeholder="0.00" @input="onLineInput" />
+              <span class="mono fs12">{{ calcLineSubtotal(line) ? formatMoney(calcLineSubtotal(line)) : '—' }}</span>
+              <button type="button" class="muted line-rm" aria-label="删除行" @click="removeLine(idx)">×</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 实付合计 + 发票状态 -->
+        <div class="fg">
+          <label class="f">
+            实付合计（可抹零）
+            <input
+              v-model="form.amount"
+              class="in mono amount-emphasis"
+              placeholder="0.00"
+              style="font-size:17px;font-weight:700;height:42px"
+              @input="form.amountManual = true"
+            />
+          </label>
+          <label v-if="form.kind !== 'inflow'" class="f">
+            发票状态
+            <input
+              v-if="form.voucherType === 'invoice'"
+              class="in"
+              value="已有发票（本张）"
+              disabled
+              style="background:#f8fafc;height:42px"
+            />
+            <select v-else v-model="form.invoiceState" class="sel" style="height:42px">
+              <option value="pending">待收发票</option>
+              <option value="none">无票垫资</option>
+              <option value="received">已有发票</option>
+            </select>
+          </label>
+        </div>
+
+        <!-- 折叠扩展项 -->
+        <details class="fold qe-fold">
+          <summary class="row" style="width:100%;cursor:pointer;list-style:none">
+            <AppIcon name="more" :size="16" />
+            <span>班组、送货单号、退回金额、备注</span>
+            <span class="sp1"></span>
+            <span class="muted">展开 ›</span>
+          </summary>
+          <div class="fg mt-3">
+            <label class="f">班组<input v-model="form.team" class="in" placeholder="如：泥水班" /></label>
+            <label class="f">送货单号<input v-model="form.deliveryNumber" class="in mono" placeholder="可选" /></label>
+            <label class="f">退回金额<input v-model="form.refund" class="in mono" placeholder="0.00" /></label>
+            <label class="f w">备注<input v-model="form.note" class="in" placeholder="补充说明" /></label>
+          </div>
+        </details>
+      </div>
+
+      <div class="dock">
+        <label class="row fs12 soft" style="cursor:pointer">
+          <input
+            type="checkbox"
+            :checked="form.cashWithoutEvidence"
+            @change="onCashCheckChange(($event.target as HTMLInputElement).checked)"
+          />
+          现金免凭
+        </label>
+        <span class="sp1"></span>
+        <button
+          type="button"
+          class="v4-btn p"
+          style="width:160px"
+          :disabled="saving || recognizing"
+          @click="handleSubmit"
+        >
+          {{ saving ? '保存中…' : '保存记一笔' }}
+        </button>
+      </div>
+    </UiFileDropzone>
+
+    <UiModal.Root v-model="modalPreviewOpen">
+      <UiModal.Content class="ui-dialog z-61 flex h-[86dvh] w-[min(960px,94vw)] flex-col overflow-hidden">
+        <header class="flex items-center justify-between border-b border-line px-4 py-3">
+          <UiModal.Title class="text-sm font-semibold">{{ currentAttachment?.file.name || '原件预览' }}</UiModal.Title>
+          <UiModal.Close class="ui-btn-sm">关闭</UiModal.Close>
+        </header>
+        <div class="min-h-0 flex-1 overflow-auto p-3">
+          <EvidenceDocument v-if="currentAttachment" :file="currentAttachment.file" />
+        </div>
+      </UiModal.Content>
     </UiModal.Root>
-  </UiFileDropzone>
   </section>
 </template>
 
 <style scoped>
-.quick-entry-pane {
-  width: clamp(370px, 37%, 436px);
-  flex-shrink: 0;
-  display: flex;
-  flex-direction: column;
-  border-right: 1px solid #e2e8f0;
-  background: #ffffff;
+.qe {
   min-height: 0;
-  transition: background-color 0.15s ease;
+  height: 100%;
 }
-.quick-entry-pane:has(> [data-over]) { background: #eff6ff; }
-.entry-scroll {
+.qe-scroll {
   flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 18px 22px;
+  overflow: auto;
   display: flex;
   flex-direction: column;
-  gap: 13px;
-  scrollbar-gutter: stable;
+  padding: 16px 18px;
+  gap: 14px;
 }
-.entry-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.entry-title { margin: 0; font-size: 14px; font-weight: 650; color: #0f172a; }
-.scan-btn {
-  display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 10px;
-  border-radius: 6px; border: 1px solid #cbd5e1; background: #ffffff; color: #334155;
-  font-size: 12px; font-weight: 500; white-space: nowrap;
+.orig {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr);
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--bd);
+  border-radius: 12px;
+  background: #fafbfc;
 }
-.scan-btn:hover:not(:disabled) { background: #f8fafc; border-color: #94a3b8; }
-.kind-segmented {
-  display: inline-grid; grid-template-columns: repeat(3, minmax(0, 1fr));
-  padding: 3px; border-radius: 999px; background: #f1f5f9; border: 1px solid #e2e8f0;
+.orig .opv {
+  position: relative;
+  height: 162px;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #e9edf2;
+  display: grid;
+  place-items: center;
+  cursor: zoom-in;
 }
-.kind-option {
-  height: 29px; border: 0; border-radius: 999px; background: transparent;
-  color: #475569; font-size: 12px; font-weight: 500; white-space: nowrap;
+.orig .opv :deep(img),
+.orig .opv :deep(canvas) {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
-.kind-option:has(input:checked) {
-  background: #eff6ff; color: #1d4ed8; font-weight: 600;
-  box-shadow: 0 1px 2px rgba(37, 99, 235, 0.08);
+.orig .opv .zoom {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: #0f172acc;
+  color: #fff;
+  border: 0;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
 }
-.attached-preview-card {
-  border-radius: 9px;
-  border: 1px solid #bfdbfe;
-  background: #f8fbff;
-  padding: 8px 10px;
+.orig .opv .cnt {
+  position: absolute;
+  left: 6px;
+  top: 6px;
+  font-size: 10.5px;
+  background: #0f172acc;
+  color: #fff;
+  padding: 1px 6px;
+  border-radius: 5px;
+}
+.orig .info {
   display: flex;
   flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.orig .kvs {
+  display: grid;
+  grid-template-columns: 52px 1fr;
+  gap: 4px 8px;
+  font-size: 12px;
+  margin: 0;
+}
+.orig .kvs dt { color: var(--tx3); }
+.orig .kvs dd { margin: 0; color: var(--tx); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.orig .kvs dd.ok { color: #15803d; font-weight: 600; }
+.orig .tms {
+  display: flex;
+  gap: 6px;
+  margin-top: auto;
+  flex-wrap: wrap;
+}
+.tmb {
+  width: 40px;
+  height: 36px;
+  border-radius: 7px;
+  border: 1px solid var(--bd);
+  background: #fff;
+  display: grid;
+  place-items: center;
+  color: var(--tx2);
+  font-size: 10px;
+  cursor: pointer;
+}
+.tmb.on { border: 2px solid var(--a); color: var(--a-d); font-weight: 600; }
+.tmb.add { border-style: dashed; color: var(--tx3); }
+.vtype {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
   gap: 8px;
 }
-.attached-header { display: flex; align-items: center; gap: 10px; }
-.thumb-trigger {
-  width: 52px; height: 40px; border-radius: 6px; border: 1px solid #dbeafe;
-  background: #ffffff; overflow: hidden; padding: 0; flex-shrink: 0; display: grid; place-items: center;
+.vtype button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--bd);
+  border-radius: 11px;
+  text-align: left;
+  background: #fff;
+  cursor: pointer;
 }
-.attached-filename { font-size: 12px; font-weight: 600; color: #1e3a8a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.attached-actions { display: flex; align-items: center; gap: 6px; margin-top: 2px; font-size: 11px; color: #94a3b8; }
-.link-action { border: 0; background: transparent; padding: 0; color: #2563eb; font-size: 11px; font-weight: 500; }
-.link-action:hover { text-decoration: underline; }
-.inline-evidence-box { max-height: 210px; overflow: hidden; border-radius: 7px; background: #ffffff; }
-.inline-evidence-box :deep(.evidence-viewport) { max-height: 170px; min-height: 120px; }
-.pill-remove { margin-left: auto; border: 0; background: transparent; color: #64748b; font-size: 16px; padding: 0 4px; }
-.row-three { display: grid; grid-template-columns: 1.35fr 1.05fr 0.9fr; gap: 10px; }
-.row-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-.field-block { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.field-caption-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
-.field-caption { font-size: 12px; font-weight: 500; color: #475569; white-space: nowrap; }
-.recent-pins { display: flex; align-items: center; gap: 5px; min-width: 0; }
-.site-pin-capsule {
-  display: inline-flex; align-items: center; gap: 3px; height: 22px; padding: 0 8px;
-  border-radius: 999px; border: 1px solid #dbeafe; background: #eff6ff; color: #1d4ed8;
-  font-size: 11px; font-weight: 500; max-width: 108px;
+.vtype button .ic {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  background: #f1f5f9;
+  color: var(--tx2);
+  flex: none;
 }
-.site-pin-capsule:hover { background: #dbeafe; }
-.site-pin-capsule.is-selected { background: #2563eb; border-color: #2563eb; color: #ffffff; }
-.pin-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.quick-add-link { border: 0; background: transparent; color: #2563eb; font-size: 11px; padding: 0 2px; white-space: nowrap; }
-.inline-project-add { display: flex; align-items: center; gap: 6px; }
-.hl-input {
-  width: 100%; min-width: 0; height: 35px; padding: 0 10px; border-radius: 7px;
-  border: 1px solid #cbd5e1; background: #ffffff; color: #0f172a; font-size: 13px;
+.vtype button b { display: block; font-size: 13px; }
+.vtype button small { font-size: 11px; color: var(--tx3); display: block; }
+.vtype button.on { border-color: var(--a); background: var(--a-s); }
+.vtype button.on .ic { background: var(--a); color: #fff; }
+.subk { display: flex; gap: 6px; flex-wrap: wrap; }
+.subk button {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 99px;
+  border: 1px solid var(--bd);
+  font-size: 12px;
+  color: var(--tx2);
+  background: #fff;
+  cursor: pointer;
 }
-.hl-input:focus { outline: none; border-color: #2563eb; box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12); }
-.amount-emphasis { font-size: 15px; font-weight: 650; }
-.personal-banner {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  padding: 9px 12px; border-radius: 8px; background: #f8fafc; border: 1px solid #e2e8f0; font-size: 12px; color: #334155;
+.subk button.on { border-color: var(--a); color: var(--a-d); background: var(--a-s); font-weight: 600; }
+.f3 { display: grid; grid-template-columns: 1.25fr 1fr 0.85fr; gap: 10px; }
+.supin .in { padding-right: 110px; }
+.supin .badge { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); display: flex; gap: 4px; pointer-events: none; }
+.recline { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11.5px; color: var(--tx2); margin-top: 2px; }
+.link-btn { border: 0; background: transparent; padding: 0; color: var(--a); font-size: inherit; cursor: pointer; }
+.link-btn:hover { text-decoration: underline; }
+.capsrow { display: flex; gap: 6px; flex-wrap: wrap; }
+.lines { border: 1px solid var(--bd); border-radius: 10px; overflow: hidden; }
+.lines .lr {
+  display: grid;
+  grid-template-columns: 1fr 44px 48px 60px 60px 18px;
+  gap: 6px;
+  padding: 7px 10px;
+  font-size: 12px;
+  align-items: center;
 }
-.personal-sub { color: #64748b; white-space: nowrap; }
-.add-line-btn { display: inline-flex; align-items: center; gap: 3px; border: 0; background: transparent; color: #2563eb; font-size: 12px; font-weight: 500; padding: 0; white-space: nowrap; }
-.mini-lines-wrap { border: 1px solid #e2e8f0; border-radius: 8px; overflow-x: auto; background: #ffffff; }
-.mini-lines-table { width: 100%; min-width: 320px; border-collapse: collapse; font-size: 12px; }
-.mini-lines-table th { padding: 7px 6px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; color: #64748b; font-weight: 500; white-space: nowrap; text-align: left; }
-.mini-lines-table th.col-unit { width: 44px; text-align: center; }
-.mini-lines-table th.col-qty { width: 54px; text-align: right; }
-.mini-lines-table th.col-price { width: 64px; text-align: right; }
-.mini-lines-table th.col-sub { width: 64px; text-align: right; }
-.mini-lines-table th.col-del { width: 24px; }
-.mini-lines-table td { padding: 4px 4px; border-bottom: 1px solid #f1f5f9; vertical-align: middle; }
-.mini-lines-table tbody tr:last-child td { border-bottom: 0; }
-.mini-lines-table td.col-sub { padding-right: 6px; text-align: right; color: #334155; font-weight: 500; white-space: nowrap; }
-.cell-input { width: 100%; min-width: 0; height: 28px; padding: 0 5px; border: 1px solid transparent; border-radius: 5px; background: transparent; color: #0f172a; font-size: 12px; }
-.cell-input:focus { outline: none; border-color: #93c5fd; background: #f8fafc; }
-.del-line-btn { width: 20px; height: 20px; border: 0; border-radius: 4px; background: transparent; color: #94a3b8; font-size: 14px; line-height: 1; }
-.del-line-btn:hover { background: #fee2e2; color: #be123c; }
-.cash-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.cash-check { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: #475569; cursor: pointer; }
-.entry-footer { padding: 14px 22px; border-top: 1px solid #e2e8f0; background: #ffffff; }
-.submit-cta { width: 100%; height: 38px; border: 0; border-radius: 999px; background: #2563eb; color: #ffffff; font-size: 13px; font-weight: 600; }
-.submit-cta:hover:not(:disabled) { background: #1d4ed8; }
-.submit-cta:disabled { opacity: 0.55; cursor: not-allowed; }
-.preview-modal-content {
-  position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 81;
-  width: min(880px, 94vw); height: min(760px, 90dvh); margin: 0; padding: 0; background: #ffffff; border-radius: 10px;
-  box-shadow: 0 20px 60px rgba(15, 23, 42, 0.25); display: flex; flex-direction: column; overflow: hidden;
+.lines .lr.h { background: #fafbfc; color: var(--tx3); font-weight: 600; padding-block: 8px; }
+.lines .lr + .lr { border-top: 1px solid var(--bd2); }
+.line-in {
+  width: 100%;
+  min-width: 0;
+  height: 26px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  padding: 0 4px;
+  font-size: 12px;
+  background: transparent;
 }
-.preview-modal-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; border-bottom: 1px solid #e2e8f0; }
-.preview-modal-body { flex: 1; min-height: 0; padding: 12px; display: flex; flex-direction: column; overflow: hidden; }
-input[type="number"]::-webkit-inner-spin-button,
-input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
-@media (max-width: 960px) {
-  .quick-entry-pane { width: 100%; border-right: 0; border-bottom: 1px solid #e2e8f0; }
+.line-in:hover, .line-in:focus {
+  border-color: var(--bd);
+  background: #fff;
+  outline: none;
 }
+.line-rm { border: 0; background: transparent; cursor: pointer; font-size: 14px; line-height: 1; }
+.qe-fold { display: block; margin: 0; }
 </style>

@@ -1,97 +1,178 @@
 <script setup lang="ts">
-import UiSelect from '../components/ui/UiSelect.vue';
 import UiDialog from '../components/ui/UiDialog.vue';
-import UiPopover from '../components/ui/UiPopover.vue';
+import AppIcon from '../components/AppIcon.vue';
 import { computed, ref, watch } from 'vue';
-import { store, actions, collectProblems } from '../store.ts';
+import { store, actions, collectProblems, type DeliveryFile } from '../store.ts';
+import { moneyCents } from '../lib/invoice-allocation.ts';
+import { formatMoney } from '../lib/format.ts';
 
 const projectDialogOpen = ref(false);
-const partitionFiles = computed(() => store.activePartitionId === 'all' ? store.files : store.files.filter(file => file.partitionId === store.activePartitionId));
+const partitionFiles = computed(() =>
+  store.activePartitionId === 'all' ? store.files : store.files.filter(file => file.partitionId === store.activePartitionId)
+);
 const supplier = ref('');
-const suppliers = computed(() => [...new Set(partitionFiles.value.map(file => file.company).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN')));
-const projectOptions = computed(() => [{value: 'all', label: '全部工地'}, ...store.partitions.map(part => ({value: part.id, label: part.name}))]);
-const supplierOptions = computed(() => [{value: '', label: '全部供应商'}, ...suppliers.value.map(name => ({value: name, label: name}))]);
+const suppliers = computed(() =>
+  [...new Set(partitionFiles.value.map(file => file.company).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN'))
+);
 watch(suppliers, values => { if (supplier.value && !values.includes(supplier.value)) supplier.value = ''; });
 watch(() => store.activePartitionId, () => { supplier.value = ''; });
-const visibleFiles = computed(() => supplier.value ? partitionFiles.value.filter(file => file.company === supplier.value) : partitionFiles.value);
+const visibleFiles = computed(() =>
+  supplier.value ? partitionFiles.value.filter(file => file.company === supplier.value) : partitionFiles.value
+);
 const problemCount = computed(() => collectProblems().total);
-const selectedFileId = ref(''), collapsed = ref(false), projectsCollapsed = ref(false);
+const selectedFileId = ref('');
+const projectsCollapsed = ref(false);
 const selectedFile = computed(() => visibleFiles.value.find(file => file.id === selectedFileId.value) || visibleFiles.value[0]);
 watch(selectedFile, file => { selectedFileId.value = file?.id || ''; });
 const pending = computed(() => store.files.filter(file => file.ocrStatus !== 'done').length);
-function status(file: import('../store.ts').DeliveryFile) {
-  if (file.rendering) return { label: '读取中', tone: 'ui-badge-neutral' };
-  if (file.ocrStatus === 'error') return { label: '识别失败', tone: 'ui-badge-danger' };
-  if (file.ocrStatus === 'running') return { label: '识别中', tone: 'ui-badge-brand' };
-  if (file.companyConflict || file.ocrPartial || file.renderError) return { label: '待核对', tone: 'ui-badge-warn' };
-  return file.ocrStatus === 'done' ? { label: '已识别', tone: 'ui-badge-ok' } : { label: '待识别', tone: 'ui-badge-neutral' };
+
+function fileStatus(file: DeliveryFile): { label: string; cls: string; dot: boolean } {
+  if (file.rendering) return { label: '读取中', cls: 'n', dot: false };
+  if (file.ocrStatus === 'error') return { label: '识别失败', cls: 'e', dot: true };
+  if (file.ocrStatus === 'running') return { label: '识别中', cls: 'a', dot: true };
+  if (file.companyConflict || file.ocrPartial || file.renderError) return { label: '待核对', cls: 'w', dot: true };
+  if (file.ocrStatus === 'done') {
+    const doc = file.docs[0];
+    const paper = moneyCents(doc?.statedTotal);
+    const sum = (doc?.items || []).reduce((acc, it) => acc + (moneyCents(it.total) ?? 0), 0);
+    if (paper !== null && sum !== paper) {
+      return { label: `差额 ¥${formatMoney(Math.abs(sum - paper) / 100)}`, cls: 'w', dot: true };
+    }
+    return { label: '平账', cls: 'o', dot: true };
+  }
+  return { label: '待识别', cls: 'n', dot: false };
 }
 </script>
 
 <template>
-  <section class="flex min-w-0 flex-col gap-2.5" aria-label="送货单整理">
-    <header v-if="!store.staging" class="ui-toolbar min-h-11 flex-wrap gap-2 py-1">
-      <h1 class="whitespace-nowrap text-sm font-semibold">送货单整理</h1>
-      <UploadZone compact />
-      <button type="button" class="ui-btn" :disabled="!pending || store.ocrBusy" @click="actions.runOcrAll">识别全部未识别（{{ pending }}）</button>
-      <button type="button" class="ui-btn" :disabled="!store.files.length || store.ocrBusy" @click="actions.stageFromStore()">重新整理</button>
-      <button type="button" class="ui-btn" aria-haspopup="dialog" @click="projectDialogOpen = true">管理工地</button>
+  <section class="v4-page fill" aria-label="送货单整理">
+    <header v-if="!store.staging" class="ph">
+      <span class="hic"><AppIcon name="delivery" :size="22" /></span>
+      <div>
+        <h1>送货单整理</h1>
+        <p>按红章核对供应商，逐单录入明细，导出按工地 / 公司归档的 PDF 与 Excel</p>
+      </div>
+      <div class="sp1"></div>
+      <div class="acts">
+        <button type="button" class="v4-btn" aria-haspopup="dialog" @click="projectDialogOpen = true">管理工地</button>
+        <button type="button" class="v4-btn" :disabled="!store.files.length || store.ocrBusy" @click="actions.stageFromStore()">重新整理</button>
+        <button type="button" class="v4-btn" :disabled="!pending || store.ocrBusy" @click="actions.runOcrAll">识别全部未识别 ({{ pending }})</button>
+        <button v-if="problemCount" type="button" class="v4-btn" style="color:var(--wn)" @click="store.problemsOpen = true">问题 ({{ problemCount }})</button>
+        <UploadZone compact />
+      </div>
       <UiDialog v-model:open="projectDialogOpen" title="管理项目分区" description="新增、重命名或移除工地分区。" width="min(420px,94vw)" show-close>
         <ProjectSidebar v-model:collapsed="projectsCollapsed" />
       </UiDialog>
-      <button v-if="problemCount" type="button" class="ui-btn text-warn" @click="store.problemsOpen = true">问题（{{ problemCount }}）</button>
-      <div class="ml-auto">
-        <UiPopover label="送货单整理帮助" position="bottom span-left" class="w-[min(370px,94vw)]">
-          <template #trigger>?</template>
-          <h2 class="mb-2 text-sm font-semibold">送货单整理</h2>
-          <ul class="list-disc grid gap-1.5 pl-4 text-xs leading-relaxed text-ink-secondary">
-            <li>选择或拖入 PDF、图片和文件夹。文件夹可在整理树中按工地与供应商整理。</li>
-            <li>按红章核对供应商，通过单据抬头选择归属工地。原图支持拖动和 Ctrl + 滚轮缩放。</li>
-            <li>勾选同公司合并后导出同工地、同供应商的合并 PDF。导出同时生成汇总 Excel。</li>
-          </ul>
-        </UiPopover>
-      </div>
     </header>
-    <p v-if="store.ocrMsg && !store.staging" class="px-1 text-xs text-ink-secondary" role="status">{{ store.ocrMsg }}</p>
+
+    <p v-if="store.ocrMsg && !store.staging" class="fs12 soft px-1" role="status">{{ store.ocrMsg }}</p>
     <DeliveryTree />
+
     <template v-if="!store.staging">
-      <div v-if="store.files.length" class="delivery-review-grid" :class="{ 'delivery-list-closed': collapsed }">
-        <aside class="ui-panel delivery-file-list flex min-h-0 flex-col overflow-hidden" aria-label="送货单文件栏">
-          <header class="ui-section-header px-2">
-            <h2 v-if="!collapsed" class="whitespace-nowrap text-xs font-semibold">送货单列表（{{ visibleFiles.length }}）</h2>
-            <button type="button" class="ui-btn-sm" :aria-label="collapsed ? '展开送货单列表' : '收起送货单列表'" :aria-expanded="!collapsed" @click="collapsed = !collapsed">{{ collapsed ? '›' : '‹' }}</button>
-          </header>
-          <template v-if="!collapsed">
-            <div class="grid grid-cols-2 gap-1.5 border-b border-line px-2 py-2">
-              <UiSelect label="筛选工地" :model-value="store.activePartitionId" :options="projectOptions" @update:model-value="value => { if (value) actions.setActivePartition(value) }" />
-              <UiSelect label="筛选供应商" :model-value="supplier" :options="supplierOptions" @update:model-value="supplier = $event ?? ''" />
+      <div v-if="store.files.length" class="dv">
+        <aside class="card queue" aria-label="送货单文件栏">
+          <div class="qh">
+            <div class="row">
+              <h3 style="font-size:14.5px;margin:0;font-weight:650">送货单</h3>
+              <span class="pill n">{{ visibleFiles.length }} 份</span>
             </div>
-            <div class="min-h-0 flex-1 overflow-auto p-1.5">
-              <button v-for="file in visibleFiles" :key="file.id" type="button" class="ui-focus grid w-full min-w-0 gap-1 rounded-md border border-transparent px-2 py-1.5 text-left hover:bg-surface"
-                :class="{ '!border-brand/30 bg-brand-soft': selectedFile?.id === file.id }" :aria-pressed="selectedFile?.id === file.id" @click="selectedFileId = file.id">
-                <strong class="min-w-0 text-xs font-semibold"><MiddleEllipsis :text="file.company || '未填写供应商'" /></strong>
-                <span class="flex min-w-0 items-center gap-1.5"><MiddleEllipsis :text="file.name" :tail="10" class="min-w-0 flex-1 text-xs text-ink-secondary" /><span :class="status(file).tone">{{ status(file).label }}</span></span>
-              </button>
-              <p v-if="!visibleFiles.length" class="px-2 py-3 text-xs text-ink-soft">没有符合筛选的文件</p>
-            </div>
-          </template>
+            <select
+              :value="store.activePartitionId"
+              class="sel"
+              style="height:34px"
+              aria-label="筛选工地"
+              @change="actions.setActivePartition(($event.target as HTMLSelectElement).value)"
+            >
+              <option value="all">全部工地</option>
+              <option v-for="part in store.partitions" :key="part.id" :value="part.id">{{ part.name }}</option>
+            </select>
+            <select v-model="supplier" class="sel" style="height:34px" aria-label="筛选供应商">
+              <option value="">全部供应商</option>
+              <option v-for="name in suppliers" :key="name" :value="name">{{ name }}</option>
+            </select>
+          </div>
+
+          <div class="qlist">
+            <button
+              v-for="file in visibleFiles"
+              :key="file.id"
+              type="button"
+              class="qi"
+              :class="{ on: selectedFile?.id === file.id }"
+              :aria-pressed="selectedFile?.id === file.id"
+              @click="selectedFileId = file.id"
+            >
+              <div class="bd">
+                <div class="t"><strong>{{ file.company || '未填写供应商' }}</strong></div>
+                <div class="m">
+                  <span class="truncate">{{ [file.docs[0]?.orderNo, file.docs[0]?.dateText].filter(Boolean).join(' · ') || file.name }}</span>
+                </div>
+                <div>
+                  <span class="pill" :class="fileStatus(file).cls">
+                    <i v-if="fileStatus(file).dot"></i>{{ fileStatus(file).label }}
+                  </span>
+                </div>
+              </div>
+            </button>
+            <p v-if="!visibleFiles.length" class="empty">没有符合筛选的文件</p>
+          </div>
         </aside>
-        <FileCard v-if="selectedFile" :key="selectedFile.id" :file="selectedFile" />
-        <div v-else class="ui-panel grid min-h-45 place-items-center text-sm text-ink-secondary">没有符合筛选的文件</div>
+
+        <div class="min-w-0 flex flex-col gap-3" style="min-height:0">
+          <FileCard v-if="selectedFile" :key="selectedFile.id" :file="selectedFile" />
+          <div v-else class="card empty" style="flex:1">没有符合筛选的文件</div>
+          <ExportPanel />
+        </div>
       </div>
-      <UploadZone v-else />
-      <ExportPanel />
+
+      <div v-else class="card cb" style="flex:1;justify-content:center">
+        <UploadZone />
+      </div>
     </template>
+
     <ProblemDialog />
   </section>
 </template>
 
 <style scoped>
-.delivery-review-grid { display:grid; grid-template-columns:235px minmax(0,1fr); gap:8px; }
-.delivery-review-grid.delivery-list-closed { grid-template-columns:48px minmax(0,1fr); }
-.delivery-file-list { max-height:max(545px,calc(100dvh - 130px)); }
-@media(max-width:760px) {
-  .delivery-review-grid,.delivery-review-grid.delivery-list-closed { grid-template-columns:minmax(0,1fr); }
-  .delivery-file-list { max-height:280px; }
+.dv {
+  display: grid;
+  grid-template-columns: 280px minmax(0, 1fr);
+  gap: var(--gap);
+  flex: 1;
+  min-height: 0;
+}
+.queue { min-height: 0; height: 100%; }
+.qh { padding: 14px 16px; border-bottom: 1px solid var(--bd2); display: flex; flex-direction: column; gap: 10px; flex: none; }
+.qlist { flex: 1; overflow: auto; padding: 10px; }
+.qi {
+  display: flex;
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  margin-bottom: 6px;
+  position: relative;
+  cursor: pointer;
+  background: transparent;
+  text-align: left;
+}
+.qi:hover { background: #f7f8fa; }
+.qi.on { background: var(--a-s); border-color: var(--a-l); }
+.qi.on::before {
+  content: "";
+  position: absolute;
+  left: -1px;
+  top: 12px;
+  bottom: 12px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--a);
+}
+.qi .bd { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.qi .t strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; color: var(--tx); }
+.qi .m { font-size: 12px; color: var(--tx3); }
+@media (max-width: 860px) {
+  .dv { grid-template-columns: 1fr; }
 }
 </style>

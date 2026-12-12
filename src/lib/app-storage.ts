@@ -83,7 +83,7 @@ export function createDiskStorage(
 }
 
 const objectKeys = new Set(['invoiceLedger.v1', 'expenseDirectory.v1', 'priceCompareManualGroups', 'expenseAssignmentBackup.v1', 'appSettings.v1', 'bookkeepingPrefs.v1', 'reimbursementTemplates.v1'])
-const arrayKeys = new Set(['paymentInvoiceLinks.v1', 'paymentRecords.v1', 'dailyJournal.v1', 'supplierDb.v1', 'invoiceLedgerTrash.v1', 'invoiceSupplements.v1', 'invoiceLedgerTrashCleanup.v1', 'deliveryPartitions.v1'])
+const arrayKeys = new Set(['paymentInvoiceLinks.v1', 'paymentRecords.v1', 'dailyJournal.v1', 'supplierDb.v1', 'invoiceLedgerTrash.v1', 'invoiceSupplements.v1', 'invoiceLedgerTrashCleanup.v1', 'deliveryPartitions.v1', 'reimbursementBatches.v1', 'reimbursementReceipts.v1'])
 
 export function validateStoredValues(values: StoredValues) {
   for (const [key, raw] of Object.entries(values)) {

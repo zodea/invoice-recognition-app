@@ -268,19 +268,19 @@ it('行内改名支持取消、去除首尾空白和区分同名档案类型', a
 it('档案页确认后才级联改名，取消保留原名称，成功反馈包含受影响记录数', async () => {
   seedReferences();
   const wrapper = mount(ExpenseDirectoryView, { global: {
-    components: { ExpenseArchiveCard },
     stubs: {
-      UiTabs: { template: `<slot :item="{value:'archives'}" />` },
       ConfirmAction: { props: ['request'], emits: ['answer'],
         template: `<div v-if="request"><span>{{ request.message }}</span><button class="accept" @click="$emit('answer', true)">确认</button><button class="decline" @click="$emit('answer', false)">取消</button></div>` },
       DirectoryRecordsDialog: true, ExpenseSummaryDetails: true, DirectoryTransfer: true, ExpenseAssignmentImport: true,
-      MiddleEllipsis: true, ExpenseAliasCard: true, UiTag: true,
+      MiddleEllipsis: true, UiTag: true,
     },
   } });
+  await wrapper.findAll('button[role="tab"]').find(b => b.text().includes('档案维护'))!.trigger('click');
+  await wrapper.findAll('.alist button.ar').find(b => b.text().includes('东区'))!.trigger('click');
   async function propose() {
-    await wrapper.get('button[aria-label="重命名档案 东区"]').trigger('click');
-    await wrapper.get('input[aria-label="重命名 东区"]').setValue('南区');
-    await wrapper.get('li form').trigger('submit');
+    const input = wrapper.findAll('label').find(l => l.text().includes('工地名称'))!.get('input');
+    await input.setValue('南区');
+    await wrapper.findAll('button').find(b => b.text().includes('保存修改'))!.trigger('click');
   }
   await propose();
   expect(wrapper.text()).toContain('将“东区”改为“南区”');
@@ -288,7 +288,7 @@ it('档案页确认后才级联改名，取消保留原名称，成功反馈包�
   expect(loadLedger().bill?.project).toBe('东区');
   await propose();
   await wrapper.get('.accept').trigger('click');
-  expect(loadLedger().bill?.project).toBe('南区');
+  await vi.waitFor(() => expect(loadLedger().bill?.project).toBe('南区'));
   expect(toastState.items.at(-1)?.message).toContain('1 张发票、1 笔付款、1 笔速记、1 家分供方');
   wrapper.unmount();
 });

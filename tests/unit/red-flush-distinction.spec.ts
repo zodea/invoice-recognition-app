@@ -198,11 +198,10 @@ describe('台账筛选、配对导航与人工复核', () => {
   it('费用汇总和明细共用已剔除的来源，并显示实际排除张数', async () => {
     invoiceStore.ledger = ledger
     const view = mount(ExpenseDirectoryView, { global:{ components:{ExpenseSummaryDetails}, stubs:{
-      UiTabs:{ template:"<div><slot :item=\"{ value:'summary' }\" /></div>" },
       ConfirmAction:true, DirectoryRecordsDialog:true, InvoiceProjectAllocationDialog:true,
       DirectoryTransfer:true, ExpenseAssignmentImport:true, MiddleEllipsis:true, UiTag:true,
-      ExpenseArchiveCard:true, ExpenseAliasCard:true,
     } } })
+    await view.findAll('button[role="tab"]').find(b => b.text().includes('费用汇总与别名'))!.trigger('click')
     expect(view.text()).toContain('已剔除红冲及作废异常发票 3 张')
     expect(view.get('tbody').text()).toContain('200.12')
     await view.get('tbody button').trigger('click')

@@ -61,6 +61,11 @@ export interface PaymentRow extends PaymentRecord, PaymentLine {
   tags?: string
   manualTotal?: boolean
   lineTotal?: InputAmount
+  voucherType?: 'payment' | 'invoice'
+  voucherSubType?: string
+  invoiceNumber?: string
+  invoiceTax?: InputAmount
+  invoiceRate?: string
   projectAllocations?: import('./invoice-domain.ts').ProjectShare[]
 }
 export interface EvidenceFields {
@@ -100,6 +105,7 @@ export interface PaymentEvidenceItem extends FileMetadata {
 export interface QuickEntrySubmission {
   draft: Partial<PaymentRow> & {kind:string, amount:InputAmount}
   evidenceCandidate: PaymentCandidate|null
+  extraEvidenceCandidates?: PaymentCandidate[]
   onSuccess:()=>void
 }
 export type PaymentExportWriter = (parts: string[], fileName: string, blob: Blob) => Promise<string>

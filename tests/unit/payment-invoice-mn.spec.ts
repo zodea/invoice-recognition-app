@@ -306,20 +306,18 @@ it('费用汇总默认实付，切换票面保留独立付款和发票，同时�
   const sources = collectExpenseSummarySources(invoiceStore.ledger, paymentStore.rows, dailyJournalStore.rows);
   expect(sources.map(source => source.key)).toEqual(['a', 'b', '独立']);
   const view = mount(ExpenseDirectoryView, { global: { stubs: { ...stubs,
-    UiTabs: { template: '<slot :item="{ value: \'summary\' }" />' },
     ExpenseSummaryDetails: { props: ['sources'], template: '<div>{{ sources[0].entry.total }} / {{ sources[0].groupedCents }}</div>' },
   } } });
   try {
-    const basis = view.get<HTMLSelectElement>('[aria-label="汇总口径"]');
-    expect(basis.element.value).toBe('paid');
-    expect(view.get('tbody').text()).toContain('¥ 110.00');
+    await button(view, '费用汇总与别名').trigger('click');
+    expect(view.get('tbody').text()).toContain('¥110.00');
     expect(view.text()).toContain('1 笔未红冲差额 · −¥20.00');
-    await basis.setValue('invoice');
-    expect(view.get('tbody').text()).toContain('¥ 130.00');
+    await button(view, '票面口径').trigger('click');
+    expect(view.get('tbody').text()).toContain('¥130.00');
     expect(invoiceStore.ledger.a?.total).toBe(100);
-    await basis.setValue('paid');
-    expect(view.get('tbody').text()).toContain('¥ 110.00');
-    await button(view, '查看明细').trigger('click');
+    await button(view, '实付口径').trigger('click');
+    expect(view.get('tbody').text()).toContain('¥110.00');
+    await button(view, '明细').trigger('click');
     expect(view.text()).toContain('100 / 8000');
   } finally { view.unmount(); }
 });

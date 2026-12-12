@@ -14,6 +14,7 @@ export interface ReimbursementReceipt {
   method: string
   note: string
   linkedPaymentIds?: string[]
+  batchIds?: string[]
   createdAt: string
 }
 type ReceiptInput = Omit<ReimbursementReceipt, 'id' | 'createdAt'>
