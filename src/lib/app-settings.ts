@@ -2,6 +2,7 @@ import { reactive, ref } from 'vue'
 import type { AppSettings } from '../types/domain.ts'
 import { appStorage } from './app-storage.ts'
 import { DEFAULT_INVOICE_TEMPLATE, GROUP_DIMENSIONS } from './invoice-export-package.ts'
+import { normalizeOcrRegionRules } from './ocr-region-rules.ts'
 
 const KEY = 'appSettings.v1'
 const TEMPLATE_KEY = 'invoiceFilenameTemplate'
@@ -20,6 +21,7 @@ function load(): Required<AppSettings> {
     invoiceFilenameTemplate: (typeof value.invoiceFilenameTemplate === 'string' && value.invoiceFilenameTemplate.trim()) || DEFAULT_INVOICE_TEMPLATE,
     majorSupplierThreshold: typeof value.majorSupplierThreshold === 'number' && Number.isFinite(value.majorSupplierThreshold) && value.majorSupplierThreshold >= 0
       ? value.majorSupplierThreshold : 5000,
+    ocrRegionRules: normalizeOcrRegionRules(value.ocrRegionRules),
   }
 }
 

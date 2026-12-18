@@ -128,17 +128,19 @@ function changeTag(event: Event) {
       <h4><span class="bar"></span>票面信息</h4>
       <div class="fg">
         <label class="f w">发票号码<input v-model="fields.number" class="in mono" /></label>
-        <label class="f">开票日期<input v-model="fields.date" class="in mono" placeholder="YYYY-MM-DD" @input="fields.dateText = ($event.target as HTMLInputElement).value" /></label>
-        <label class="f">
-          票种
-          <select :value="fields.type" class="sel" @change="changeType(($event.target as HTMLSelectElement).value)">
-            <option value="">待识别</option>
-            <option v-for="kind in kinds" :key="kind" :value="kind">{{ kind }}</option>
-          </select>
-        </label>
+        <div class="fg-date-type">
+          <label class="f">开票日期<input v-model="fields.date" class="in mono" placeholder="YYYY-MM-DD" @input="fields.dateText = ($event.target as HTMLInputElement).value" /></label>
+          <label class="f">
+            票种
+            <select :value="fields.type" class="sel" :title="fields.type" @change="changeType(($event.target as HTMLSelectElement).value)">
+              <option value="">待识别</option>
+              <option v-for="kind in kinds" :key="kind" :value="kind">{{ kind }}</option>
+            </select>
+          </label>
+        </div>
         <label class="f w">
           销售方
-          <textarea v-model="fields.seller" rows="1" class="in" style="padding-top:7px;height:auto;min-height:36px" :title="fields.seller" />
+          <textarea v-model="fields.seller" rows="2" class="in seller-input" :title="fields.seller" />
           <SupplierMatch v-model="fields.seller" @update:model-value="markEdited" />
         </label>
         <label class="f w">
@@ -225,6 +227,29 @@ function changeTag(event: Event) {
 .moneyin .cur { font-size: 18px; font-weight: 700; color: var(--tx2); }
 .trio { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .trio .in { height: 34px; }
+.fg-date-type {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: minmax(104px, 0.82fr) minmax(0, 1.38fr);
+  gap: 10px;
+}
+.sec :deep(.in),
+.sec :deep(.sel) {
+  font-size: 12px;
+  padding-left: 9px;
+  padding-right: 9px;
+}
+.sec :deep(.sel) {
+  padding-right: 24px;
+  background-position: right 6px center;
+}
+.seller-input {
+  height: auto !important;
+  min-height: 46px;
+  padding: 6px 9px !important;
+  line-height: 1.45;
+  resize: vertical;
+}
 .match { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ok); margin-top: 2px; }
 .match.w { color: var(--wn); }
 .recent { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; font-size: 12px; color: var(--tx3); }

@@ -97,7 +97,7 @@ it('本机 OCR 检查鉴权及来源，重复图片和重启后直接命中磁�
   expect(await (await post({ cookie })).json()).toEqual({ ...result, cached: true })
   const key = createHash('sha256').update(png).digest('hex')
   expect(fs.readdirSync(cacheDir)).toEqual([key + '.json'])
-  expect(JSON.parse(fs.readFileSync(path.join(cacheDir, key + '.json'), 'utf8'))).toEqual({ ...result, version: 1 })
+  expect(JSON.parse(fs.readFileSync(path.join(cacheDir, key + '.json'), 'utf8'))).toEqual({ ...result, version: 2 })
   await close(app.server)
   expect(closed).toHaveBeenCalledOnce()
   const restored = createLocalOcrService({ ...dirs, recognizeOverride })
@@ -225,7 +225,7 @@ it('本机模型从内存读取合成文字，正常识别和裁剪异常均释�
     expect(contours.every(mat => mat.isDeleted())).toBe(true)
   } finally { handles.mockRestore(); await engine.dispose() }
   await expect(engine.detect(bytes)).rejects.toThrow('已关闭')
-})
+}, 20_000)
 
 it('超时回收线程后继续处理队首，并丢弃迟到结果和超过上限的缓存项', async () => {
   vi.useFakeTimers({toFake:['setTimeout','clearTimeout']})

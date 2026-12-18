@@ -67,3 +67,5 @@ public/octest/
 /coverage/
 /test-results/
 /playwright-report/
+/ocr-models-v5/
+/src-tauri/resources/

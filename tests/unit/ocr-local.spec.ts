@@ -107,7 +107,7 @@ it('付款图片按字段完整度选择分辨率，高分辨率失败时保留�
   const rich = ['支付成功','收款人：测试商行','交易单号：TEST123']
   const retry=run(['支付'],rich)
   expect((await retry.result).fields.seller).toBe('测试商行')
-  expect(retry.recognize.mock.calls.map(call=>call[2])).toEqual([{maxEdge:1280},{maxEdge:1800}])
+  expect(retry.recognize.mock.calls.map(call=>call[2]?.maxEdge)).toEqual([1280,1800])
   expect((await run(rich,['支付']).result).pages[0]?.text).toBe(rich.join('\n'))
   const failed = await run(rich,Error('复核失败')).result
   expect(failed.pages[0]?.text).toBe(rich.join('\n'))

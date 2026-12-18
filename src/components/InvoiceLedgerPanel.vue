@@ -138,13 +138,17 @@ async function clearLedger() {
 
   <InvoiceReconciliation v-model:open="reconciliationOpen" />
   <UiModal.Root v-model="expenseImportOpen">
-    <UiModal.Content class="ui-dialog z-61 w-[min(1000px,94vw)] max-h-[84vh] p-4">
-      <header class="flex items-center justify-between gap-2">
-        <UiModal.Title class="text-base font-semibold">导入报销记录</UiModal.Title>
+    <UiModal.Content class="ui-dialog z-61 flex max-h-[84vh] w-[min(1000px,94vw)] flex-col overflow-hidden p-0">
+      <header class="shrink-0 flex items-start justify-between gap-2 border-b border-line bg-panel px-4 py-3">
+        <div>
+          <UiModal.Title class="text-base font-semibold">导入报销记录</UiModal.Title>
+          <UiModal.Description class="mt-0.5 text-xs text-ink-secondary">选择报销表，核对匹配结果后确认导入。</UiModal.Description>
+        </div>
         <button class="ui-btn" @click="expenseImportOpen = false">关闭</button>
       </header>
-      <UiModal.Description class="text-xs text-ink-secondary">选择报销表，核对匹配结果后确认导入。</UiModal.Description>
-      <ExpenseImportReview standalone />
+      <div class="min-h-0 flex-1 overflow-y-auto p-4">
+        <ExpenseImportReview standalone />
+      </div>
     </UiModal.Content>
   </UiModal.Root>
 </template>

@@ -1,3 +1,5 @@
+import type { OcrRegionRulesConfig } from '../lib/ocr-region-rules.ts'
+
 /** 旧票面的金额和数量可能是空字符串，Excel 单元格也可能是数字。 */
 export type InputAmount = string | number
 
@@ -65,6 +67,7 @@ export interface AppSettings {
   invoiceFilenameTemplate?: string
   invoiceArchiveDims?: string[]
   majorSupplierThreshold?: number
+  ocrRegionRules?: OcrRegionRulesConfig
 }
 export interface ImportedRow<T> {
   sheet: string

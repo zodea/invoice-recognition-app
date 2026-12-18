@@ -99,8 +99,8 @@ async function jumpSearch() {
 
 <template>
   <UiModal.Root :model-value="open" @update:model-value="emit('update:open', $event)">
-    <UiModal.Content class="ui-dialog w-[min(1160px,95vw)] max-h-[92dvh] bg-[#f5f7fa] shadow-pop">
-      <header class="border-b border-line bg-panel px-5 py-4">
+    <UiModal.Content class="ui-dialog flex max-h-[92dvh] w-[min(1160px,95vw)] flex-col overflow-hidden bg-[#f5f7fa] shadow-pop">
+      <header class="shrink-0 border-b border-line bg-panel px-5 py-3.5">
         <div class="flex flex-wrap items-center gap-2">
           <UiModal.Title class="min-w-0 break-words text-lg font-semibold">{{ supplier?.name || '分供方详情' }}</UiModal.Title>
           <span v-if="supplier" class="ui-badge-brand">{{ supplier.type || '分供方' }}</span>
@@ -110,13 +110,14 @@ async function jumpSearch() {
             <UiModal.Close class="ui-btn">关闭</UiModal.Close>
           </div>
         </div>
-        <dl v-if="supplier" class="summary-strip mt-5 grid grid-cols-5 lt-md:grid-cols-2 lt-sm:grid-cols-1 gap-y-3">
+      </header>
+      <div class="min-h-0 flex-1 overflow-y-auto">
+        <dl v-if="supplier" class="summary-strip border-b border-line bg-panel px-5 py-3.5 grid grid-cols-5 lt-md:grid-cols-2 lt-sm:grid-cols-1 gap-y-3">
           <div v-for="[key, label] in highlights" :key="key">
             <dt class="text-xs text-ink-soft">{{ label }}</dt><dd class="mt-1 text-[13px]">{{ supplier[key]?.trim() || '--' }}</dd>
           </div>
         </dl>
-      </header>
-      <UiTabs v-if="supplier && coop && activity && coopStats" v-model="tab" :items="tabs" label="分供方业务">
+        <UiTabs v-if="supplier && coop && activity && coopStats" v-model="tab" :items="tabs" label="分供方业务">
         <template #default="{ item }">
           <div v-if="item.value === tab" class="grid gap-3 p-3 sm:p-4">
             <SupplierProfile v-if="item.value === 'profile'" :supplier="supplier" :coop-stats="coopStats" />
@@ -197,7 +198,8 @@ async function jumpSearch() {
             </template>
           </div>
         </template>
-      </UiTabs>
+        </UiTabs>
+      </div>
       <datalist id="supplier-projects"><option v-for="p in directory.projects" :key="p" :value="p" /></datalist>
       <UiModal.Root :model-value="!!selectedInvoice" @update:model-value="value => { if (!value) invoiceKey = '' }">
         <UiModal.Content class="ui-dialog flex h-[86dvh] w-[min(1280px,94vw)] flex-col overflow-hidden">

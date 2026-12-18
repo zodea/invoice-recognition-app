@@ -531,13 +531,13 @@ function invertSelect() {
 .batch-progress::-webkit-progress-value { background: var(--a); transition: width 160ms ease-out; }
 .scan-grid {
   display: grid;
-  grid-template-columns: 300px minmax(0, 1fr) 380px;
+  grid-template-columns: clamp(248px, 22%, 280px) minmax(0, 1fr) clamp(340px, 31%, 390px);
   gap: var(--gap);
   flex: 1;
   min-height: 0;
 }
 .scan-grid.list-collapsed {
-  grid-template-columns: minmax(0, 1fr) 380px;
+  grid-template-columns: minmax(0, 1fr) clamp(340px, 31%, 390px);
 }
 .detail {
   min-height: 0;
@@ -574,7 +574,7 @@ function invertSelect() {
 }
 .dropall .kinds { display: flex; gap: 10px; justify-content: center; margin-top: 18px; }
 @media (max-width: 1200px) {
-  .scan-grid { grid-template-columns: 240px minmax(0, 1fr) 320px; }
+  .scan-grid { grid-template-columns: 236px minmax(0, 1fr) 330px; }
 }
 @media (max-width: 880px) {
   .scan-grid, .scan-grid.list-collapsed { grid-template-columns: 1fr; overflow: auto; }

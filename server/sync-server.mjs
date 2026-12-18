@@ -56,9 +56,25 @@ async function recognizeImage(req, res, service) {
     : type === 'image/webp' ? image.toString('ascii', 0, 4) === 'RIFF' && image.toString('ascii', 8, 12) === 'WEBP'
     : image[0] === 0xff && image[1] === 0xd8 && image[2] === 0xff
   requireThat(valid, '图片为空或与声明的格式不符')
+  const enhanceHeader = String(req.headers['x-ocr-enhance'] ?? 'none').trim()
+  const options = {
+    enhance: ['none', 'red_stamp_suppress', 'contrast_upscale'].includes(enhanceHeader) ? enhanceHeader : 'none',
+    autoRotate: req.headers['x-ocr-auto-rotate'] !== 'false',
+    detectFrames: req.headers['x-ocr-frames'] !== 'false',
+    ...(Number(req.headers['x-ocr-max-edge']) > 0 ? { maxEdge: Number(req.headers['x-ocr-max-edge']) } : {}),
+  }
   try {
-    const { lines, regions, engine, cached = false } = await service.recognize(image, type)
-    send(res, 200, { lines, regions, engine, cached })
+    const { lines, regions, frames, tables, rotation, provider, engine, cached = false } = await service.recognize(image, type, options)
+    send(res, 200, {
+      lines,
+      regions,
+      engine,
+      cached,
+      ...(frames !== undefined ? { frames } : {}),
+      ...(tables !== undefined ? { tables } : {}),
+      ...(rotation !== undefined ? { rotation } : {}),
+      ...(provider !== undefined ? { provider } : {}),
+    })
   } catch (error) {
     if (error.status === 503) return send(res, 503, { error: '本机服务端 OCR 引擎不可用' })
     if (error.status === 400) return send(res, 400, { error: '图片无法解码' })

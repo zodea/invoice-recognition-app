@@ -44,21 +44,26 @@ function submit() {
   <UiModal.Root :model-value="true" @update:model-value="value => { if (!value) emit('close'); }">
     
       
-      <UiModal.Content class="ui-dialog z-61 w-[min(420px,94vw)] p-4">
-        <UiModal.Title class="text-base font-semibold">{{ changingBook ? '划分账本' : changingProject ? '批量改工地' : '批量标记已报销' }}</UiModal.Title>
-        <UiModal.Description class="my-2 text-xs text-ink-secondary">
-          {{ changingBook ? '已选择 ' + entries.length + ' 张发票。' : changingProject ? '可更新 ' + eligible.length + ' 张。' + (eligible.length < entries.length ? '已有多工地分摊的 ' + (entries.length - eligible.length) + ' 张需进入详情逐张调整。' : '') : '为 ' + entries.length + ' 张所选发票登记报销日期。' }}
-        </UiModal.Description>
-        <form class="grid gap-3" @submit.prevent="submit">
-          <label v-if="changingBook" class="ui-label">目标账本<select v-model="book" class="ui-input"><option value="project">设为工程公账</option><option value="personal">设为个人报销</option></select></label>
-          <label v-else-if="changingProject" class="ui-label">目标工地<select v-model="project" class="ui-input" required><option value="">选择工地</option><option v-for="name in directory.projects" :key="name">{{ name }}</option></select></label>
-          <label v-else class="ui-label">报销日期<input v-model="date" class="ui-input" type="date" required /></label>
-          <p v-if="message" class="text-xs text-danger" role="alert">{{ message }}</p>
-          <footer class="flex justify-end gap-2">
-            <UiModal.Close class="ui-btn">取消</UiModal.Close>
-            <button type="submit" class="ui-btn-primary" :disabled="invoiceStore.savingIntake || (changingProject ? !project || !eligible.length : !changingBook && !date)">确认</button>
-          </footer>
-        </form>
+      <UiModal.Content class="ui-dialog z-61 flex max-h-[88dvh] w-[min(420px,94vw)] flex-col overflow-hidden p-0">
+        <header class="shrink-0 flex items-center justify-between gap-2 border-b border-line bg-panel px-4 py-3">
+          <UiModal.Title class="text-base font-semibold">{{ changingBook ? '划分账本' : changingProject ? '批量改工地' : '批量标记已报销' }}</UiModal.Title>
+          <UiModal.Close class="ui-btn-sm">关闭</UiModal.Close>
+        </header>
+        <div class="min-h-0 flex-1 overflow-y-auto p-4">
+          <UiModal.Description class="mb-3 mt-0 text-xs text-ink-secondary">
+            {{ changingBook ? '已选择 ' + entries.length + ' 张发票。' : changingProject ? '可更新 ' + eligible.length + ' 张。' + (eligible.length < entries.length ? '已有多工地分摊的 ' + (entries.length - eligible.length) + ' 张需进入详情逐张调整。' : '') : '为 ' + entries.length + ' 张所选发票登记报销日期。' }}
+          </UiModal.Description>
+          <form class="grid gap-3" @submit.prevent="submit">
+            <label v-if="changingBook" class="ui-label">目标账本<select v-model="book" class="ui-input"><option value="project">设为工程公账</option><option value="personal">设为个人报销</option></select></label>
+            <label v-else-if="changingProject" class="ui-label">目标工地<select v-model="project" class="ui-input" required><option value="">选择工地</option><option v-for="name in directory.projects" :key="name">{{ name }}</option></select></label>
+            <label v-else class="ui-label">报销日期<input v-model="date" class="ui-input" type="date" required /></label>
+            <p v-if="message" class="text-xs text-danger" role="alert">{{ message }}</p>
+            <footer class="flex justify-end gap-2">
+              <UiModal.Close class="ui-btn">取消</UiModal.Close>
+              <button type="submit" class="ui-btn-primary" :disabled="invoiceStore.savingIntake || (changingProject ? !project || !eligible.length : !changingBook && !date)">确认</button>
+            </footer>
+          </form>
+        </div>
       </UiModal.Content>
     
   </UiModal.Root>

@@ -2,9 +2,12 @@
 import type { CurrentInvoice, WorkspaceStatus } from '../lib/invoice-ui-types.ts';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import AppIcon from './AppIcon.vue';
+import OcrInteractiveOverlay from './OcrInteractiveOverlay.vue';
+import OcrZoneTemplateEditor from './OcrZoneTemplateEditor.vue';
 import { invoiceActions, invoiceStore } from '../invoiceStore.ts';
 import { directory, saveDirectory } from '../lib/expense-directory.ts';
 import { downloadBytes } from '../lib/file-utils.ts';
+import { recognizePageRegion, type OcrRegion } from '../lib/ocr.ts';
 import { toast } from '../lib/toast.ts';
 
 const props = defineProps<{ invoice?: CurrentInvoice | null; status?: WorkspaceStatus; empty?: boolean }>();
@@ -17,18 +20,94 @@ const emit = defineEmits<{
 const page = ref(0);
 const zoomPercent = ref(100);
 const showRegions = ref(false);
+const zoneEditorOpen = ref(false);
+const editingZoneId = ref<string | null>(null);
+const cropMode = ref(false);
+const cropBusy = ref(false);
+const cropResult = ref<{ text: string; score?: number } | null>(null);
 const showText = ref(false);
 const showMinimap = ref(true);
 const menuOpen = ref(false);
 const menuRef = ref<HTMLElement | null>(null);
 
 const pages = computed(() => props.invoice?.renderedPages || []);
+const batchSamples = computed(() =>
+  (invoiceStore.invoices || [])
+    .filter(item => Array.isArray(item.recognitionRegions) && item.recognitionRegions.length > 0)
+    .slice(0, 30)
+    .map(item => ({
+      id: item.id,
+      title: item.name,
+      imageSrc: item.renderedPages?.[0] || null,
+      regions: item.recognitionRegions,
+    }))
+);
+const lowConfCount = computed(() =>
+  ((props.invoice?.recognitionRegions || []) as OcrRegion[])
+    .filter(r => (r.page ?? 0) === page.value && Boolean(r.lowConfidence || (r.score != null && r.score < 0.85)))
+    .length
+);
+
 watch(() => props.invoice?.id, () => {
   page.value = 0;
   showRegions.value = false;
+  cropMode.value = false;
+  cropResult.value = null;
   showText.value = false;
   menuOpen.value = false;
 });
+watch(page, () => {
+  cropMode.value = false;
+  cropResult.value = null;
+});
+
+function openZoneEditor(zoneId?: string) {
+  editingZoneId.value = zoneId || null;
+  zoneEditorOpen.value = true;
+}
+
+function handleCopyOcrText(text: string) {
+  toast('已复制：' + (text.length > 36 ? text.slice(0, 36) + '…' : text));
+}
+
+function copyCropText() {
+  const text = cropResult.value?.text?.trim();
+  if (!text) return;
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    void navigator.clipboard.writeText(text).catch(() => {});
+  }
+  handleCopyOcrText(text);
+}
+
+async function handleCropRecognize(crop: { x: number; y: number; width: number; height: number }) {
+  const dataUrl = pages.value[page.value];
+  if (!dataUrl || cropBusy.value) return;
+  cropBusy.value = true;
+  cropMode.value = false;
+  cropResult.value = null;
+  try {
+    let hits: OcrRegion[] = [];
+    const lines = await recognizePageRegion(
+      { dataUrl, pageIndex: page.value },
+      crop,
+      regions => { hits = regions; },
+      { enhance: 'red_stamp_suppress' }
+    );
+    const text = lines.join(' ').trim();
+    const score = hits.length ? Math.round(hits.reduce((s, r) => s + (r.score ?? 1), 0) / hits.length * 100) : undefined;
+    cropResult.value = { text: text || '（框选区域未识别到文字）', score };
+    if (text) {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(text).catch(() => {});
+      }
+      toast('框选识别已复制：' + (text.length > 30 ? text.slice(0, 30) + '…' : text));
+    }
+  } catch (error) {
+    cropResult.value = { text: '框选识别失败：' + (error instanceof Error ? error.message : String(error)) };
+  } finally {
+    cropBusy.value = false;
+  }
+}
 watch(() => pages.value.length, count => {
   if (page.value >= count) page.value = Math.max(0, count - 1);
 });
@@ -75,20 +154,20 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocClick));
     :reset-zoom-key="invoice?.id"
     :reset-key="page + ':' + (invoice?.rotation || 0)"
     class="card viewer rel invoice-document"
-    page-class="grid grid-cols-[minmax(0,1fr)] [&>*]:[grid-area:1/1] [&>*]:min-w-0"
+    page-class="relative"
     canvas-class="v4-doc-canvas"
     label="票面预览，按住拖动平移，使用工具栏缩放"
   >
     <template #toolbar="{ changeZoom, resetZoom }">
-      <div class="ch" style="padding:12px 16px">
-        <div style="min-width:0">
+      <div class="ch preview-header">
+        <div class="preview-title">
           <h3>原件预览</h3>
           <small v-if="invoice">
-            <MiddleEllipsis :text="invoice.name" :tail="14" /> · {{ pages.length ? `${page + 1}/${pages.length}` : '0/0' }} 页
+            <MiddleEllipsis :text="invoice.name" :tail="12" /> · {{ pages.length ? `${page + 1}/${pages.length}` : '0/0' }} 页
           </small>
         </div>
-        <span class="sp1"></span>
-        <div v-if="invoice" class="tgrp" role="group" aria-label="预览与识别操作">
+        <div v-if="invoice" class="preview-tools">
+          <div class="tgrp" role="group" aria-label="预览与识别操作">
           <button
             type="button"
             :disabled="invoice.rendering || invoiceStore.busy || invoice.status === 'running'"
@@ -117,13 +196,24 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocClick));
             :class="{ on: showRegions }"
             :disabled="invoice.status !== 'done'"
             :aria-pressed="showRegions"
+            :title="lowConfCount ? `显示文字框与图框（当前页 ${lowConfCount} 处低置信度待核）` : '显示识别文字框与图框（点击文字框可复制）'"
             @click="showRegions = !showRegions"
           >
-            <AppIcon name="frame" :size="15" />区域
+            <AppIcon name="frame" :size="15" />区域<span v-if="lowConfCount" class="ocr-low-pill">{{ lowConfCount }}待核</span>
+          </button>
+          <button
+            type="button"
+            :class="{ on: cropMode }"
+            :disabled="!pages[page] || cropBusy"
+            :aria-pressed="cropMode"
+            title="在票面上拖动框选区域，自动去红章高清重识并复制"
+            @click="cropMode = !cropMode"
+          >
+            <AppIcon name="scan" :size="15" />{{ cropBusy ? '重识中…' : cropMode ? '取消框选' : '框选重识' }}
           </button>
         </div>
 
-        <div v-if="invoice" ref="menuRef" class="rel">
+        <div ref="menuRef" class="rel">
           <button
             type="button"
             class="v4-btn s ico"
@@ -155,6 +245,9 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocClick));
               <AppIcon name="scan" :size="16" />补扫剩余页面（{{ invoice.lastRecognition.remainingPages.length }}）
             </button>
             <div class="sep"></div>
+            <button type="button" class="mi2" role="menuitem" @click="openZoneEditor(); menuOpen = false">
+              <AppIcon name="frame" :size="16" />可视化版式框选规范…
+            </button>
             <button type="button" class="mi2" role="menuitem" @click="saveOriginalFile">
               <AppIcon name="download" :size="16" />另存原件
             </button>
@@ -163,6 +256,7 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocClick));
               <AppIcon name="trash" :size="16" />从本批移除<small>Del</small>
             </button>
           </div>
+        </div>
         </div>
       </div>
 
@@ -184,6 +278,16 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocClick));
         <pre>{{ invoice.rawText }}</pre>
       </section>
 
+      <div v-if="cropMode || cropBusy || cropResult" class="ocr-crop-bar" role="status">
+        <span v-if="cropMode" class="fs12">在下方原图按住左键拖拽框选要局部去红章重识的区域…</span>
+        <span v-else-if="cropBusy" class="fs12">正在对框选区域执行去红章高清识别…</span>
+        <template v-else-if="cropResult">
+          <span class="fs12 ocr-crop-text"><b>框选结果</b><template v-if="cropResult.score != null">（{{ cropResult.score }}%）</template>：{{ cropResult.text }}</span>
+          <button type="button" class="v4-btn s" @click="copyCropText">复制</button>
+          <button type="button" class="v4-btn s" @click="cropResult = null">关闭</button>
+        </template>
+      </div>
+
       <!-- 悬浮缩放与翻页栏 -->
       <div v-if="invoice && pages.length" class="floatbar">
         <button type="button" aria-label="缩小" @click="changeZoom(-25)">−</button>
@@ -195,31 +299,41 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocClick));
           <AppIcon name="minimap" :size="15" />
         </button>
         <span class="dv"></span>
-        <button type="button" :disabled="page === 0" aria-label="上一页" @click="page--"><AppIcon name="left" :size="15" /></button>
-        <span class="mono fs12 px-1">{{ page + 1 }} / {{ pages.length }}</span>
-        <button type="button" :disabled="page >= pages.length - 1" aria-label="下一页" @click="page++"><AppIcon name="right" :size="15" /></button>
+        <button type="button" :disabled="page === 0" aria-label="上一页" @click="page--"><AppIcon name="left" :size="14" /></button>
+        <span class="mono floatbar-page">{{ page + 1 }} / {{ pages.length }}</span>
+        <button type="button" :disabled="page >= pages.length - 1" aria-label="下一页" @click="page++"><AppIcon name="right" :size="14" /></button>
       </div>
     </template>
 
     <template v-if="invoice" #default>
-      <DocumentImage
-        :file="invoice.blob"
-        :name="invoice.name"
-        :src="pages[page]"
-        :page-number="page + 1"
-        :rotation="invoice.rotation"
-        style="width:100%"
-        :alt="`发票预览：${invoice.name}，第 ${page + 1} 页`"
-        draggable="false"
-        @dragstart.prevent
-      />
-      <RecognitionOverlay
-        v-if="showRegions"
-        :fields="{ ...invoice.fields }"
-        :regions="invoice.recognitionRegions"
-        :page="page"
-        :rotation="invoice.rotation"
-      />
+      <div class="ocr-stage">
+        <DocumentImage
+          :file="invoice.blob"
+          :name="invoice.name"
+          :src="pages[page]"
+          :page-number="page + 1"
+          :rotation="invoice.rotation"
+          style="width:100%"
+          :alt="`发票预览：${invoice.name}，第 ${page + 1} 页`"
+          draggable="false"
+          @dragstart.prevent
+        />
+        <OcrInteractiveOverlay
+          v-if="showRegions || cropMode"
+          :fields="{ ...invoice.fields }"
+          :regions="invoice.recognitionRegions"
+          :frames="invoice.recognitionFrames"
+          :page="page"
+          :rotation="invoice.rotation"
+          :show-text-boxes="showRegions"
+          :show-frames="showRegions"
+          :crop-mode="cropMode"
+          doc-kind="invoice"
+          @copy="handleCopyOcrText"
+          @crop-recognize="handleCropRecognize"
+          @edit-zone="openZoneEditor"
+        />
+      </div>
     </template>
 
     <template #empty>
@@ -229,6 +343,16 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocClick));
       </div>
     </template>
   </UiDocumentViewport>
+  <OcrZoneTemplateEditor
+    v-model:open="zoneEditorOpen"
+    :sample-image-src="pages[page] || null"
+    :sample-regions="invoice?.recognitionRegions || []"
+    :sample-title="invoice?.name"
+    :batch-samples="batchSamples"
+    :initial-zone-id="editingZoneId"
+    initial-doc-kind="invoice"
+    @saved="showRegions = true"
+  />
 </template>
 
 <style scoped>
@@ -237,6 +361,90 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocClick));
   height: 100%;
   display: flex;
   flex-direction: column;
+}
+.preview-header {
+  flex-wrap: wrap;
+  row-gap: 8px;
+  column-gap: 8px;
+  padding: 10px 14px;
+  align-items: center;
+}
+.preview-title {
+  min-width: 112px;
+  flex: 1 1 130px;
+}
+.preview-title h3 {
+  font-size: 13.5px;
+}
+.preview-title small {
+  display: block;
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.preview-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+.preview-tools :deep(.tgrp) {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+.preview-tools :deep(.tgrp button) {
+  height: 27px;
+  padding: 0 7px;
+  gap: 4px;
+  font-size: 11.5px;
+}
+.ocr-stage {
+  position: relative;
+  display: block;
+  width: 100%;
+}
+.floatbar {
+  white-space: nowrap;
+  max-width: calc(100% - 16px);
+}
+.floatbar button {
+  min-width: 26px;
+  height: 28px;
+  padding: 0 7px;
+  font-size: 12px;
+}
+.floatbar-page {
+  white-space: nowrap;
+  flex-shrink: 0;
+  padding: 0 4px;
+  font-size: 11.5px;
+}
+.ocr-low-pill {
+  margin-left: 4px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #fef3c7;
+  color: #b45309;
+  font-size: 11px;
+  font-weight: 600;
+}
+.ocr-crop-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 16px 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid #c7d2fe;
+  background: #eef2ff;
+  color: #1e1b4b;
+}
+.ocr-crop-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .v4-banner {
   display: flex;
@@ -264,7 +472,9 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocClick));
 }
 :deep(.v4-doc-canvas img) {
   display: block;
-  margin: auto;
+  width: 100%;
+  height: auto;
+  margin: 0;
   background: #fff;
   box-shadow: 0 10px 30px -10px #0f172a40, 0 2px 6px #0f172a14;
 }

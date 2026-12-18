@@ -665,6 +665,7 @@ pub fn setup(app: &tauri::AppHandle) {
         } else {
             directory.join("数据")
         };
+        crate::local_ocr::set_data_dir(root.clone());
         DiskStore::open(root)
     })();
     app.manage(LocalData(Mutex::new(result)));

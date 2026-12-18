@@ -111,33 +111,35 @@ const progressLabel = (invoiced: number, pct: number) => invoiced > 0 ? pct + '%
     </section>
 
     <UiModal.Root :model-value="!!detail" @update:model-value="value => { if (!value) closeDetail() }">
-      <UiModal.Content class="ui-dialog max-h-[88dvh] w-[min(860px,94vw)] p-5">
+      <UiModal.Content class="ui-dialog flex max-h-[88dvh] w-[min(860px,94vw)] flex-col overflow-hidden p-0">
         <template v-if="detail">
-          <header class="mb-4 flex items-start justify-between gap-3">
+          <header class="shrink-0 flex items-start justify-between gap-3 border-b border-line bg-panel px-5 py-4">
             <div><UiModal.Title class="text-base font-semibold">{{ detail.supplier }} · 对账明细</UiModal.Title>
               <UiModal.Description class="mt-1 text-xs text-ink-soft">{{ selected?.project }} · 金额按本工地分摊</UiModal.Description>
             </div>
             <UiModal.Close class="ui-btn">关闭</UiModal.Close>
           </header>
-          <h3 class="mb-2 text-sm font-semibold">发票 <small class="text-ink-soft">{{ detail.invoiceCount }} 张</small></h3>
-          <div class="overflow-x-auto">
-            <table class="recon-table detail-table" aria-label="本工地发票">
-              <thead><tr><th>发票号码</th><th>开票日期</th><th>本工地开票</th><th>已核销</th></tr></thead>
-              <tbody><tr v-for="row in detail.invoices" :key="row.key">
-                <th scope="row"><button type="button" class="ui-focus text-brand" @click="invoiceKey = row.key">{{ row.entry.number || row.key }}</button></th>
-                <td>{{ row.entry.date || '--' }}</td><td>{{ formatMoney(row.invoiced) }}</td><td>{{ formatMoney(row.paid) }}</td>
-              </tr><tr v-if="!detail.invoiceCount"><td colspan="4">暂无发票</td></tr></tbody>
-            </table>
-          </div>
-          <h3 class="mb-2 mt-5 text-sm font-semibold">付款 <small class="text-ink-soft">{{ detail.paymentCount }} 笔</small></h3>
-          <div class="overflow-x-auto">
-            <table class="recon-table detail-table" aria-label="本工地付款">
-              <thead><tr><th>收款方</th><th>付款日期</th><th>用途 / 备注</th><th>流水金额</th><th>归入本工地</th></tr></thead>
-              <tbody><tr v-for="{ payment, paid } in detail.payments" :key="payment.id">
-                <th scope="row">{{ payment.seller || '--' }}</th><td>{{ payment.date || '--' }}</td><td>{{ payment.purpose || payment.note || '--' }}</td>
-                <td>{{ formatMoney(payment.total) }}</td><td>{{ formatMoney(paid) }}</td>
-              </tr><tr v-if="!detail.paymentCount"><td colspan="5">暂无付款</td></tr></tbody>
-            </table>
+          <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+            <h3 class="mb-2 text-sm font-semibold">发票 <small class="text-ink-soft">{{ detail.invoiceCount }} 张</small></h3>
+            <div class="overflow-x-auto">
+              <table class="recon-table detail-table" aria-label="本工地发票">
+                <thead><tr><th>发票号码</th><th>开票日期</th><th>本工地开票</th><th>已核销</th></tr></thead>
+                <tbody><tr v-for="row in detail.invoices" :key="row.key">
+                  <th scope="row"><button type="button" class="ui-focus text-brand" @click="invoiceKey = row.key">{{ row.entry.number || row.key }}</button></th>
+                  <td>{{ row.entry.date || '--' }}</td><td>{{ formatMoney(row.invoiced) }}</td><td>{{ formatMoney(row.paid) }}</td>
+                </tr><tr v-if="!detail.invoiceCount"><td colspan="4">暂无发票</td></tr></tbody>
+              </table>
+            </div>
+            <h3 class="mb-2 mt-5 text-sm font-semibold">付款 <small class="text-ink-soft">{{ detail.paymentCount }} 笔</small></h3>
+            <div class="overflow-x-auto">
+              <table class="recon-table detail-table" aria-label="本工地付款">
+                <thead><tr><th>收款方</th><th>付款日期</th><th>用途 / 备注</th><th>流水金额</th><th>归入本工地</th></tr></thead>
+                <tbody><tr v-for="{ payment, paid } in detail.payments" :key="payment.id">
+                  <th scope="row">{{ payment.seller || '--' }}</th><td>{{ payment.date || '--' }}</td><td>{{ payment.purpose || payment.note || '--' }}</td>
+                  <td>{{ formatMoney(payment.total) }}</td><td>{{ formatMoney(paid) }}</td>
+                </tr><tr v-if="!detail.paymentCount"><td colspan="5">暂无付款</td></tr></tbody>
+              </table>
+            </div>
           </div>
           <UiModal.Root :model-value="!!invoice" @update:model-value="value => { if (!value) invoiceKey = '' }">
             <UiModal.Content class="ui-dialog flex h-[86dvh] w-[min(1280px,94vw)] flex-col overflow-hidden">

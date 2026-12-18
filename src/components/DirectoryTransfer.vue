@@ -46,17 +46,19 @@ async function download() {
 <template>
   <UiModal.Root :model-value="open" @update:model-value="toggle">
     <UiModal.Activator :class="compact ? 'ui-btn' : 'btn'">导入基础档案</UiModal.Activator>
-    <UiModal.Content class="file-import-dialog">
-      <header><UiModal.Title>导入基础档案</UiModal.Title><UiModal.Close class="btn">关闭</UiModal.Close></header>
-      <UiModal.Description>使用本页导出的 Excel，可只保留需要导入的工作表。</UiModal.Description>
-      <FileDropInput :disabled="busy" @files="read" />
-      <p v-if="filename">{{ filename }}</p>
-      <p v-if="message" role="alert">{{ message }}</p>
-      <template v-if="plan">
-        <dl class="directory-counts"><template v-for="(label, key) in labels" :key="key"><dt>{{ label }}</dt><dd>{{ plan.counts[key] }}</dd></template></dl>
-        <p>同名有效档案优先保留。导入的有效档案如在本机回收站，将恢复使用。</p>
-        <button type="button" class="btn-primary" :disabled="busy || !plan.changed" @click="confirm">确认合并 {{ plan.changed }} 项</button>
-      </template>
+    <UiModal.Content class="file-import-dialog flex max-h-[86dvh] flex-col overflow-hidden">
+      <header class="shrink-0 flex items-center justify-between gap-2 pb-2.5 border-b border-line"><UiModal.Title>导入基础档案</UiModal.Title><UiModal.Close class="btn">关闭</UiModal.Close></header>
+      <div class="min-h-0 flex-1 overflow-y-auto pt-2.5 flex flex-col gap-2.5">
+        <UiModal.Description>使用本页导出的 Excel，可只保留需要导入的工作表。</UiModal.Description>
+        <FileDropInput :disabled="busy" @files="read" />
+        <p v-if="filename">{{ filename }}</p>
+        <p v-if="message" role="alert">{{ message }}</p>
+        <template v-if="plan">
+          <dl class="directory-counts"><template v-for="(label, key) in labels" :key="key"><dt>{{ label }}</dt><dd>{{ plan.counts[key] }}</dd></template></dl>
+          <p>同名有效档案优先保留。导入的有效档案如在本机回收站，将恢复使用。</p>
+          <button type="button" class="btn-primary self-start" :disabled="busy || !plan.changed" @click="confirm">确认合并 {{ plan.changed }} 项</button>
+        </template>
+      </div>
     </UiModal.Content>
   </UiModal.Root>
   <button type="button" :class="compact ? 'ui-btn' : 'btn'" @click="download">导出基础档案</button>

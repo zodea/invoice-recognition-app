@@ -88,11 +88,11 @@ onBeforeUnmount(() => { active.value = false; disconnect(); });
 </template>
 
 <style scoped>
-.preview-minimap { grid-area:1/1;place-self:end;margin:12px; z-index: 3; padding: 6px; border: 1px solid #cbd5e1; border-radius: 7px; background: #fffffff2; box-shadow: 0 2px 10px #0f172a24; }
-.minimap-heading { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 4px; font-size: 11px; color: #334155; }
+.preview-minimap { grid-area:1/1;place-self:end;margin:8px 10px 54px; z-index: 3; padding: 5px; max-width: 126px; border: 1px solid #cbd5e1; border-radius: 7px; background: #fffffff2; box-shadow: 0 2px 10px #0f172a24; }
+.minimap-heading { display: flex; justify-content: space-between; gap: 6px; margin-bottom: 3px; font-size: 10.5px; color: #334155; white-space: nowrap; }
 .minimap-heading small { color: #2563eb; font-size: 10px; }
-.minimap-map { display:grid; margin: auto; padding: 0; border: 0; background: white; cursor: crosshair; touch-action: none; }
-.minimap-map img { display: block; max-width: 128px; max-height: 100px; width: auto; height: auto; user-select: none; -webkit-user-drag: none; }
-.minimap-map>*{grid-area:1/1}.minimap-frame{width:100%;height:100%;min-width:0;min-height:0;fill:#2563eb1a;stroke:#2563eb;stroke-width:2px;pointer-events:none}
+.minimap-map { position: relative; display: inline-block; line-height: 0; margin: 0 auto; padding: 0; border: 0; background: white; cursor: crosshair; touch-action: none; }
+.minimap-map img { display: block; max-width: 112px; max-height: 76px; width: auto; height: auto; user-select: none; -webkit-user-drag: none; }
+.minimap-frame { position: absolute; inset: 0; width: 100%; height: 100%; fill: #2563eb1a; stroke: #2563eb; stroke-width: 2px; pointer-events: none; }
 .minimap-map:focus-visible { outline: 2px solid #2563eb; outline-offset: 3px; }
 </style>

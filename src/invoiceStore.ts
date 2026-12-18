@@ -23,6 +23,8 @@ import { deleteUnusedLedgerAttachments } from './lib/ledger-attachments.ts';
 import { ledgerTrashKey, loadLedgerTrash, readLedgerTrashForChange, moveLedgerToTrash, restoreLedgerFromTrash, persistLedgerTransition } from './lib/ledger-trash.ts';
 import { normalizeBuyerName } from './lib/invoice-buyer-check.ts';
 import { invoiceProblems } from "./lib/invoice-review.ts";
+import { findLowConfidenceInvoiceFields, recheckSuspectRegions } from './lib/ocr-confidence-guard.ts';
+import type { OcrFrame, OcrRegion, OcrTable } from './lib/ocr.ts';
 import { computed, reactive, markRaw, watch } from "vue";
 import { rotateImageUrl, imgNaturalSize } from './lib/image-utils.ts';
 import { basePrintRotation, planSlots, resolvePageRotation } from './lib/print-layout.ts';
@@ -52,12 +54,14 @@ type TextRegion = ReturnType<typeof ocrTextRegions>[number]
 type PageImage = { canvas?: HTMLCanvasElement, dataUrl: string, width?: number, height?: number, pageIndex?: number }
 interface Recognition {
   rawText: string, parsedFields: InvoiceFact, regions: TextRegion[], remainingPages?: number[],
+  frames?: (OcrFrame & { page?: number })[], tables?: (OcrTable & { page?: number })[],
   note?: string, cacheable?: boolean, pageCount?: number, isTextPdf?: boolean, textGarbled?: boolean,
   firstPageSize?: { width: number; height: number }
 }
 export interface CurrentInvoice extends InvoiceDocument {
   pageRotations?: Record<number, number>, pageDims?: { w: number; h: number }[],
   blob: File, kind: string, pages: PageImage[], renderedPages: (string | null)[], recognitionRegions: TextRegion[],
+  recognitionFrames?: (OcrFrame & { page?: number })[], recognitionTables?: (OcrTable & { page?: number })[],
   status: string, note: string, error: string, previewStatus: string, rotation: number, pageCount: number,
   rendering: boolean, rotationTouched: boolean, rotationAuto: boolean, textGarbled: boolean, isTextPdf: boolean,
   sha256: string, sourcePath: string, sha256Short: string, rawText: string, systemNote: string,
@@ -446,6 +450,27 @@ function refreshHistory() {
   for (const inv of invoiceStore.invoices) applyHistoryToInvoice(inv);
 }
 
+async function guardInvoiceConfidence(result: Recognition, page: PageImage | undefined) {
+  if (!page || !result.regions?.length) return;
+  const suspects = findLowConfidenceInvoiceFields(result.parsedFields as Record<string, unknown>, result.regions as OcrRegion[], page.pageIndex ?? 0);
+  if (!suspects.length) return;
+  const recheck = await recheckSuspectRegions([page], suspects, ocr.recognizePageRegion);
+  if (recheck.retriedLines.length) {
+    const { parseInvoice } = await import('./lib/invoice-parse.ts');
+    const reparsed = parseInvoice([result.rawText, ...recheck.retriedLines].join('\n'));
+    const cur = result.parsedFields;
+    for (const k of ['number', 'date', 'buyer', 'seller', 'amount', 'tax', 'total'] as const) {
+      if ((cur[k] === '' || cur[k] == null) && reparsed[k] !== '' && reparsed[k] != null) {
+        (cur as Record<string, unknown>)[k] = reparsed[k];
+      }
+    }
+  }
+  if (recheck.warnings.length) {
+    const warnText = recheck.warnings.join('；');
+    result.note = result.note ? `${result.note}；${warnText}` : warnText;
+  }
+}
+
 async function recoverHeader(inv: CurrentInvoice, result: Recognition, page: PageImage | undefined, trackRegions: boolean) {
   if (!page || !shouldRetryMedicalNumber(result.parsedFields, inv.name)) return;
   let originalUrl;
@@ -494,6 +519,12 @@ async function scanPdf(inv: CurrentInvoice, previous: Recognition | null | undef
           invoiceStore.msg = '识别第 ' + number + '/' + inv.pageCount + ' 页…';
           const lines = await ocr.recognizePages([readablePage], undefined, {
             onPageRegions: page.owned ? regions => result.regions.push(...regions) : undefined,
+            onPageLayout: page.owned ? meta => {
+              result.frames ??= [];
+              result.tables ??= [];
+              result.frames.push(...meta.frames.map(frame => ({ ...frame, page: meta.page })));
+              result.tables.push(...meta.tables.map(table => ({ ...table, page: meta.page })));
+            } : undefined,
           });
           result.rawText = [result.rawText, ...lines].filter(Boolean).join('\n');
           result.parsedFields = parseInvoice(result.rawText);
@@ -574,11 +605,20 @@ async function readRecognition(inv: CurrentInvoice, { force, remaining, deferNam
     }
   } else {
     const regions: TextRegion[] = [];
-    const lines = await ocr.recognizePages(inv.pages, undefined, { onPageRegions: hits => regions.push(...hits) });
+    const frames: (OcrFrame & { page?: number })[] = [];
+    const tables: (OcrTable & { page?: number })[] = [];
+    const lines = await ocr.recognizePages(inv.pages, undefined, {
+      onPageRegions: hits => regions.push(...hits),
+      onPageLayout: meta => {
+        frames.push(...meta.frames.map(frame => ({ ...frame, page: meta.page })));
+        tables.push(...meta.tables.map(table => ({ ...table, page: meta.page })));
+      },
+    });
     const rawText = lines.join('\n');
-    result = { rawText, regions, parsedFields: parseInvoice(rawText) };
+    result = { rawText, regions, frames, tables, parsedFields: parseInvoice(rawText) };
     await recoverHeader(inv, result, inv.pages[0], true);
-    if (result.parsedFields.docType === '医疗票据') result.note = '医疗票据 OCR 识别，请重点核对';
+    await guardInvoiceConfidence(result, inv.pages[0]);
+    if (result.parsedFields.docType === '医疗票据') result.note = result.note ? `${result.note}；医疗票据 OCR 识别，请重点核对` : '医疗票据 OCR 识别，请重点核对';
   }
   if (isPdf(inv)) Object.assign(result, { pageCount: inv.pageCount, isTextPdf: inv.isTextPdf, textGarbled: inv.textGarbled,
     firstPageSize: probeSize ?? inv.lastRecognition?.firstPageSize });
@@ -600,6 +640,8 @@ function applyRecognition(inv: CurrentInvoice, result: Recognition) {
   inv.lastRecognition = markRaw(result);
   inv.rawText = result.rawText;
   inv.recognitionRegions = markRaw(result.regions || []);
+  inv.recognitionFrames = markRaw(result.frames || []);
+  inv.recognitionTables = markRaw(result.tables || []);
   inv.systemNote = [result.note, filled.length && '已按文件名补录，需复核'].filter(Boolean).join('；');
 }
 
@@ -716,6 +758,8 @@ export const invoiceActions = {
         kind: /\.pdf$/i.test(file.name) ? "pdf" : "image",
         pages: [],
         recognitionRegions: [],
+        recognitionFrames: [],
+        recognitionTables: [],
         renderedPages: [], // 左侧打印预览用的真实页图（异步填充）
         previewStatus: "idle",
         rotation: 0, // 顺时针旋转角度 0/90/180/270，预览与打印一致

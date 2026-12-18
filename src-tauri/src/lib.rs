@@ -4,6 +4,7 @@ use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 mod local_data;
 mod file_intake;
+mod local_ocr;
 
 fn clean_path_part(value: &str, fallback: &str) -> String {
     let cleaned = value
@@ -374,7 +375,9 @@ pub fn run() {
             open_external,
             vl_submit_file,
             vl_get_json,
-            vl_get_text
+            vl_get_text,
+            local_ocr::local_ocr_status,
+            local_ocr::local_ocr_recognize
         ])
         .manage(file_intake::Intake::default())
         .run(tauri::generate_context!())

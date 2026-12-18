@@ -1,12 +1,9 @@
 import { expect, test } from './browser'
 
-test('设置、基础档案和分供方弹窗可以通过键盘关闭，并保存、恢复同一档案',async({page})=>{
+test('设置页、基础档案和分供方弹窗可以正常切换与关闭，并保存、恢复同一档案',async({page})=>{
   await page.goto('/')
-  await page.getByRole('button',{name:'设置',exact:true}).click()
-  const settings=page.getByRole('dialog',{name:'设置',exact:true})
-  await expect(settings).toBeVisible()
-  await page.keyboard.press('Escape')
-  await expect(settings).toHaveCount(0)
+  await page.getByRole('tab',{name:'设置',exact:true}).click()
+  await expect(page.getByRole('heading',{name:'系统设置'})).toBeVisible()
   await page.getByRole('tab',{name:'费用汇总与档案'}).click()
   await page.getByRole('tab',{name:'档案维护'}).click()
   await page.getByRole('button',{name:'新增',exact:true}).click()

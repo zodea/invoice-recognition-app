@@ -5,13 +5,20 @@ import { isPdf } from './file-utils.ts';
 import { intakeFile } from './fileIntake.ts';
 
 import type { EvidenceFields } from './payment-types.ts';
+import { findLowConfidenceFields, recheckSuspectRegions } from './ocr-confidence-guard.ts';
+import type { OcrPage, OcrRegion } from './ocr.ts';
 interface EvidenceOptions {
   maxPages?:number; sha256?:string; onProgress?:(message:string)=>void;
   pdfApi?:{
     extractPdfText(file:Blob, options:{maxPages:number}):Promise<{numPages:number, pages:{lines:{text:string}[]}[]}>
     renderPdfPages:typeof import('./pdftext.ts').renderPdfPages
   };
-  recognizePages?:(pages:{dataUrl:string,pageIndex:number}[], onProgress?: (message:string)=>void, options?: {maxEdge?: number})=>Promise<string[]>;
+  recognizePages?:(
+    pages:{dataUrl:string,pageIndex:number}[],
+    onProgress?: (message:string)=>void,
+    options?: {maxEdge?: number, onPageRegions?: (regions: OcrRegion[]) => void}
+  )=>Promise<string[]>;
+  recognizePageRegion?: typeof import('./ocr.ts').recognizePageRegion;
   parse?:(text:string)=>EvidenceFields;
 }
 function fieldCount(fields: EvidenceFields) {
@@ -81,28 +88,58 @@ export async function recognizePaymentEvidenceFile(file:File, options:EvidenceOp
       const url = URL.createObjectURL(file);
       try {
         notify('识别图片内容');
-        const page = [{ dataUrl: url, pageIndex: 0 }];
-        let rawText = (await recognize(page, undefined, {maxEdge: 1280})).join('\n');
+        const page: OcrPage[] = [{ dataUrl: url, pageIndex: 0 }];
+        const imageRegions: OcrRegion[] = [];
+        let rawText = (await recognize(page as {dataUrl:string,pageIndex:number}[], undefined, {
+          maxEdge: 1280,
+          onPageRegions: hits => imageRegions.push(...hits),
+        })).join('\n');
         let parsed = parse(rawText);
         let cacheable = true;
         if (!hasKeyField(parsed)) {
           try {
             notify('按高分辨率复核图片');
-            const retry = (await recognize(page, undefined, {maxEdge: 1800})).join('\n');
+            const retryRegions: OcrRegion[] = [];
+            const retry = (await recognize(page as {dataUrl:string,pageIndex:number}[], undefined, {
+              maxEdge: 1800,
+              onPageRegions: hits => retryRegions.push(...hits),
+            })).join('\n');
             const retryFields = parse(retry);
             const firstCount = fieldCount(parsed), retryCount = fieldCount(retryFields);
             const winsTie = hasKeyField(retryFields) || retry.trim().length > rawText.trim().length;
             if (retryCount > firstCount || (retryCount === firstCount && winsTie)) {
               rawText = retry;
               parsed = retryFields;
+              imageRegions.splice(0, imageRegions.length, ...retryRegions);
             }
           } catch (error) {
             cacheable = false;
             warnings.push('高分辨率复核失败，保留首次识别文字：' + (error instanceof Error ? error.message : error));
           }
         }
+        const suspects = findLowConfidenceFields(
+          { date: parsed.date, total: parsed.total, seller: parsed.seller, counterparty: parsed.counterparty },
+          imageRegions,
+          { date: '日期', total: '金额', seller: '收款方', counterparty: '交易对手' }
+        );
+        if (suspects.length) {
+          const recognizeRegion = options.recognizePageRegion || (options.recognizePages ? null : (await import('./ocr.ts')).recognizePageRegion);
+          if (recognizeRegion) {
+            const recheck = await recheckSuspectRegions(page, suspects, recognizeRegion);
+            if (recheck.retriedLines.length) {
+              const merged = parse([rawText, ...recheck.retriedLines].join('\n'));
+              if (fieldCount(merged) >= fieldCount(parsed)) {
+                rawText = [rawText, ...recheck.retriedLines].join('\n');
+                parsed = merged;
+              }
+            }
+            warnings.push(...recheck.warnings);
+          } else {
+            warnings.push(`低置信度字段待复核：${suspects.map(u => `${u.label}(${Math.round((u.region.score ?? 0) * 100)}%)`).join('、')}`);
+          }
+        }
         texts = [rawText];
-        if (cacheable && rawText.trim()) await putOcrCache(key, { rawText, regions: [], parsedFields: parsed });
+        if (cacheable && rawText.trim()) await putOcrCache(key, { rawText, regions: imageRegions, parsedFields: parsed });
       } finally { URL.revokeObjectURL(url); }
     }
   }

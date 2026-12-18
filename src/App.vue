@@ -16,6 +16,7 @@ const loaders = {
   'expense-directory': () => import('./views/ExpenseDirectoryView.vue'),
   supplier: () => import('./views/SupplierView.vue'),
   price: () => import('./views/PriceCompareView.vue'),
+  settings: () => import('./views/SettingsView.vue'),
 };
 type LazyView = keyof typeof loaders;
 type View = LazyView | 'bookkeeping';
@@ -31,7 +32,7 @@ const InvoiceLedgerView = lazy(loaders.ledger, 'table');
 const ExpenseDirectoryView = lazy(loaders['expense-directory'], 'table');
 const SupplierView = lazy(loaders.supplier, 'table');
 const PriceCompareView = lazy(loaders.price, 'table');
-const SettingsDialog = defineAsyncComponent(() => import('./components/SettingsDialog.vue'));
+const SettingsView = lazy(loaders.settings, 'stream');
 const SupplementMatchDialog = defineAsyncComponent(() => import('./components/SupplementMatchDialog.vue'));
 
 function preload(id: string) {
@@ -59,7 +60,6 @@ async function deliverTarget() {
   await handle.openExternalFilesOrRecord(pending.files, pending.id);
 }
 
-const settingsOpen = shallowRef(false);
 const initialPrefs = loadBookkeepingPrefs();
 const sidebarCollapsed = shallowRef(initialPrefs.sidebarCollapsed);
 
@@ -144,7 +144,9 @@ const navGroups = computed(() => [
 const allTabs = computed(() => navGroups.value.flatMap(group => group.items));
 
 function activate(value: unknown) {
-  if (typeof value === 'string' && allTabs.value.some(tab => tab.id === value)) view.value = value as View;
+  if (typeof value === 'string' && (value === 'settings' || allTabs.value.some(tab => tab.id === value))) {
+    view.value = value as View;
+  }
 }
 </script>
 
@@ -194,17 +196,16 @@ function activate(value: unknown) {
 
         <div class="app-sidebar-bottom">
           <LocalDataStatus :compact="sidebarCollapsed" />
-          <button
-            type="button"
+          <Tabs.Item
+            value="settings"
             class="app-nav-item settings-item"
-            title="云识别与数据备份设置"
-            @click="settingsOpen = true"
+            v-bind="{ title: sidebarCollapsed ? '设置' : '数据备份、归档、识别规范与云识别设置', onPointerenter: () => preload('settings') }"
           >
             <span class="nav-icon-box">
               <AppIcon name="settings" :size="16" class="nav-item-icon" />
             </span>
             <span v-show="!sidebarCollapsed" class="nav-item-text">设置</span>
-          </button>
+          </Tabs.Item>
         </div>
       </aside>
 
@@ -247,11 +248,13 @@ function activate(value: unknown) {
             <PriceCompareView v-else-if="tab.id === 'price' && view === tab.id" />
           </KeepAlive>
         </Tabs.Panel>
+        <Tabs.Panel value="settings" class="tab-panel">
+          <SettingsView v-if="visited.has('settings')" :active="view === 'settings'" />
+        </Tabs.Panel>
       </main>
 
       <SupplementMatchDialog v-if="matchSupplementHash" />
       <ToastHost />
-      <SettingsDialog v-if="settingsOpen" v-model:open="settingsOpen" />
     </div>
   </Tabs.Root>
 </template>

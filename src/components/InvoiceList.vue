@@ -138,21 +138,20 @@ function statusKind(item: InvoiceItem): { cls: string; icon: string } {
           :aria-pressed="activeId === item.inv.id"
           @click.stop="selectInvoice(item.inv.id)"
         >
-          <div class="nm" :title="item.inv.fields.seller || item.inv.name">{{ item.inv.fields.seller || item.inv.name }}</div>
+          <div class="irow-top">
+            <div class="nm" :title="item.inv.fields.seller || item.inv.name">{{ item.inv.fields.seller || item.inv.name }}</div>
+            <b class="amt">{{ item.inv.fields.total === '' || item.inv.fields.total == null ? '—' : `¥${item.inv.fields.total}` }}</b>
+          </div>
           <div class="mt">
-            <span>{{ item.inv.fields.date || '—' }}</span>
-            <span class="truncate">{{ item.inv.fields.type || item.inv.fields.docType || '待识别' }}</span>
+            <span class="shrink-0 whitespace-nowrap">{{ item.inv.fields.date || '—' }}</span>
+            <span class="irow-status" :title="item.status.label">
+              <span class="st" :class="statusKind(item).cls" style="width:14px;height:14px;flex:none">
+                <AppIcon :name="statusKind(item).icon" :size="9" />
+              </span>
+              <span class="truncate">{{ item.status.label }}</span>
+            </span>
           </div>
         </button>
-        <div class="rt">
-          <b>{{ item.inv.fields.total === '' || item.inv.fields.total == null ? '—' : `¥${item.inv.fields.total}` }}</b>
-          <span class="row" style="gap:4px;justify-content:flex-end;font-size:11.5px;color:var(--tx3);margin-top:2px">
-            <span class="st" :class="statusKind(item).cls" style="width:16px;height:16px">
-              <AppIcon :name="statusKind(item).icon" :size="10" />
-            </span>
-            {{ item.status.label }}
-          </span>
-        </div>
       </div>
     </div>
 
@@ -176,14 +175,16 @@ function statusKind(item: InvoiceItem): { cls: string; icon: string } {
 
 <style scoped>
 .queue { min-height: 0; height: 100%; }
-.qh { padding: 14px 16px 12px; border-bottom: 1px solid var(--bd2); display: flex; flex-direction: column; gap: 10px; flex: none; }
+.qh { padding: 12px 12px 10px; border-bottom: 1px solid var(--bd2); display: flex; flex-direction: column; gap: 8px; flex: none; }
+.qh :deep(.segline) { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2px; padding: 2px; }
+.qh :deep(.segline button) { font-size: 11px; padding: 0 2px; height: 27px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; justify-content: center; }
 .ilist { flex: 1; overflow: auto; padding: 6px 8px; }
 .irow {
   display: grid;
-  grid-template-columns: 18px minmax(0, 1fr) auto;
-  gap: 10px;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 8px;
   align-items: center;
-  padding: 10px;
+  padding: 8px 10px;
   border-radius: 10px;
   cursor: pointer;
   position: relative;
@@ -209,10 +210,11 @@ function statusKind(item: InvoiceItem): { cls: string; icon: string } {
   padding: 0;
   cursor: pointer;
 }
-.irow .nm { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--tx); }
-.irow .mt { font-size: 11.5px; color: var(--tx3); display: flex; gap: 8px; margin-top: 2px; }
-.irow .rt { text-align: right; }
-.irow .rt b { display: block; font-variant-numeric: tabular-nums; font-size: 13px; }
+.irow-top { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.irow .nm { flex: 1; min-width: 0; font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--tx); }
+.irow .amt { flex: none; font-variant-numeric: tabular-nums; font-size: 12.5px; color: var(--tx); }
+.irow .mt { font-size: 11px; color: var(--tx3); display: flex; gap: 6px; margin-top: 3px; align-items: center; justify-content: space-between; min-width: 0; }
+.irow-status { display: inline-flex; align-items: center; gap: 3px; min-width: 0; font-size: 10.5px; color: var(--tx3); }
 .lnk { border: 0; background: transparent; padding: 0; color: var(--a); font-size: 12px; cursor: pointer; }
 .lnk:hover { text-decoration: underline; }
 </style>

@@ -23,8 +23,10 @@ async function seedProfile(page: Page) {
 
 async function settings(page: Page) {
   await page.goto('/')
-  await page.getByRole('button', { name: '设置', exact: true }).click()
-  return page.getByRole('dialog', { name: '设置' })
+  await page.getByRole('tab', { name: '设置', exact: true }).click()
+  const section = page.getByRole('region', { name: '系统设置' })
+  await section.getByRole('tab', { name: '云识别配置', exact: true }).click()
+  return section
 }
 
 test('旧 Web 账套与附件一同备份，后续保存隔离旧存储并阻止并发覆盖', async ({ page, context }) => {

@@ -34,8 +34,17 @@ export function createLocalOcrService({ dataDir, maxWorkers = process.env.SYNC_O
       const file = path.join(cacheDir, key + '.json')
       if (!normalFile(file)) return
       const entry = JSON.parse(fs.readFileSync(file, 'utf8'))
-      if (entry.version === 1 && entry.engine === 'local-onnx' && Array.isArray(entry.lines) && Array.isArray(entry.regions))
-        return { engine: entry.engine, lines: entry.lines, regions: entry.regions, cached: true }
+      if (entry.version === 2 && typeof entry.engine === 'string' && Array.isArray(entry.lines) && Array.isArray(entry.regions))
+        return {
+          engine: entry.engine,
+          lines: entry.lines,
+          regions: entry.regions,
+          ...(entry.provider !== undefined ? { provider: entry.provider } : {}),
+          ...(entry.rotation !== undefined ? { rotation: entry.rotation } : {}),
+          ...(Array.isArray(entry.frames) ? { frames: entry.frames } : {}),
+          ...(Array.isArray(entry.tables) ? { tables: entry.tables } : {}),
+          cached: true,
+        }
     } catch { /* A damaged or inaccessible cache is a miss. */ }
   }
 
@@ -47,7 +56,7 @@ export function createLocalOcrService({ dataDir, maxWorkers = process.env.SYNC_O
       cacheKeys ??= new Set(fs.readdirSync(cacheDir).filter(name => /^[0-9a-f]{64}\.json$/.test(name)))
       const name = key + '.json'
       atomicWrite(path.join(cacheDir, name), path.join(cacheDir, key + '.' + process.pid + '.' + randomUUID() + '.tmp'),
-        fd => fs.writeFileSync(fd, JSON.stringify({ ...result, version: 1 })))
+        fd => fs.writeFileSync(fd, JSON.stringify({ ...result, version: 2 })))
       cacheKeys.add(name)
       while (cacheKeys.size > maxCacheEntries) {
         const oldest = cacheKeys.values().next().value
@@ -110,10 +119,10 @@ export function createLocalOcrService({ dataDir, maxWorkers = process.env.SYNC_O
         slot.job = job
         job.timer = setTimeout(() => retire(slot, Object.assign(new Error('本机 OCR 识别超时'), { status: 504 })), 60_000)
         if (recognizeOverride) {
-          Promise.resolve().then(() => recognizeOverride(job.bytes, job.type))
+          Promise.resolve().then(() => job.isDefaultOpts ? recognizeOverride(job.bytes, job.type) : recognizeOverride(job.bytes, job.type, job.options))
             .then(result => finish(slot, job, null, result), error => finish(slot, job, error))
         } else {
-          slot.worker.postMessage({ id: job.id, bytes: job.bytes })
+          slot.worker.postMessage({ id: job.id, bytes: job.bytes, options: job.options })
         }
       } catch (error) {
         if (slot) retire(slot, error)
@@ -122,14 +131,27 @@ export function createLocalOcrService({ dataDir, maxWorkers = process.env.SYNC_O
     }
   }
 
-  async function recognize(bytes, type) {
+  async function recognize(bytes, type, options = {}) {
     if (closing) throw closedError()
-    const key = createHash('sha256').update(bytes).digest('hex')
+    const isDefaultOpts = (!options?.enhance || options.enhance === 'none')
+      && options?.autoRotate !== false
+      && options?.detectFrames !== false
+      && !options?.maxEdge
+    const hash = createHash('sha256')
+    if (!isDefaultOpts) {
+      hash.update('v2|').update(JSON.stringify({
+        enhance: options?.enhance || 'none',
+        autoRotate: options?.autoRotate !== false,
+        detectFrames: options?.detectFrames !== false,
+        maxEdge: options?.maxEdge || 2400,
+      })).update('|')
+    }
+    const key = hash.update(bytes).digest('hex')
     if (inFlight.has(key)) return inFlight.get(key)
     const cached = readCache(key)
     if (cached) return cached
     const pending = new Promise((resolve, reject) => {
-      queue.push({ id: randomUUID(), bytes, type, resolve, reject })
+      queue.push({ id: randomUUID(), bytes, type, options, isDefaultOpts, resolve, reject })
       dispatch()
     }).then(result => {
       writeCache(key, result)

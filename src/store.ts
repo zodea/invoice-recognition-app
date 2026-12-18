@@ -1,6 +1,8 @@
 import { appStorage } from './lib/app-storage.ts';
 import { reactive, watch } from "vue";
-import { recognizePages } from "./lib/ocr";
+import { recognizePages, recognizePageRegion } from "./lib/ocr";
+import type { OcrFrame, OcrRegion, OcrTable } from "./lib/ocr";
+import { checkDeliveryArithmetic, findLowConfidenceFields, recheckSuspectRegions } from "./lib/ocr-confidence-guard.ts";
 import { parseDoc } from "./lib/parse";
 import { buildTree, buildTreeFromStore, flattenForApply } from "./lib/delivery-tree";
 import { supplierStore, matchSupplierExact as matchSupplier, normalizeCompanyName } from "./lib/supplier-directory.ts";
@@ -26,7 +28,8 @@ export interface DeliveryFile {
   pages: {dataUrl: string, width: number, height: number}[], rendering: boolean, renderError: string,
   company: string, companySource: string, companyOcr: string, companyConflict: boolean, specialGroup: string,
   origin: string, merge: boolean, docs: WorkingNote[], ocrText: string, ocrStatus: string,
-  ocrError: string, ocrPartial: string, itemCandidates: string[], note: string, ocrEngine?: string
+  ocrError: string, ocrPartial: string, itemCandidates: string[], note: string, ocrEngine?: string,
+  ocrRegions?: OcrRegion[], ocrFrames?: (OcrFrame & { page?: number })[], ocrTables?: (OcrTable & { page?: number })[]
 }
 const savedPartitions: DeliveryPartition[] = []
 try {
@@ -330,10 +333,19 @@ export const actions = {
     return parsed;
   },
 
-  // 本地识别（内置小模型，离线兜底）：0 行时自动旋转 90/270 重试（横躺扫描件）。
+  // 本地识别（桌面端优先 Rust 原生 PP-OCRv5，服务端优先本机 ONNX，离线最后回退浏览器模型）。
   async _runOcrLocal(f: DeliveryFile) {
     const pages = f.pages;
-    let lines = await recognizePages(pages, (m: string) => (store.ocrMsg = m));
+    const regions: OcrRegion[] = [];
+    const frames: (OcrFrame & { page?: number })[] = [];
+    const tables: (OcrTable & { page?: number })[] = [];
+    let lines = await recognizePages(pages, (m: string) => (store.ocrMsg = m), {
+      onPageRegions: hits => regions.push(...hits),
+      onPageLayout: meta => {
+        frames.push(...meta.frames.map(frame => ({ ...frame, page: meta.page })));
+        tables.push(...meta.tables.map(table => ({ ...table, page: meta.page })));
+      },
+    });
     if (!lines.length) {
       for (const deg of [90, 270]) {
         store.ocrMsg = `没识别到文字，旋转${deg}°重试…`;
@@ -348,8 +360,33 @@ export const actions = {
         if (lines.length) break;
       }
     }
+    let p = parseDoc(lines);
+    const guardWarnings: string[] = [];
+    const suspects = findLowConfidenceFields(
+      { date: p.date, orderNo: p.orderNo, company: p.company, statedTotal: p.statedTotal },
+      regions,
+      { date: '日期', orderNo: '单号', company: '公司名', statedTotal: '总计金额' }
+    );
+    if (suspects.length && pages.length) {
+      store.ocrMsg = '对低置信度关键字段进行局部去红章高清复核…';
+      const recheck = await recheckSuspectRegions(pages, suspects, recognizePageRegion);
+      if (recheck.retriedLines.length) {
+        const mergedLines = [...lines, ...recheck.retriedLines];
+        const reparsed = parseDoc(mergedLines);
+        p = {
+          ...p,
+          date: reparsed.date || p.date,
+          orderNo: reparsed.orderNo || p.orderNo,
+          company: reparsed.company || p.company,
+          statedTotal: reparsed.statedTotal !== '' ? reparsed.statedTotal : p.statedTotal,
+        };
+      }
+      guardWarnings.push(...recheck.warnings);
+    }
     f.ocrText = lines.join("\n");
-    const p = parseDoc(lines);
+    f.ocrRegions = regions;
+    f.ocrFrames = frames;
+    f.ocrTables = tables;
     const d0 = f.docs[0] ?? makeDoc();
     if (!f.docs.length) f.docs.push(d0);
     if (p.date) {
@@ -361,6 +398,11 @@ export const actions = {
     if (p.items && p.items.length) {
       d0.items = p.items.map((it) => ({ ...makeItem(), ...it }));
       d0.note = "材料明细来自散行识别，需复核";
+    }
+    guardWarnings.push(...checkDeliveryArithmetic(d0.items, d0.statedTotal));
+    if (guardWarnings.length) {
+      const joined = guardWarnings.join("；");
+      d0.note = d0.note ? `${d0.note}；${joined}` : joined;
     }
     actions._applyCompanyFromOcr(f, p.company);
     f.itemCandidates = p.itemCandidates;
