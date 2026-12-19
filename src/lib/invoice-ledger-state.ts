@@ -1,6 +1,6 @@
 import type { BatchReference, InvoiceFact, InvoiceDocument, FieldsInput, Ledger, ExcelRow } from './invoice-domain.ts'
 import { invoiceRedCategory } from './invoice-red-flush.ts';
-import { appStorage } from './app-storage.ts';
+import { appStorage, takeStoredJson } from './app-storage.ts';
 import { isMultiProject, projectAllocationState } from './invoice-allocation.ts';
 import { allocationKind } from './payment-allocation.ts';
 // 历史发票台账（本地持久化）：跨批次按「发票号码」查重，避免同一张发票被重复报销/使用；
@@ -15,9 +15,8 @@ const LS_KEY = "invoiceLedger.v1";
 
 // 桌面版由 appStorage 写入软件旁的便携数据目录。
 export function loadLedger():Ledger {
-  const raw = appStorage.getItem(LS_KEY);
-  if (raw === null) return {};
-  const value:unknown = JSON.parse(raw);
+  const value: unknown = takeStoredJson(LS_KEY);
+  if (value === undefined) return {};
   if (!value || typeof value !== 'object' || Array.isArray(value) ||
       Object.values(value).some(entry=>!entry || typeof entry !== 'object' || Array.isArray(entry)))
     throw Error('台账数据格式异常，请检查本地备份。');

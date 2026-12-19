@@ -8,7 +8,8 @@ export function loadLedgerTrash(storage = appStorage) {
 }
 
 export function readLedgerTrashForChange(storage = appStorage):TrashItem[] {
-  const records:unknown = JSON.parse(storage?.getItem(ledgerTrashKey) || '[]');
+  const cached = storage?.takeParsedItem?.(ledgerTrashKey);
+  const records:unknown = cached !== undefined ? cached : JSON.parse(storage?.getItem(ledgerTrashKey) || '[]');
   if (!Array.isArray(records) || records.some(r => !r || typeof r.id !== "string" || !r.id || typeof r.key !== "string" || !r.key || !r.entry || typeof r.entry !== "object" || Array.isArray(r.entry))) {
     throw new Error('回收站数据格式异常，请先检查备份，未执行删除或恢复。');
   }

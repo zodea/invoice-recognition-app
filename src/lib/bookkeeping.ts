@@ -12,8 +12,8 @@ interface FilterOptions {
   resolveProject?: (name: string) => string;
   excludeLinkedFromUnreimbursed?: boolean;
 }
-import { appStorage } from './app-storage.ts';
-import { hasPaymentInvoiceLink, paymentInvoiceLinkStore, paymentReconciliationStats, replaceLinksForPayment, type PaymentInvoiceLink } from './payment-invoice-links.ts';
+import { appStorage, takeStoredJson } from './app-storage.ts';
+import { hasPaymentInvoiceLink, linksByPaymentId, paymentInvoiceLinkStore, paymentReconciliationStats, replaceLinksForPayment, type PaymentInvoiceLink } from './payment-invoice-links.ts';
 import type { Ledger } from './invoice-domain.ts';
 import { countPaymentExpense, isInflowPayment, isPendingInvoicePayment, needsPaymentEvidence } from './payment-store.ts';
 import { reconcileEvidenceTransactions } from './payment-transactions.ts';
@@ -26,7 +26,7 @@ export const PERSONAL_PROJECT_LABEL = '赵东个人费用';
 
 export function loadBookkeepingPrefs():Preferences {
   try {
-    const parsed = JSON.parse(appStorage.getItem(PREFS_KEY) || '{}');
+    const parsed = takeStoredJson<Record<string, unknown>>(PREFS_KEY);
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       return {
         recentProjects: Array.isArray(parsed.recentProjects) ? parsed.recentProjects.filter(Boolean).slice(0, 2) : [],
@@ -147,8 +147,11 @@ export function paymentSettlementStatus(record: PaymentRow, links: PaymentInvoic
   const stats = paymentReconciliationStats(record, links, ledger);
   if (!stats.linkedInvoicesCount) return null;
   // 迁移前的单键记录可能只有回单。显式分配存在时，一律以实际核销金额为准。
+  const hasExplicitLink = links === paymentInvoiceLinkStore.rows
+    ? linksByPaymentId.value.has(record.id)
+    : links.some(link => link.paymentId === record.id);
   const legacyReceipt = record.linkedLedgerKey && (record.evidenceConfirmed || record.evidenceHash || record.evidenceName)
-    && !links.some(link => link.paymentId === record.id);
+    && !hasExplicitLink;
   if ((stats.allocatedTotal > 0 && stats.remainingPayment <= 0.01) || legacyReceipt)
     return { key: 'paid', label: '已支付', tone: 'ok' };
   if (stats.allocatedTotal > 0) return { key: 'partial', label: '部分支付', tone: 'brand' };

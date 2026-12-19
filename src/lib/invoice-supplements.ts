@@ -8,7 +8,8 @@ export function supplementType(fields: InvoiceFact={}) {
  return [fields.attachmentType,fields.docType,fields.type].find(value=>['行程单','快递邮寄明细','邮寄明细','寄件明细','快递明细','行程及费用明细','付款凭证附件'].includes(value || ''))||'';
 }
 export function readInvoiceSupplements(storage=appStorage):InvoiceSupplement[] {
- const records:unknown=JSON.parse(storage?.getItem(supplementStorageKey)||'[]');
+ const cached=storage?.takeParsedItem?.(supplementStorageKey);
+ const records:unknown=cached!==undefined ? cached : JSON.parse(storage?.getItem(supplementStorageKey)||'[]');
  if(!Array.isArray(records) || records.some(row=>!row || typeof row.hash!=="string" || !row.hash || !row.fields || typeof row.fields!=="object" || Array.isArray(row.fields)))throw new Error('附件索引异常，请先检查本地备份');
  return records;
 }

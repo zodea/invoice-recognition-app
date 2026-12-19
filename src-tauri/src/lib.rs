@@ -345,11 +345,12 @@ fn open_external(url: String) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Start opening local data on a background thread before WebView2 initializes
+    // so disk I/O + manifest validation overlap with browser startup instead of
+    // blocking the main STA thread inside Builder::setup().
+    let local_data = local_data::start_opening();
     tauri::Builder::default()
-        .setup(|app| {
-            local_data::setup(app.handle());
-            Ok(())
-        })
+        .manage(local_data)
         .invoke_handler(tauri::generate_handler![
             local_data::local_data_init,
             local_data::local_data_migrate_record,

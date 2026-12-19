@@ -1,4 +1,4 @@
-import { appStorage } from './lib/app-storage.ts';
+import { appStorage, takeStoredJson } from './lib/app-storage.ts';
 import { reactive, watch } from "vue";
 import { recognizePages, recognizePageRegion } from "./lib/ocr";
 import type { OcrFrame, OcrRegion, OcrTable } from "./lib/ocr";
@@ -33,7 +33,7 @@ export interface DeliveryFile {
 }
 const savedPartitions: DeliveryPartition[] = []
 try {
-  const raw: unknown = JSON.parse(appStorage.getItem('deliveryPartitions.v1') ?? '[]')
+  const raw: unknown = takeStoredJson('deliveryPartitions.v1') ?? []
   if (Array.isArray(raw)) for (const p of raw) {
     if (p && typeof p.id === 'string' && typeof p.name === 'string') savedPartitions.push(p)
   }

@@ -1,10 +1,14 @@
 import { normalizeEntityName as archiveKey, resolveArchiveAlias } from './entity-resolver.ts';
-import { appStorage } from './app-storage.ts';
+import { appStorage, takeStoredJson } from './app-storage.ts';
 import { reactive } from 'vue';
 import { normalizeCompanyName, matchSupplierExact, supplierStore } from './supplier-directory.ts';
 import type { ExpenseDirectory, DirectoryKind, ArchiveAlias, DeletedArchive, AllocationRule } from './expense-types.ts';
 const key='expenseDirectory.v1';
-let saved: Partial<ExpenseDirectory>={}; try { saved=JSON.parse(appStorage.getItem(key)||'{}'); } catch {}
+let saved: Partial<ExpenseDirectory> = {};
+try {
+  const loaded = takeStoredJson<Partial<ExpenseDirectory>>(key);
+  if (loaded && typeof loaded === 'object' && !Array.isArray(loaded)) saved = loaded;
+} catch {}
 export const directory=reactive<ExpenseDirectory>({buyers:[],projects:[],allocations:[],people:[],tags:[],purposes:[],paymentMethods:["微信","支付宝","银行转账","现金","其他"],rules:[],aliases:[],deletedArchives:[],projectMeta:{},buyerMeta:{},peopleMeta:{},...saved});
 export function saveDirectory(next: ExpenseDirectory) { appStorage.setItem(key,JSON.stringify(next)); Object.assign(directory,next); }
 export function deleteArchive(kind: DirectoryKind, value: string) {

@@ -1,5 +1,7 @@
+import { rm } from "node:fs/promises";
+import path from "node:path";
 import { defineConfig } from "vite";
-import type { HtmlTagDescriptor } from "vite";
+import type { HtmlTagDescriptor, Plugin, ResolvedConfig } from "vite";
 import AutoImport from "unplugin-auto-import/vite";
 import Components from "unplugin-vue-components/vite";
 import vue from "@vitejs/plugin-vue";
@@ -7,12 +9,31 @@ import UnoCSS from "unocss/vite";
 import { cleanBuildOutput } from "./scripts/lib/clean-build-output.mjs";
 import { ocrSourcePlugin } from "./scripts/lib/ocr-source-reuse.mjs";
 
+function pruneTauriLegacyOcrModels(): Plugin {
+  let config: ResolvedConfig | undefined;
+  return {
+    name: "prune-tauri-legacy-ocr-models",
+    apply: "build",
+    configResolved(resolved) {
+      config = resolved;
+    },
+    async closeBundle() {
+      // Tauri desktop builds bundle external PP-OCRv5 models in src-tauri/resources;
+      // prune legacy browser PaddleJS weights from dist/ so they are not embedded in the .exe.
+      if (!process.env.TAURI_ENV_PLATFORM || !config?.build.write) return;
+      const outDir = path.resolve(config.root, config.build.outDir);
+      await rm(path.join(outDir, "ocr-models"), { recursive: true, force: true, maxRetries: 3 });
+    },
+  };
+}
+
 // 本地运行用。OCR 用 WebGL，导出用 File System Access API，
 // 需在 Chrome / Edge 里以 http://localhost 打开（不是 file://）。
 export default defineConfig({
   base: "./",
   plugins: [
     cleanBuildOutput(),
+    pruneTauriLegacyOcrModels(),
     {
       name: "preload-home-workspace",
       apply: "build",

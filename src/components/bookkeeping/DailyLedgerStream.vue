@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue';
+import { computed, reactive } from 'vue';
 import PaymentLedgerEmpty from './PaymentLedgerEmpty.vue';
 import AppIcon from '../AppIcon.vue';
 import { formatMoney } from '../../lib/format.ts';
@@ -40,12 +40,26 @@ const emit = defineEmits<{
 
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'] as const;
 
+interface StreamRowView {
+  raw: PaymentRow;
+  id: string;
+  dateShort: string;
+  method: string;
+  seller: string;
+  summary: string;
+  project: string;
+  payer: string;
+  voucher: { cls: string; icon: string; label: string };
+  inflow: boolean;
+  totalText: string;
+  status: { cls: string; label: string };
+}
 interface DayNode {
   date: string;
   label: string;
   weekday: string;
   isToday: boolean;
-  items: PaymentRow[];
+  items: StreamRowView[];
   total: number;
   sites: string[];
 }
@@ -72,8 +86,12 @@ interface YearNode {
 
 const currentYear = new Date().getFullYear();
 
+function compareDesc(a: string, b: string) {
+  return a === b ? 0 : b > a ? 1 : -1;
+}
+
 const tree = computed<YearNode[]>(() => {
-  const sorted = [...props.records].sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.id || '').localeCompare(a.id || ''));
+  const sorted = [...props.records].sort((a, b) => compareDesc(a.date || '', b.date || '') || compareDesc(a.id || '', b.id || ''));
   const years = new Map<number, Map<string, Map<string, PaymentRow[]>>>();
 
   for (const row of sorted) {
@@ -99,7 +117,7 @@ const tree = computed<YearNode[]>(() => {
       let unReimbCents = 0;
 
       const months: MonthNode[] = [...mMap.entries()]
-        .sort((a, b) => b[0].localeCompare(a[0]))
+        .sort((a, b) => compareDesc(a[0], b[0]))
         .map(([mKey, dMap]) => {
           const monthNum = Number(mKey.slice(5, 7)) || 0;
           let mCount = 0;
@@ -109,20 +127,22 @@ const tree = computed<YearNode[]>(() => {
           const mSites = new Set<string>();
 
           const days: DayNode[] = [...dMap.entries()]
-            .sort((a, b) => b[0].localeCompare(a[0]))
+            .sort((a, b) => compareDesc(a[0], b[0]))
             .map(([date, items]) => {
               let dayCents = 0;
               const dSites = new Set<string>();
+              const viewItems: StreamRowView[] = [];
               for (const item of items) {
                 const cents = Math.round((Number(item.total) || 0) * 100);
+                const inflow = isInflowPayment(item);
+                const proj = recordDisplayProject(item);
                 mCount++;
                 yCount++;
-                if (isInflowPayment(item)) {
+                if (inflow) {
                   inflowCents += cents;
                 } else {
                   dayCents += cents;
                   mTotalCents += cents;
-                  const proj = recordDisplayProject(item);
                   if (proj === '个人') personalCents += cents;
                   else siteCents += cents;
                   if (item.reimbursement !== '已报销') unReimbCents += cents;
@@ -132,6 +152,20 @@ const tree = computed<YearNode[]>(() => {
                     mMissingEv++;
                   }
                 }
+                viewItems.push({
+                  raw: item,
+                  id: item.id,
+                  dateShort: (item.date || '').slice(5, 10) || '—',
+                  method: effectivePaymentMethod(item) || '其他',
+                  seller: item.seller || '未填收款方',
+                  summary: formatLinesSummary(item.lines, item.purpose) || item.note || '—',
+                  project: proj,
+                  payer: item.payer || '未填',
+                  voucher: voucherInfo(item),
+                  inflow,
+                  totalText: formatMoney(item.total),
+                  status: statusPill(item),
+                });
               }
               const parsed = /^\d{4}-\d{2}-\d{2}$/.test(date) ? new Date(date + 'T00:00:00') : null;
               return {
@@ -139,7 +173,7 @@ const tree = computed<YearNode[]>(() => {
                 label: parsed ? `${parsed.getMonth() + 1} 月 ${parsed.getDate()} 日` : date,
                 weekday: parsed ? WEEKDAYS[parsed.getDay()]! : '',
                 isToday: date === props.today,
-                items,
+                items: viewItems,
                 total: dayCents / 100,
                 sites: [...dSites].slice(0, 3),
               };
@@ -171,19 +205,44 @@ const tree = computed<YearNode[]>(() => {
 });
 
 const collapsedYears = reactive(new Set<number>());
-const collapsedMonths = reactive(new Set<string>());
+const userToggledMonths = reactive(new Map<string, boolean>());
 const collapsedDays = reactive(new Set<string>());
-const allExpanded = ref(true);
+
+const defaultExpandedMonths = computed(() => {
+  if (props.records.length <= 60 || props.searchQuery.trim() || props.statusFilter !== 'all') return null;
+  const keys = new Set<string>();
+  for (const y of tree.value) {
+    for (const m of y.months) {
+      keys.add(m.key);
+      if (keys.size >= 2) return keys;
+    }
+  }
+  return keys;
+});
+
+function isMonthCollapsed(key: string) {
+  if (userToggledMonths.has(key)) return userToggledMonths.get(key)!;
+  const defaults = defaultExpandedMonths.value;
+  return defaults !== null && !defaults.has(key);
+}
+
+function toggleMonth(key: string) {
+  userToggledMonths.set(key, !isMonthCollapsed(key));
+}
+
+const allExpanded = computed(() =>
+  tree.value.every(y => !collapsedYears.has(y.year) && y.months.every(m => !isMonthCollapsed(m.key)))
+);
 
 function toggleAll() {
-  allExpanded.value = !allExpanded.value;
+  const expand = !allExpanded.value;
   collapsedYears.clear();
-  collapsedMonths.clear();
+  userToggledMonths.clear();
   collapsedDays.clear();
-  if (!allExpanded.value) {
-    for (const y of tree.value) {
-      for (const m of y.months) {
-        collapsedMonths.add(m.key);
+  for (const y of tree.value) {
+    for (const m of y.months) {
+      userToggledMonths.set(m.key, !expand);
+      if (!expand) {
         for (const d of m.days) collapsedDays.add(d.date);
       }
     }
@@ -284,10 +343,10 @@ const filterChips = computed(() => [
               <button
                 type="button"
                 class="acc-m"
-                :class="{ closed: collapsedMonths.has(m.key) }"
-                @click="toggleSet(collapsedMonths, m.key)"
+                :class="{ closed: isMonthCollapsed(m.key) }"
+                @click="toggleMonth(m.key)"
               >
-                <span class="tw"><AppIcon :name="collapsedMonths.has(m.key) ? 'right' : 'down'" :size="15" /></span>
+                <span class="tw"><AppIcon :name="isMonthCollapsed(m.key) ? 'right' : 'down'" :size="15" /></span>
                 <b>{{ m.month ? `${m.month} 月` : '未填日期' }}</b>
                 <span class="fs12 muted">{{ m.count }} 笔 · 涉及 {{ m.siteCount }} 个工地</span>
                 <span class="bars">
@@ -298,7 +357,7 @@ const filterChips = computed(() => [
                 </span>
               </button>
 
-              <div v-if="!collapsedMonths.has(m.key)" class="acc-body">
+              <div v-if="!isMonthCollapsed(m.key)" class="acc-body">
                 <div class="thead">
                   <span>时间 / 方式</span>
                   <span>收款方 / 明细</span>
@@ -336,36 +395,36 @@ const filterChips = computed(() => [
                       type="button"
                       class="trow"
                       :class="{ on: activeId === item.id }"
-                      @click="emit('select', item)"
+                      @click="emit('select', item.raw)"
                     >
                       <div class="tm">
-                        <b>{{ (item.date || '').slice(5, 10) || '—' }}</b>
-                        {{ effectivePaymentMethod(item) || '其他' }}
+                        <b>{{ item.dateShort }}</b>
+                        {{ item.method }}
                       </div>
                       <div class="who">
-                        <b :title="item.seller">{{ item.seller || '未填收款方' }}</b>
-                        <small :title="formatLinesSummary(item.lines, item.purpose)">{{ formatLinesSummary(item.lines, item.purpose) || item.note || '—' }}</small>
+                        <b :title="item.raw.seller">{{ item.seller }}</b>
+                        <small :title="item.summary">{{ item.summary }}</small>
                       </div>
                       <div>
-                        <span class="cap site" :title="recordDisplayProject(item)">
-                          <AppIcon name="map" :size="12" />{{ recordDisplayProject(item) }}
+                        <span class="cap site" :title="item.project">
+                          <AppIcon name="map" :size="12" />{{ item.project }}
                         </span>
                       </div>
                       <div>
-                        <span class="cap payer" :title="item.payer || '未填'">
-                          <AppIcon name="user" :size="12" />{{ item.payer || '未填' }}
+                        <span class="cap payer" :title="item.payer">
+                          <AppIcon name="user" :size="12" />{{ item.payer }}
                         </span>
                       </div>
                       <div>
-                        <span class="vk" :class="voucherInfo(item).cls">
-                          <AppIcon :name="voucherInfo(item).icon" :size="13" />
-                          {{ voucherInfo(item).label }}
+                        <span class="vk" :class="item.voucher.cls">
+                          <AppIcon :name="item.voucher.icon" :size="13" />
+                          {{ item.voucher.label }}
                         </span>
                       </div>
-                      <div class="am" :style="isInflowPayment(item) ? 'color:var(--ok)' : ''">
-                        {{ isInflowPayment(item) ? '+' : '' }}¥{{ formatMoney(item.total) }}
+                      <div class="am" :style="item.inflow ? 'color:var(--ok)' : ''">
+                        {{ item.inflow ? '+' : '' }}¥{{ item.totalText }}
                         <small>
-                          <span class="pill" :class="statusPill(item).cls" style="height:20px">{{ statusPill(item).label }}</span>
+                          <span class="pill" :class="item.status.cls" style="height:20px">{{ item.status.label }}</span>
                         </small>
                       </div>
                     </button>
@@ -494,6 +553,8 @@ const filterChips = computed(() => [
   transition: .15s;
   text-align: left;
   cursor: pointer;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 64px;
 }
 .trow:hover { border-color: var(--a-l); }
 .trow.on { border-color: var(--a); box-shadow: 0 0 0 3px var(--a-s); }

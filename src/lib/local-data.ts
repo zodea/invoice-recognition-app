@@ -2,7 +2,7 @@ import { getLedgerAttachment, listLedgerAttachmentMetadata, snapshotAttachments 
 import { reactive } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { isTauri } from './platform.ts'
-import { createDiskStorage, installAppStorage, validateStoredValues } from './app-storage.ts'
+import { createDiskStorage, installAppStorage, validateStoredValues, validateStoredValuesWithCache } from './app-storage.ts'
 import { decodeValues, isRecord } from '../storage/adapter.ts'
 import { BrowserStorageAdapter } from '../storage/browser.ts'
 import { FileStorageAdapter } from '../storage/file.ts'
@@ -100,6 +100,7 @@ export function localApiPath(value: string, origin: string) {
 async function initialize(onProgress: Progress) {
   let values: StoredValues
   let adapter: FileStorageAdapter | BrowserStorageAdapter | HttpStorageAdapter
+  const windowModule = isTauri() ? import('@tauri-apps/api/window').catch(() => undefined) : undefined
   if (isTauri()) {
     adapter = new FileStorageAdapter()
     values = await nativeValues(onProgress)
@@ -110,28 +111,32 @@ async function initialize(onProgress: Progress) {
     adapter = webAdapter
     if (webAdapter instanceof HttpStorageAdapter) remote = webAdapter
   }
-  const store = createDiskStorage(validateStoredValues(values), snapshot => adapter.saveValues(snapshot), state => {
+  const { values: validated, parsed } = validateStoredValuesWithCache(values)
+  const store = createDiskStorage(validated, snapshot => adapter.saveValues(snapshot), state => {
     localDataState.pending = state.pending
     localDataState.error = state.error
-  })
+  }, parsed)
   disk = store
   installAppStorage(store)
   const hasPending = () => Boolean(store.pending || store.error || localDataState.fileWrites || localDataState.busy)
   window.addEventListener('beforeunload', event => {
     if (hasPending()) { event.preventDefault(); event.returnValue = '' }
   })
-  if (isTauri()) {
-    const { getCurrentWindow } = await import('@tauri-apps/api/window')
-    await getCurrentWindow().onCloseRequested(async event => {
-      if (!hasPending()) return
-      event.preventDefault()
-      if (localDataState.busy) return
-      try {
-        if (localDataState.fileWrites) await waitForWrites()
-        await store.flush()
-        await getCurrentWindow().destroy()
-      } catch { localDataState.notice = '数据保存失败，已阻止关闭。请重试保存或检查磁盘空间。' }
-    })
+  if (windowModule) {
+    const mod = await windowModule
+    if (mod) {
+      const { getCurrentWindow } = mod
+      void Promise.resolve(getCurrentWindow().onCloseRequested(async event => {
+        if (!hasPending()) return
+        event.preventDefault()
+        if (localDataState.busy) return
+        try {
+          if (localDataState.fileWrites) await waitForWrites()
+          await store.flush()
+          await getCurrentWindow().destroy()
+        } catch { localDataState.notice = '数据保存失败，已阻止关闭。请重试保存或检查磁盘空间。' }
+      })).catch(() => {})
+    }
   }
   localDataState.ready = true
 }

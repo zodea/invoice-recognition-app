@@ -5,12 +5,36 @@ import type { PaymentRow } from './payment-types.ts'
 export type AccountBook = 'project' | 'personal'
 export const accountBookLabels = { project: '工程公账', personal: '个人报销' } as const
 
-function matchesArchive(value?: string, buyers: readonly string[] = []) {
-  const name = normalizeEntityName(value)
-  return !!name && buyers.some(buyer => normalizeEntityName(buyer) === name)
+const archiveSetCache = new WeakMap<readonly string[], { snapshot: string[]; set: Set<string> }>()
+
+function normalizedArchiveSet(buyers: readonly string[]): Set<string> {
+  const cached = archiveSetCache.get(buyers)
+  if (cached && cached.snapshot.length === buyers.length) {
+    let same = true
+    for (let i = 0; i < buyers.length; i++) {
+      if (cached.snapshot[i] !== buyers[i]) { same = false; break }
+    }
+    if (same) return cached.set
+  }
+  const snapshot = buyers.slice()
+  const set = new Set<string>()
+  for (const buyer of snapshot) {
+    const normalized = normalizeEntityName(buyer)
+    if (normalized) set.add(normalized)
+  }
+  archiveSetCache.set(buyers, { snapshot, set })
+  return set
 }
 
-export function inferInvoiceAccountBook(entry: InvoiceFact, options: { hasPaymentLinks?: boolean; buyerArchive?: string[] } = {}): AccountBook {
+function matchesArchive(value?: string, buyers?: readonly string[] | ReadonlySet<string>) {
+  if (!buyers) return false
+  const name = normalizeEntityName(value)
+  if (!name) return false
+  if (!Array.isArray(buyers)) return (buyers as ReadonlySet<string>).has(name)
+  return buyers.length > 0 && normalizedArchiveSet(buyers).has(name)
+}
+
+export function inferInvoiceAccountBook(entry: InvoiceFact, options: { hasPaymentLinks?: boolean; buyerArchive?: readonly string[] | ReadonlySet<string> } = {}): AccountBook {
   if (entry.accountBook === 'project' || entry.accountBook === 'personal') return entry.accountBook
   if (options.hasPaymentLinks) return 'project'
   if (entry.reimburser?.trim() || entry.reimbursementDate?.trim() || entry.reimbursement === '已报销' ||
@@ -20,7 +44,7 @@ export function inferInvoiceAccountBook(entry: InvoiceFact, options: { hasPaymen
   return matchesArchive(entry.buyer, options.buyerArchive) ? 'project' : 'personal'
 }
 
-export function inferPaymentAccountBook(row: PaymentRow, options: { hasInvoiceLinks?: boolean; buyerArchive?: string[] } = {}): AccountBook {
+export function inferPaymentAccountBook(row: PaymentRow, options: { hasInvoiceLinks?: boolean; buyerArchive?: readonly string[] | ReadonlySet<string> } = {}): AccountBook {
   if (row.entryCategory === 'personal_expense' || row.allocation === '个人报销' || row.allocation === '个人报账') return 'personal'
   if (options.hasInvoiceLinks || row.linkedLedgerKey) return 'project'
   if (row.paymentMethod === '银行转账' || row.paymentMethod === '对公转账' ||

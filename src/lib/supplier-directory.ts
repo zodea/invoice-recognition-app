@@ -47,6 +47,8 @@ export function emptyPayment(): SupplierPayment {
 
 export function loadSuppliers(): Supplier[] {
   try {
+    const cached = appStorage.takeParsedItem?.(STORAGE_KEY);
+    if (cached !== undefined) return Array.isArray(cached) ? cached.filter((s) => s && s.name) : [];
     const raw = storageGet();
     if (!raw) return [];
     const list = JSON.parse(raw);

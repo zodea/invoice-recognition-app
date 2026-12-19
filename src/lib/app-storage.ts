@@ -1,6 +1,8 @@
 import type { StoredValues } from '../types/storage.ts'
 
-export type AppStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
+export type AppStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> & {
+  takeParsedItem?(key: string): unknown
+}
 interface State { pending: boolean, error: string, frozen: boolean }
 
 let installed: AppStorage | undefined
@@ -16,6 +18,15 @@ export const appStorage: AppStorage = {
     if (!installed) throw new Error('本地存储尚未初始化')
     installed.removeItem(key)
   },
+  takeParsedItem(key) { return installed?.takeParsedItem?.(key) },
+}
+
+export function takeStoredJson<T = unknown>(key: string, storage: AppStorage = appStorage): T | undefined {
+  const cached = storage.takeParsedItem?.(key)
+  if (cached !== undefined) return cached as T
+  const raw = storage.getItem(key)
+  if (raw === null) return undefined
+  return JSON.parse(raw) as T
 }
 
 export function installAppStorage(storage?: AppStorage) { installed = storage }
@@ -24,8 +35,10 @@ export function createDiskStorage(
   initial: StoredValues,
   write: (values: StoredValues) => Promise<void>,
   onState: (state: State) => void = () => {},
+  initialParsed?: Map<string, unknown>,
 ) {
   const values = new Map(Object.entries(initial))
+  const parsedCache = initialParsed ? new Map(initialParsed) : undefined
   let revision = 0
   let saved = 0
   let running: Promise<void> | undefined
@@ -62,8 +75,15 @@ export function createDiskStorage(
   }
   return {
     getItem(key: string) { return values.get(key) ?? null },
+    takeParsedItem(key: string) {
+      if (!parsedCache?.has(key)) return undefined
+      const value = parsedCache.get(key)
+      parsedCache.delete(key)
+      return value
+    },
     setItem(key: string, value: string) {
       writable()
+      parsedCache?.delete(key)
       const text = String(value)
       if (values.get(key) === text) return
       values.set(key, text)
@@ -73,6 +93,7 @@ export function createDiskStorage(
     },
     removeItem(key: string) {
       writable()
+      parsedCache?.delete(key)
       if (values.delete(key)) { revision++; notify(); start() }
     },
     async flush() { while (revision !== saved) await start() },
@@ -85,15 +106,23 @@ export function createDiskStorage(
 const objectKeys = new Set(['invoiceLedger.v1', 'expenseDirectory.v1', 'priceCompareManualGroups', 'expenseAssignmentBackup.v1', 'appSettings.v1', 'bookkeepingPrefs.v1', 'reimbursementTemplates.v1'])
 const arrayKeys = new Set(['paymentInvoiceLinks.v1', 'paymentRecords.v1', 'dailyJournal.v1', 'supplierDb.v1', 'invoiceLedgerTrash.v1', 'invoiceSupplements.v1', 'invoiceLedgerTrashCleanup.v1', 'deliveryPartitions.v1', 'reimbursementBatches.v1', 'reimbursementReceipts.v1'])
 
-export function validateStoredValues(values: StoredValues) {
+const uncachedValidationKeys = new Set(['expenseAssignmentBackup.v1', 'invoiceLedgerTrashCleanup.v1'])
+
+export function validateStoredValuesWithCache(values: StoredValues) {
+  const parsed = new Map<string, unknown>()
   for (const [key, raw] of Object.entries(values)) {
     if (!objectKeys.has(key) && !arrayKeys.has(key)) continue
-    let parsed: unknown
-    try { parsed = JSON.parse(raw) } catch { throw new Error(key + ' 数据格式损坏，旧数据已保留') }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) !== arrayKeys.has(key))
+    let value: unknown
+    try { value = JSON.parse(raw) } catch { throw new Error(key + ' 数据格式损坏，旧数据已保留') }
+    if (!value || typeof value !== 'object' || Array.isArray(value) !== arrayKeys.has(key))
       throw new Error(key + ' 数据结构异常，旧数据已保留')
+    if (!uncachedValidationKeys.has(key)) parsed.set(key, value)
   }
-  return values
+  return { values, parsed }
+}
+
+export function validateStoredValues(values: StoredValues) {
+  return validateStoredValuesWithCache(values).values
 }
 
 export interface StoreChange {

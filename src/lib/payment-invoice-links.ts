@@ -1,5 +1,5 @@
 import { computed, reactive } from 'vue';
-import { appStorage, commitChanges, type StoreChange } from './app-storage.ts';
+import { appStorage, commitChanges, takeStoredJson, type StoreChange } from './app-storage.ts';
 import { isMultiProject, moneyCents, projectExpenseRows } from './invoice-allocation.ts';
 import type { InvoiceFact, Ledger } from './invoice-domain.ts';
 import { loadLedger } from './invoice-ledger-state.ts';
@@ -50,14 +50,22 @@ function validateLinks(rows: PaymentInvoiceLink[]) {
 }
 
 export function loadPaymentInvoiceLinks(): PaymentInvoiceLink[] {
-  const rows: PaymentInvoiceLink[] = JSON.parse(appStorage.getItem(PAYMENT_INVOICE_LINKS_KEY) ?? '[]');
+  const rows: PaymentInvoiceLink[] = takeStoredJson<PaymentInvoiceLink[]>(PAYMENT_INVOICE_LINKS_KEY) ?? [];
   validateLinks(rows);
   return rows;
 }
 export const paymentInvoiceLinkStore = reactive({ rows: loadPaymentInvoiceLinks() });
-const linkedIds = computed(() => new Set(paymentInvoiceLinkStore.rows.map(row => row.paymentId)));
+export const linksByPaymentId = computed(() => {
+  const map = new Map<string, PaymentInvoiceLink[]>();
+  for (const link of paymentInvoiceLinkStore.rows) {
+    const group = map.get(link.paymentId);
+    if (group) group.push(link);
+    else map.set(link.paymentId, [link]);
+  }
+  return map;
+});
 export function hasPaymentInvoiceLink(row: Partial<PaymentRow>) {
-  return Boolean(row.linkedLedgerKey || (row.id && linkedIds.value.has(row.id)));
+  return Boolean(row.linkedLedgerKey || (row.id && linksByPaymentId.value.has(row.id)));
 }
 
 function legacyLink(row: PaymentRow, entry?: InvoiceFact): PaymentInvoiceLink {
@@ -69,7 +77,9 @@ function legacyLink(row: PaymentRow, entry?: InvoiceFact): PaymentInvoiceLink {
   };
 }
 export function effectiveLinksForPayment(paymentId: string, row: PaymentRow, links: PaymentInvoiceLink[], ledger: Ledger = {}) {
-  const stored = links.filter(link => link.paymentId === paymentId);
+  const stored = links === paymentInvoiceLinkStore.rows
+    ? (linksByPaymentId.value.get(paymentId) ?? [])
+    : links.filter(link => link.paymentId === paymentId);
   return stored.length || !row.linkedLedgerKey || row.supplementOnly || row.transferredPaymentId
     ? stored : [legacyLink(row, ledger[row.linkedLedgerKey])];
 }
@@ -138,8 +148,26 @@ export function migrateLegacyLinkedPayments(payments: PaymentRow[], journals: Pa
 
 export function registerPaymentRows(key: PaymentStoreKey, store: { rows: PaymentRow[] }) {
   owners.set(key, store);
-  if (store.rows.some(row => row.linkedLedgerKey) || paymentInvoiceLinkStore.rows.length)
+  const byPayment = linksByPaymentId.value;
+  let hasLegacyUnmigrated = false;
+  let hasScalarMismatch = false;
+  for (const row of store.rows) {
+    if (row.supplementOnly || row.transferredPaymentId) continue;
+    const existing = byPayment.get(row.id);
+    if (existing?.length) {
+      if (row.linkedLedgerKey !== existing[0]!.ledgerKey || row.invoiceState !== 'linked_invoice') {
+        hasScalarMismatch = true;
+      }
+    } else if (row.linkedLedgerKey) {
+      hasLegacyUnmigrated = true;
+      break;
+    }
+  }
+  if (hasLegacyUnmigrated) {
     migrateLegacyLinkedPayments(store.rows, [], loadLedger());
+  } else if (hasScalarMismatch) {
+    commitLinks(paymentInvoiceLinkStore.rows, new Set(byPayment.keys()));
+  }
 }
 // Remove orphan allocations in the same transaction as deleting their payment or journal.
 export function persistPaymentRows(key: PaymentStoreKey, rows: PaymentRow[]) {

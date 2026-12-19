@@ -1,7 +1,6 @@
 import { planPaymentAttachments } from './lib/payment-batch-matching.ts';
 import { linkPaymentFile } from './lib/payment-attachments.ts';
 import { parsePaymentEvidence, parsePaymentTransactions } from './lib/payment-evidence.ts';
-import { cleanupDeletedLedgerReferences } from './lib/archive-cascade.ts';
 import { appStorage } from './lib/app-storage.ts';
 import { appSettings } from './lib/app-settings.ts';
 import { syncInvoiceArchive } from './lib/invoice-local-archive.ts';
@@ -13,7 +12,7 @@ import { transferReceipt } from './lib/receipt-transfer.ts';
 import { fileHash, isPdf } from './lib/file-utils.ts';
 import { paymentStore, savePayments } from './lib/payment-store.ts';
 import { dailyJournalStore } from './lib/daily-journal-store.ts';
-import { effectivePaymentInvoiceLinks, invoicePaymentStats, paymentInvoiceLinkStore, type PaymentInvoiceLink } from './lib/payment-invoice-links.ts';
+import { effectivePaymentInvoiceLinks, invoicePaymentStats, paymentInvoiceLinkStore, removeLinksForLedgerKeys, type PaymentInvoiceLink } from './lib/payment-invoice-links.ts';
 import { inferInvoiceAccountBook, invoiceSettlementBadge, type AccountBook } from './lib/account-book.ts';
 import { getLedgerAttachment, saveLedgerAttachment, saveLedgerAttachmentsIfMissingBatch, appendInvoiceSupplement } from './lib/ledger-attachments.ts';
 import { withProjectAllocation, isMultiProject, projectAllocationState } from './lib/invoice-allocation.ts';
@@ -1206,7 +1205,7 @@ export const invoiceActions = {
       const result = persistLedgerTransition(plan, previousTrash, saveLedger);
       const removed = plan.trash.slice(0, plan.changed);
       try {
-        const { unlinkedPayments, unlinkedJournals } = cleanupDeletedLedgerReferences(removed.map(record => record.key));
+        const { unlinkedPayments, unlinkedJournals } = removeLinksForLedgerKeys(removed.map(record => record.key));
         if (unlinkedPayments || unlinkedJournals) {
           result.warning += `已自动解除 ${unlinkedPayments} 笔付款、${unlinkedJournals} 笔速记的失效发票绑定。`;
         }

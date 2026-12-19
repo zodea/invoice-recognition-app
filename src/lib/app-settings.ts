@@ -1,6 +1,6 @@
 import { reactive, ref } from 'vue'
 import type { AppSettings } from '../types/domain.ts'
-import { appStorage } from './app-storage.ts'
+import { appStorage, takeStoredJson } from './app-storage.ts'
 import { DEFAULT_INVOICE_TEMPLATE, GROUP_DIMENSIONS } from './invoice-export-package.ts'
 import { normalizeOcrRegionRules } from './ocr-region-rules.ts'
 
@@ -9,7 +9,10 @@ const TEMPLATE_KEY = 'invoiceFilenameTemplate'
 
 function load(): Required<AppSettings> {
   let value: Partial<AppSettings> = {}
-  try { value = JSON.parse(appStorage.getItem(KEY) || '{}') || {} } catch { /* 使用默认设置 */ }
+  try {
+    const loaded = takeStoredJson<Partial<AppSettings>>(KEY)
+    if (loaded && typeof loaded === 'object' && !Array.isArray(loaded)) value = loaded
+  } catch { /* 使用默认设置 */ }
   const dims = Array.isArray(value.invoiceArchiveDims) ? value.invoiceArchiveDims : []
   return {
     vlApiUrl: typeof value.vlApiUrl === 'string' ? value.vlApiUrl : '',

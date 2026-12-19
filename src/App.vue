@@ -5,7 +5,7 @@ import { Tabs } from '@vuetify/v0';
 import type { Component, ComponentPublicInstance } from 'vue';
 import { matchSupplementHash } from './composables/supplement-dialog.ts';
 import WorkspaceSkeleton from './components/WorkspaceSkeleton.vue';
-import { loadBookkeepingPrefs, saveBookkeepingPrefs } from './lib/bookkeeping.ts';
+import { bookkeepingPrefs, saveBookkeepingPrefs } from './lib/bookkeeping.ts';
 import { pendingInvoicePaymentCount, pendingPaymentCount } from './lib/payment-store.ts';
 
 const loaders = {
@@ -60,13 +60,11 @@ async function deliverTarget() {
   await handle.openExternalFilesOrRecord(pending.files, pending.id);
 }
 
-const initialPrefs = loadBookkeepingPrefs();
-const sidebarCollapsed = shallowRef(initialPrefs.sidebarCollapsed);
+const sidebarCollapsed = shallowRef(bookkeepingPrefs.sidebarCollapsed);
 
 function toggleSidebar() {
   sidebarCollapsed.value = !sidebarCollapsed.value;
-  const latest = loadBookkeepingPrefs();
-  saveBookkeepingPrefs({ ...latest, sidebarCollapsed: sidebarCollapsed.value });
+  saveBookkeepingPrefs({ ...bookkeepingPrefs, sidebarCollapsed: sidebarCollapsed.value });
 }
 
 const ledgerBuyerCheck = shallowRef('all');

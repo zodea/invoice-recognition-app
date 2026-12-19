@@ -110,15 +110,27 @@ fn checksum_reader(mut reader: impl Read, mut output: Option<&mut File>) -> Resu
     Ok((size, format!("{hash:016x}")))
 }
 
-fn regular(path: &Path) -> Result<()> {
-    let meta = fs::symlink_metadata(path).map_err(io)?;
-    if !meta.is_file() || meta.is_symlink() {
-        return Err("数据文件不是普通文件".into());
+fn is_link(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.is_symlink() || (meta.file_attributes() & 0x400 != 0)
     }
-    Ok(())
+    #[cfg(not(windows))]
+    {
+        meta.is_symlink()
+    }
 }
 
-fn blob_path(root: &Path, relative: &str) -> Result<PathBuf> {
+fn regular(path: &Path) -> Result<fs::Metadata> {
+    let meta = fs::symlink_metadata(path).map_err(io)?;
+    if !meta.is_file() || is_link(&meta) {
+        return Err("数据文件不是普通文件".into());
+    }
+    Ok(meta)
+}
+
+fn validate_blob_relative(relative: &str) -> Result<()> {
     // Archives never supply arbitrary OS paths, even if their manifest was edited.
     let parts: Vec<_> = Path::new(relative).components().collect();
     if !relative.starts_with("blobs/")
@@ -133,13 +145,30 @@ fn blob_path(root: &Path, relative: &str) -> Result<PathBuf> {
     {
         return Err("备份含有非法文件路径".into());
     }
+    Ok(())
+}
+
+fn check_blobs_dir(root: &Path) -> Result<PathBuf> {
     let directory = root.join("blobs");
-    if fs::symlink_metadata(&directory).map_err(io)?.is_symlink() {
+    let meta = fs::symlink_metadata(&directory).map_err(io)?;
+    if !meta.is_dir() || is_link(&meta) {
         return Err("原件目录不能是链接".into());
     }
-    let path = root.join(relative);
-    if path.exists() {
-        regular(&path)?;
+    Ok(directory)
+}
+
+fn blob_path(root: &Path, relative: &str) -> Result<PathBuf> {
+    validate_blob_relative(relative)?;
+    let directory = check_blobs_dir(root)?;
+    let path = directory.join(&relative[6..]);
+    match fs::symlink_metadata(&path) {
+        Ok(meta) => {
+            if !meta.is_file() || is_link(&meta) {
+                return Err("数据文件不是普通文件".into());
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(io(err)),
     }
     Ok(path)
 }
@@ -222,14 +251,17 @@ fn attachment_refs(snapshot: &Snapshot) -> Result<BTreeMap<String, BinaryEntry>>
 }
 
 fn validate_files(root: &Path, snapshot: &Snapshot, full: bool) -> Result<()> {
-    for entry in binary_refs(snapshot)?.values() {
-        let path = blob_path(root, &entry.path)?;
-        regular(&path)?;
-        if fs::metadata(&path).map_err(io)?.len() != entry.size {
+    let entries = binary_refs(snapshot)?;
+    let blobs_dir = check_blobs_dir(root)?;
+    for entry in entries.values() {
+        validate_blob_relative(&entry.path)?;
+        let path = blobs_dir.join(&entry.path[6..]);
+        let meta = regular(&path)?;
+        if meta.len() != entry.size {
             return Err("原件长度校验失败".into());
         }
         if full
-            && checksum_reader(File::open(path).map_err(io)?, None)?
+            && checksum_reader(File::open(&path).map_err(io)?, None)?
                 != (entry.size, entry.checksum.clone())
         {
             return Err("原件内容校验失败".into());
@@ -264,8 +296,11 @@ fn atomic_json(path: &Path, snapshot: &Snapshot) -> Result<()> {
 
 impl DiskStore {
     pub fn open(root: PathBuf) -> Result<Self> {
-        if root.exists() && fs::symlink_metadata(&root).map_err(io)?.is_symlink() {
-            return Err("数据目录不能是链接".into());
+        match fs::symlink_metadata(&root) {
+            Ok(meta) if is_link(&meta) => return Err("数据目录不能是链接".into()),
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(io(err)),
         }
         fs::create_dir_all(root.join("blobs"))
             .map_err(|e| format!("无法写入软件旁的“数据”目录，请将软件放到可写文件夹：{e}"))?;
@@ -280,19 +315,29 @@ impl DiskStore {
         lock.try_lock()
             .map_err(|_| "该数据目录正在被另一窗口使用，请先关闭另一窗口".to_string())?;
         let path = root.join("业务数据.json");
-        let loaded = if path.exists() {
-            (|| {
-                regular(&path)?;
-                if fs::metadata(&path).map_err(io)?.len() > MAX_MANIFEST {
+        let loaded = match fs::symlink_metadata(&path) {
+            Ok(meta) => (|| {
+                if !meta.is_file() || is_link(&meta) {
+                    return Err("数据文件不是普通文件".into());
+                }
+                if meta.len() > MAX_MANIFEST {
                     return Err("业务数据文件过大".into());
                 }
-                let data: Snapshot = serde_json::from_reader(File::open(path).map_err(io)?)
+                let file = File::open(&path).map_err(io)?;
+                let mut raw = Vec::with_capacity(meta.len() as usize);
+                file.take(MAX_MANIFEST + 1)
+                    .read_to_end(&mut raw)
+                    .map_err(io)?;
+                if raw.len() as u64 > MAX_MANIFEST {
+                    return Err("业务数据文件过大".into());
+                }
+                let data: Snapshot = serde_json::from_slice(&raw)
                     .map_err(|e| format!("业务数据损坏，请从备份恢复；未写入任何新数据：{e}"))?;
                 validate_files(&root, &data, false)?;
                 Ok(Some(data))
-            })()
-        } else {
-            Ok(None)
+            })(),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(io(err)),
         };
         let (snapshot, load_error) = match loaded {
             Ok(data) => (data, None),
@@ -633,13 +678,63 @@ fn summary(snapshot: &Snapshot) -> Value {
             _ => 0,
         }
     };
-    let files = binary_refs(snapshot).unwrap_or_default();
+    let files = attachment_refs(snapshot).unwrap_or_default();
     json!({ "ledger": count("invoiceLedger.v1"), "payments": count("paymentRecords.v1"), "suppliers": count("supplierDb.v1"),
         "trash": count("invoiceLedgerTrash.v1"), "records": snapshot.attachments.len(), "files": files.len(),
         "bytes": files.values().map(|e| e.size).sum::<u64>(), "settings": snapshot.values.len() })
 }
 
-pub struct LocalData(pub Mutex<std::result::Result<DiskStore, String>>);
+enum StoreState {
+    Opening(Option<std::thread::JoinHandle<Result<DiskStore>>>),
+    Ready(Result<DiskStore>),
+}
+
+impl StoreState {
+    fn resolve(&mut self) -> Result<&mut DiskStore> {
+        if let StoreState::Opening(handle) = self {
+            let result = match handle.take() {
+                Some(handle) => match handle.join() {
+                    Ok(res) => res,
+                    Err(_) => Err("本地数据初始化线程异常中断".into()),
+                },
+                None => Err("本地数据初始化状态异常".into()),
+            };
+            *self = StoreState::Ready(result);
+        }
+        match self {
+            StoreState::Ready(Ok(store)) => Ok(store),
+            StoreState::Ready(Err(error)) => Err(error.clone()),
+            StoreState::Opening(_) => unreachable!(),
+        }
+    }
+}
+
+pub struct LocalData(Mutex<StoreState>);
+
+impl LocalData {
+    fn open_in_background(root: Result<PathBuf>) -> Self {
+        let state = match root {
+            Ok(root) => {
+                crate::local_ocr::set_data_dir(root.clone());
+                match std::thread::Builder::new()
+                    .name("local-data-open".into())
+                    .spawn(move || DiskStore::open(root))
+                {
+                    Ok(handle) => StoreState::Opening(Some(handle)),
+                    Err(error) => StoreState::Ready(Err(io(error))),
+                }
+            }
+            Err(error) => StoreState::Ready(Err(error)),
+        };
+        Self(Mutex::new(state))
+    }
+
+    fn with_store<T>(&self, operation: impl FnOnce(&mut DiskStore) -> Result<T>) -> Result<T> {
+        let mut guard = self.0.lock().map_err(io)?;
+        let store = guard.resolve()?;
+        operation(store)
+    }
+}
 
 async fn access<T, F>(app: tauri::AppHandle, operation: F) -> Result<T>
 where
@@ -648,35 +743,51 @@ where
 {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<LocalData>();
-        let mut guard = state.0.lock().map_err(io)?;
-        operation(guard.as_mut().map_err(|e| e.clone())?)
+        state.with_store(operation)
     })
     .await
     .map_err(io)?
 }
 
-pub fn setup(app: &tauri::AppHandle) {
-    let result = (|| {
-        let exe = std::env::current_exe().map_err(io)?;
-        let directory = exe.parent().ok_or("无法找到软件目录")?;
-        // Debug builds have a separate synthetic workspace, never the installed data.
-        let root = if cfg!(debug_assertions) {
-            directory.join("调试数据")
-        } else {
-            directory.join("数据")
-        };
-        crate::local_ocr::set_data_dir(root.clone());
-        DiskStore::open(root)
-    })();
-    app.manage(LocalData(Mutex::new(result)));
+fn resolve_data_root() -> Result<PathBuf> {
+    let exe = std::env::current_exe().map_err(io)?;
+    let directory = exe.parent().ok_or("无法找到软件目录")?;
+    // Debug builds have a separate synthetic workspace, never the installed data.
+    Ok(if cfg!(debug_assertions) {
+        directory.join("调试数据")
+    } else {
+        directory.join("数据")
+    })
+}
+
+pub fn start_opening() -> LocalData {
+    LocalData::open_in_background(resolve_data_root())
+}
+
+fn init_payload(s: &mut DiskStore, boot: Option<bool>) -> Value {
+    if boot == Some(true) {
+        s.restored = false;
+        let snapshot = s
+            .snapshot
+            .as_ref()
+            .map(|snap| json!({ "values": &snap.values }));
+        return json!({
+            "root": &s.root,
+            "snapshot": snapshot,
+            "loadError": &s.load_error,
+        });
+    }
+    json!({
+        "root": &s.root,
+        "snapshot": &s.snapshot,
+        "loadError": &s.load_error,
+        "summary": s.snapshot.as_ref().map(summary),
+    })
 }
 
 #[tauri::command]
 pub async fn local_data_init(app: tauri::AppHandle, boot: Option<bool>) -> Result<Value> {
-    access(app, move |s| {
-        if boot == Some(true) { s.restored = false; }
-        Ok(json!({ "root": s.root, "snapshot": s.snapshot, "loadError": s.load_error, "summary": s.snapshot.as_ref().map(summary) }))
-    }).await
+    access(app, move |s| Ok(init_payload(s, boot))).await
 }
 
 #[tauri::command]
@@ -1246,5 +1357,45 @@ mod tests {
             b"damaged manifest"
         );
         assert_eq!(store.current().unwrap(), &original);
+    }
+
+    #[test]
+    fn background_open_and_slim_boot_payload_preserve_semantics() {
+        let workspace = Workspace::new();
+        let original = {
+            let mut store = workspace.store();
+            populated(&mut store)
+        };
+        let local = LocalData::open_in_background(Ok(workspace.0.clone()));
+        let boot = local.with_store(|s| Ok(init_payload(s, Some(true)))).unwrap();
+        assert_eq!(boot["root"], workspace.0.to_string_lossy().as_ref());
+        assert!(boot["loadError"].is_null());
+        assert!(boot.get("summary").is_none());
+        assert!(boot["snapshot"].get("attachments").is_none());
+        assert_eq!(
+            serde_json::from_value::<BTreeMap<String, String>>(boot["snapshot"]["values"].clone())
+                .unwrap(),
+            original.values
+        );
+
+        let full = local.with_store(|s| Ok(init_payload(s, None))).unwrap();
+        assert_eq!(full["summary"]["files"], 2);
+        assert_eq!(full["summary"]["ledger"], 1);
+        assert_eq!(full["snapshot"]["attachments"].as_object().unwrap().len(), 1);
+
+        // Lock contention is preserved through background open.
+        let second = LocalData::open_in_background(Ok(workspace.0.clone()));
+        assert!(second.with_store(|_| Ok(())).is_err());
+
+        // Damaged manifest preserves loadError in slim boot payload.
+        drop(second);
+        drop(local);
+        fs::write(workspace.0.join("业务数据.json"), b"broken").unwrap();
+        let damaged = LocalData::open_in_background(Ok(workspace.0.clone()));
+        let damaged_boot = damaged
+            .with_store(|s| Ok(init_payload(s, Some(true))))
+            .unwrap();
+        assert!(damaged_boot["snapshot"].is_null());
+        assert!(damaged_boot["loadError"].as_str().is_some());
     }
 }

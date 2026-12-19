@@ -51,9 +51,13 @@ const selectedYear = shallowRef('');
 const page = shallowRef(1);
 const pageSize = 20;
 
+function compareDesc(a: string, b: string) {
+  return a === b ? 0 : b > a ? 1 : -1;
+}
+
 const filteredRows = computed(() => {
   const list = [...reimbursementReceiptStore.rows].sort(
-    (a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)
+    (a, b) => compareDesc(a.date, b.date) || compareDesc(a.createdAt, b.createdAt)
   );
   return selectedYear.value ? list.filter(r => r.date.startsWith(selectedYear.value)) : list;
 });

@@ -1,5 +1,5 @@
 import { reactive } from 'vue';
-import { appStorage } from './app-storage.ts';
+import { appStorage, takeStoredJson } from './app-storage.ts';
 
 export interface ReimbursementBatchGroup {
   buyer: string;
@@ -30,7 +30,7 @@ const storageKey = 'reimbursementBatches.v1';
 
 function loadInitial(): ReimbursementBatch[] {
   try {
-    const raw = JSON.parse(appStorage.getItem(storageKey) ?? '[]');
+    const raw = takeStoredJson<unknown>(storageKey) ?? [];
     return Array.isArray(raw) ? raw : [];
   } catch {
     return [];

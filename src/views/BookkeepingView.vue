@@ -2,14 +2,11 @@
 import { computed, defineAsyncComponent, shallowRef, watch } from 'vue';
 import { UiTabsParts } from '../components/ui/tabs';
 import AppIcon from '../components/AppIcon.vue';
-import ReimbursementReceiptPanel from '../components/bookkeeping/ReimbursementReceiptPanel.vue';
-import ReimbursementBatchModal from '../components/bookkeeping/ReimbursementBatchModal.vue';
-import ReimbursementBatchListModal from '../components/bookkeeping/ReimbursementBatchListModal.vue';
 import ConfirmAction from '../components/ConfirmAction.vue';
-import BookkeepingDetailDrawer from '../components/bookkeeping/BookkeepingDetailDrawer.vue';
 import DailyLedgerStream from '../components/bookkeeping/DailyLedgerStream.vue';
 import QuickEntryForm from '../components/bookkeeping/QuickEntryForm.vue';
 import { inferPaymentAccountBook } from '../lib/account-book.ts';
+import { normalizeEntityName } from '../lib/entity-resolver.ts';
 import { addPaymentInvoiceLink, hasPaymentInvoiceLink } from '../lib/payment-invoice-links.ts';
 import { isExpenseRow, reimbursementReceiptStore } from '../lib/reimbursement-receipts.ts';
 import { reimbursementBatchStore } from '../lib/reimbursement-batches.ts';
@@ -35,8 +32,6 @@ import {
 import { pickPaymentExportWriter } from '../lib/payment-evidence-export.ts';
 import { exportPaymentList } from '../lib/payment-list-export.ts';
 import { paymentStore, savePayments } from '../lib/payment-store.ts';
-import { invoiceActions, invoiceStore } from '../invoiceStore.ts';
-import { ledgerKey, saveLedger } from '../lib/invoice-ledger-state.ts';
 import {
   buildDailyBookkeepingRecord,
   filterBookkeepingRecords,
@@ -165,6 +160,10 @@ async function handleQuickSubmit({ draft, evidenceCandidate, extraEvidenceCandid
     // 发票类凭证：同时写入历史进项台账并自动建立 M:N 核销关联
     if (draft.voucherType === 'invoice' && !isInflowPayment(record)) {
       try {
+        const [{ invoiceActions, invoiceStore }, { ledgerKey, saveLedger }] = await Promise.all([
+          import('../invoiceStore.ts'),
+          import('../lib/invoice-ledger-state.ts'),
+        ]);
         const totalNum = Number(record.total) || 0;
         const taxNum = Number(draft.invoiceTax) || 0;
         const amountNum = Math.round((totalNum - taxNum) * 100) / 100;
@@ -303,20 +302,38 @@ async function transferToPayments(targetRecords: PaymentRow[]) {
 
 /* ==================== 个人报销明细 ==================== */
 const ReimbursementPanel = defineAsyncComponent(() => import('../components/reimbursement/ReimbursementPanel.vue'));
+const ReimbursementReceiptPanel = defineAsyncComponent(() => import('../components/bookkeeping/ReimbursementReceiptPanel.vue'));
+const ReimbursementBatchModal = defineAsyncComponent(() => import('../components/bookkeeping/ReimbursementBatchModal.vue'));
+const ReimbursementBatchListModal = defineAsyncComponent(() => import('../components/bookkeeping/ReimbursementBatchListModal.vue'));
+const BookkeepingDetailDrawer = defineAsyncComponent(() => import('../components/bookkeeping/BookkeepingDetailDrawer.vue'));
 const templateOpen = shallowRef(false);
 const batchModalOpen = shallowRef(false);
 const batchListOpen = shallowRef(false);
 
+const normalizedBuyerSet = computed(() => {
+  const set = new Set<string>();
+  for (const buyer of directory.buyers) {
+    const norm = normalizeEntityName(buyer);
+    if (norm) set.add(norm);
+  }
+  return set;
+});
+
+function compareDesc(a: string, b: string) {
+  return a === b ? 0 : b > a ? 1 : -1;
+}
+
 const paymentRows = computed(() => new Set(paymentStore.rows));
-const personalRecords = computed(() =>
-  [...paymentStore.rows, ...dailyJournalStore.rows].filter(row =>
+const personalRecords = computed(() => {
+  const buyers = normalizedBuyerSet.value;
+  return [...paymentStore.rows, ...dailyJournalStore.rows].filter(row =>
     isExpenseRow(row) &&
     inferPaymentAccountBook(row, {
       hasInvoiceLinks: hasPaymentInvoiceLink(row),
-      buyerArchive: directory.buyers,
+      buyerArchive: buyers,
     }) === 'personal'
-  )
-);
+  );
+});
 
 const personalMonth = shallowRef('');
 const personalQuery = shallowRef('');
@@ -342,7 +359,7 @@ const personalFiltered = computed(() =>
       if (personalVoucher.value === 'payment') return row.voucherType !== 'invoice';
       return true;
     })
-    .sort((a, b) => (b.date || '').localeCompare(a.date || ''))
+    .sort((a, b) => compareDesc(a.date || '', b.date || ''))
 );
 
 const personalPaged = computed(() => paginateRecords(personalFiltered.value, personalPage.value, personalPageSize.value));
@@ -630,6 +647,7 @@ function voucherTag(row: PaymentRow): { cls: string; icon: string; label: string
 
       <!-- Tab 2: 个人报销明细 -->
       <UiTabsParts.Panel value="reimburse" class="worker-panel" style="gap:var(--gap)">
+        <template v-if="stage === 'reimburse'">
         <div class="kpis">
           <div class="kpi sm hl">
             <div class="lb">未报销 · 可报</div>
@@ -774,15 +792,17 @@ function voucherTag(row: PaymentRow): { cls: string; icon: string; label: string
             </span>
           </div>
         </section>
+        </template>
       </UiTabsParts.Panel>
 
       <!-- Tab 3: 收款登记 -->
       <UiTabsParts.Panel value="receipts" class="worker-panel">
-        <ReimbursementReceiptPanel :personal-payments="personalRecords" />
+        <ReimbursementReceiptPanel v-if="stage === 'receipts'" :personal-payments="personalRecords" />
       </UiTabsParts.Panel>
     </UiTabsParts.Root>
 
     <ReimbursementBatchModal
+      v-if="batchModalOpen"
       v-model:open="batchModalOpen"
       :selected-records="selectedPersonal.length ? selectedPersonal : personalFiltered"
       :ineligible-records="personalKpis.ineligible"
@@ -790,9 +810,10 @@ function voucherTag(row: PaymentRow): { cls: string; icon: string; label: string
       @created="onBatchCreated"
       @fix-ineligible="personalStatus = 'unreimbursed'"
     />
-    <ReimbursementBatchListModal v-model:open="batchListOpen" @revoke-records="onRevokeBatchRecords" />
+    <ReimbursementBatchListModal v-if="batchListOpen" v-model:open="batchListOpen" @revoke-records="onRevokeBatchRecords" />
     <ReimbursementPanel v-if="templateOpen" kind="payment" :records="exportTargets" @close="templateOpen = false" />
     <BookkeepingDetailDrawer
+      v-if="drawerOpen"
       v-model:open="drawerOpen"
       :record="activeRecord"
       :allow-transfer-to-payment="drawerSource === 'journal' && !activeRecord?.transferredPaymentId"

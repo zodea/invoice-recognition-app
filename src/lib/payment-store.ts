@@ -1,11 +1,14 @@
 import type { PaymentRow } from './payment-types.ts';
-import { appStorage } from './app-storage.ts';
+import { takeStoredJson } from './app-storage.ts';
 import { computed, reactive } from 'vue';
 import { hasPaymentInvoiceLink, persistPaymentRows, registerPaymentRows } from './payment-invoice-links.ts';
 
 const STORAGE_KEY = 'paymentRecords.v1';
 let rows: PaymentRow[] = [];
-try { rows = JSON.parse(appStorage.getItem(STORAGE_KEY) || '[]'); } catch { /* 首次运行或存储不可用 */ }
+try {
+  const loaded = takeStoredJson<PaymentRow[]>(STORAGE_KEY);
+  if (Array.isArray(loaded)) rows = loaded;
+} catch { /* 首次运行或存储不可用 */ }
 export const paymentStore = reactive({ rows });
 registerPaymentRows(STORAGE_KEY, paymentStore);
 

@@ -1,5 +1,5 @@
 import { reactive } from 'vue'
-import { appStorage } from './app-storage.ts'
+import { appStorage, takeStoredJson } from './app-storage.ts'
 import { moneyCents } from './invoice-allocation.ts'
 import { isInflowPayment } from './payment-store.ts'
 import type { PaymentRow } from './payment-types.ts'
@@ -34,7 +34,7 @@ function validate(rows: ReimbursementReceipt[]) {
 }
 
 export const reimbursementReceiptStore = reactive({
-  rows: validate(JSON.parse(appStorage.getItem(storageKey) ?? '[]')),
+  rows: validate(takeStoredJson<ReimbursementReceipt[]>(storageKey) ?? []),
 })
 
 export function saveReimbursementReceipts(rows: ReimbursementReceipt[]) {

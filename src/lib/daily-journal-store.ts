@@ -1,4 +1,4 @@
-import { appStorage } from './app-storage.ts';
+import { takeStoredJson } from './app-storage.ts';
 import { reactive } from 'vue';
 import { countPaymentExpense } from './payment-store.ts';
 import { persistPaymentRows, registerPaymentRows } from './payment-invoice-links.ts';
@@ -7,7 +7,8 @@ import type { PaymentRow } from './payment-types.ts';
 const STORAGE_KEY = 'dailyJournal.v1';
 let initialRows:PaymentRow[] = [];
 try {
-  initialRows = JSON.parse(appStorage.getItem(STORAGE_KEY) || '[]');
+  const loaded = takeStoredJson<PaymentRow[]>(STORAGE_KEY);
+  if (Array.isArray(loaded)) initialRows = loaded;
 } catch { /* 首次运行或存储不可用 */ }
 
 export const dailyJournalStore = reactive({ rows: initialRows });

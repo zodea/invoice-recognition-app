@@ -1,10 +1,9 @@
 <script setup lang="ts">
-import { computed, onActivated, onDeactivated, reactive, ref, shallowRef, watch } from 'vue';
+import { computed, defineAsyncComponent, onActivated, onDeactivated, reactive, ref, shallowRef, watch } from 'vue';
 import { defaultWindow, useEventListener } from '@vueuse/core';
 import UiFileDropzone from '../ui/UiFileDropzone.vue';
 import { UiModal } from '../ui/modal';
 import AppIcon from '../AppIcon.vue';
-import EvidenceDocument from '../EvidenceDocument.vue';
 import EvidenceThumbnail from '../EvidenceThumbnail.vue';
 import V4DateInput from '../v4/V4DateInput.vue';
 import V4SiteCombobox from '../v4/V4SiteCombobox.vue';
@@ -16,10 +15,11 @@ import {
   calcDraftLinesTotal,
   calcLineSubtotal,
 } from '../../lib/bookkeeping.ts';
-import { recognizePaymentEvidenceFile } from '../../lib/payment-evidence-import.ts';
 import { emptySupplier, matchSupplierExact, saveSuppliers, supplierStore } from '../../lib/supplier-directory.ts';
 import { toast, toastInfo, toastWarn } from '../../lib/toast.ts';
 import type { PaymentCandidate, QuickEntrySubmission } from '../../lib/payment-types.ts';
+
+const EvidenceDocument = defineAsyncComponent(() => import('../EvidenceDocument.vue'));
 
 const props = withDefaults(defineProps<{
   recentProjects?: string[];
@@ -198,6 +198,7 @@ async function processEvidenceFiles(files: File[]) {
       const idx = attachments.value.length - 1;
       activeAttIdx.value = idx;
       try {
+        const { recognizePaymentEvidenceFile } = await import('../../lib/payment-evidence-import.ts');
         const candidate = await recognizePaymentEvidenceFile(file);
         attachments.value[idx] = candidate;
         const f = candidate.fields || {};
