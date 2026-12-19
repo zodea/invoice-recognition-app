@@ -8,6 +8,9 @@ importers:
 
   .:
     dependencies:
+      '@gutenye/ocr-models':
+        specifier: 1.4.2
+        version: 1.4.2
       '@gutenye/ocr-node':
         specifier: ^1.4.9
         version: 1.4.9
@@ -17,6 +20,9 @@ importers:
       '@tauri-apps/api':
         specifier: 2.13.0
         version: 2.13.0
+      '@techstark/opencv-js':
+        specifier: 4.9.0-release.3
+        version: 4.9.0-release.3
       '@vuetify/v0':
         specifier: 1.4.0
         version: 1.4.0(@floating-ui/dom@1.8.0)(vue@3.5.46(typescript@6.0.3))
@@ -26,12 +32,21 @@ importers:
       exceljs:
         specifier: 4.4.0
         version: 4.4.0
+      js-clipper:
+        specifier: 1.0.1
+        version: 1.0.1
+      onnxruntime-node:
+        specifier: 1.31.1
+        version: 1.31.1
       pdf-lib:
         specifier: 1.17.1
         version: 1.17.1
       pdfjs-dist:
         specifier: 6.5.438
         version: 6.5.438
+      sharp:
+        specifier: 0.34.5
+        version: 0.34.5
       vue:
         specifier: 3.5.46
         version: 3.5.46(typescript@6.0.3)

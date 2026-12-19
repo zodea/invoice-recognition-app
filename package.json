@@ -28,14 +28,19 @@
     "check": "pnpm typecheck && pnpm lint && pnpm test && pnpm test:coverage && pnpm build && pnpm test:e2e"
   },
   "dependencies": {
+    "@gutenye/ocr-models": "1.4.2",
     "@gutenye/ocr-node": "^1.4.9",
     "@paddlejs-models/ocr": "1.2.4",
     "@tauri-apps/api": "2.13.0",
+    "@techstark/opencv-js": "4.9.0-release.3",
     "@vuetify/v0": "1.4.0",
     "@vueuse/core": "15.1.0",
     "exceljs": "4.4.0",
+    "js-clipper": "1.0.1",
+    "onnxruntime-node": "1.31.1",
     "pdf-lib": "1.17.1",
     "pdfjs-dist": "6.5.438",
+    "sharp": "0.34.5",
     "vue": "3.5.46",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
