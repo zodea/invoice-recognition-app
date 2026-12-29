@@ -234,7 +234,7 @@ jobs:
             -srcfolder .tmp/dmg-root \
             -ov \
             -fs HFS+ \
-            -format ULFO \
+            -format ULMO \
             "$OUT_DMG"
           if [ ! -f "$OUT_DMG" ] && [ -f "${OUT_DMG}.dmg" ]; then
             mv "${OUT_DMG}.dmg" "$OUT_DMG"
