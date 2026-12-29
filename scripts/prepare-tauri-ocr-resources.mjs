@@ -49,7 +49,9 @@ for (const existing of readdirSync(ortDst)) {
   }
 }
 
-if (process.platform === 'win32') {
+if (process.env.ORT_SKIP_STAGE === '1') {
+  console.log('ORT_SKIP_STAGE=1: 跳过 node_modules 内置 ORT 复制（由打包流水线注入官方 Frameworks 动态库）')
+} else if (process.platform === 'win32') {
   const ortSrc = path.join(ortBase, 'win32', targetArch === 'arm64' ? 'arm64' : 'x64')
   const dllSrc = path.join(ortSrc, 'onnxruntime.dll')
   if (!existsSync(dllSrc)) {

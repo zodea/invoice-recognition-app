@@ -17,7 +17,7 @@ permissions:
 jobs:
   build-macos:
     name: macOS ${{ matrix.label }} (DMG & PKG < 30MB)
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     strategy:
       fail-fast: false
       matrix:
@@ -28,14 +28,14 @@ jobs:
             ort_tgz: onnxruntime-osx-arm64-1.23.2.tgz
             ort_dir: onnxruntime-osx-arm64-1.23.2
             ort_sha256: b4d513ab2b26f088c66891dbbc1408166708773d7cc4163de7bdca0e9bbb7856
-            run_smoke_test: 'true'
+            run_smoke_test: 'false'
           - label: Intel (x64)
             rust_target: x86_64-apple-darwin
             asset_arch: x64
             ort_tgz: onnxruntime-osx-x86_64-1.23.2.tgz
             ort_dir: onnxruntime-osx-x86_64-1.23.2
             ort_sha256: d10359e16347b57d9959f7e80a225a5b4a66ed7d7e007274a15cae86836485a6
-            run_smoke_test: 'false'
+            run_smoke_test: 'true'
     env:
       MACOSX_DEPLOYMENT_TARGET: '13.4'
     steps:
@@ -79,6 +79,8 @@ jobs:
 
       - name: Stage slim Tauri OCR model resources
         run: pnpm ocr:stage-tauri
+        env:
+          ORT_SKIP_STAGE: '1'
 
       - name: Cache macOS ONNX Runtime 1.23.2 (${{ matrix.asset_arch }})
         id: cache-macos-ort
