@@ -65,12 +65,10 @@ jobs:
         with:
           workspaces: src-tauri -> target
           key: ${{ matrix.rust_target }}
+          cache-on-failure: 'true'
 
       - name: Install Node dependencies
         run: pnpm install --frozen-lockfile
-
-      - name: Install Python ONNX FP16 dependencies
-        run: python -m pip install --upgrade pip onnx onnxconverter-common
 
       - name: Cache PP-OCRv5 slim FP16 models
         id: cache-ocr-models
@@ -78,6 +76,10 @@ jobs:
         with:
           path: ocr-models-v5
           key: ocr-models-v5-slim-fp16-${{ hashFiles('scripts/prepare-ocr-models.mjs', 'scripts/convert-onnx-fp16.py') }}
+
+      - name: Install Python ONNX FP16 dependencies
+        if: steps.cache-ocr-models.outputs.cache-hit != 'true'
+        run: python -m pip install --upgrade pip onnx onnxconverter-common
 
       - name: Prepare PP-OCRv5 slim FP16 models
         if: steps.cache-ocr-models.outputs.cache-hit != 'true'
@@ -179,6 +181,7 @@ jobs:
             --root .tmp/pkg-root \
             --component-plist .tmp/component.plist \
             --scripts .tmp/pkg-scripts \
+            --min-os-version 13.4 \
             --compression latest \
             --identifier com.zodea.songhuodanocr.pkg \
             --version "$VERSION" \
