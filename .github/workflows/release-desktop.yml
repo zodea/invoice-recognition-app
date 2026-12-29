@@ -143,8 +143,6 @@ jobs:
           cp "$ORT_DYLIB" "$APP_BUNDLE/Contents/Frameworks/libonnxruntime.dylib"
           chmod 755 "$APP_BUNDLE/Contents/Frameworks/libonnxruntime.dylib"
           chmod 755 "$APP_BUNDLE/Contents/MacOS/songhuodan-ocr-app"
-          strip -x "$APP_BUNDLE/Contents/Frameworks/libonnxruntime.dylib" || true
-          strip -x "$APP_BUNDLE/Contents/MacOS/songhuodan-ocr-app" || true
 
           # 2. 清理扩展属性并由内而外执行完整 Bundle 级 Ad-hoc 签名（生成并封印 Contents/_CodeSignature/CodeResources）
           xattr -cr "$APP_BUNDLE"
