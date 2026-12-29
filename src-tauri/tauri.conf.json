@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "送货单发票识别助手",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "identifier": "com.zodea.songhuodanocr",
   "build": {
     "beforeDevCommand": "pnpm dev",
@@ -42,6 +42,11 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "macOS": {
+      "minimumSystemVersion": "13.4",
+      "signingIdentity": "-",
+      "hardenedRuntime": false
+    },
     "windows": {
       "nsis": {
         "languages": [

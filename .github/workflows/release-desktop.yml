@@ -1,0 +1,432 @@
+name: Release Desktop (Windows & macOS)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      rebuild_windows:
+        description: '强制在云端重新构建 Windows 安装包（默认仅当 Release 尚无 exe 时构建）'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: macOS ${{ matrix.label }} (DMG & PKG < 30MB)
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Apple Silicon (arm64)
+            rust_target: aarch64-apple-darwin
+            asset_arch: aarch64
+            ort_tgz: onnxruntime-osx-arm64-1.23.2.tgz
+            ort_dir: onnxruntime-osx-arm64-1.23.2
+            ort_sha256: b4d513ab2b26f088c66891dbbc1408166708773d7cc4163de7bdca0e9bbb7856
+            run_smoke_test: 'true'
+          - label: Intel (x64)
+            rust_target: x86_64-apple-darwin
+            asset_arch: x64
+            ort_tgz: onnxruntime-osx-x86_64-1.23.2.tgz
+            ort_dir: onnxruntime-osx-x86_64-1.23.2
+            ort_sha256: d10359e16347b57d9959f7e80a225a5b4a66ed7d7e007274a15cae86836485a6
+            run_smoke_test: 'false'
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '13.4'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Setup Python (for OCR model FP16 conversion)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Setup Rust stable (${{ matrix.rust_target }})
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Install Node dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Python ONNX FP16 dependencies
+        run: python -m pip install --upgrade pip onnx onnxconverter-common
+
+      - name: Cache PP-OCRv5 slim FP16 models
+        id: cache-ocr-models
+        uses: actions/cache@v4
+        with:
+          path: ocr-models-v5
+          key: ocr-models-v5-slim-fp16-${{ hashFiles('scripts/prepare-ocr-models.mjs', 'scripts/convert-onnx-fp16.py') }}
+
+      - name: Prepare PP-OCRv5 slim FP16 models
+        if: steps.cache-ocr-models.outputs.cache-hit != 'true'
+        run: pnpm ocr:prepare
+
+      - name: Stage slim Tauri OCR model resources
+        run: pnpm ocr:stage-tauri
+
+      - name: Cache macOS ONNX Runtime 1.23.2 (${{ matrix.asset_arch }})
+        id: cache-macos-ort
+        uses: actions/cache@v4
+        with:
+          path: .tmp/macos-ort-${{ matrix.asset_arch }}
+          key: macos-ort-1.23.2-${{ matrix.asset_arch }}-${{ matrix.ort_sha256 }}
+
+      - name: Download & verify macOS ONNX Runtime (${{ matrix.asset_arch }})
+        if: steps.cache-macos-ort.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          DEST=".tmp/macos-ort-${{ matrix.asset_arch }}"
+          rm -rf "$DEST"
+          mkdir -p "$DEST"
+          curl -fL --retry 3 \
+            "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/${{ matrix.ort_tgz }}" \
+            -o "$DEST/${{ matrix.ort_tgz }}"
+          ACTUAL_SHA=$(shasum -a 256 "$DEST/${{ matrix.ort_tgz }}" | awk '{print $1}')
+          if [ "$ACTUAL_SHA" != "${{ matrix.ort_sha256 }}" ]; then
+            echo "ONNX Runtime SHA256 校验失败: expected=${{ matrix.ort_sha256 }}, actual=${ACTUAL_SHA}" >&2
+            exit 1
+          fi
+          tar -xzf "$DEST/${{ matrix.ort_tgz }}" -C "$DEST"
+
+      - name: Build Tauri .app bundle (${{ matrix.rust_target }})
+        run: >-
+          pnpm exec tauri build
+          --bundles app
+          --target ${{ matrix.rust_target }}
+          --config '{"bundle":{"resources":["resources/ocr-models-v5/*"]}}'
+
+      - name: Sign .app bundle inside-out, build PKG & DMG (< 30 MB), and verify installation
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-macos
+          VERSION=$(node -p "require('./package.json').version")
+          echo "APP_VERSION=${VERSION}" >> "$GITHUB_ENV"
+
+          APP_BUNDLE="src-tauri/target/${{ matrix.rust_target }}/release/bundle/macos/送货单发票识别助手.app"
+          if [ ! -d "$APP_BUNDLE" ]; then
+            echo "未找到生成的 .app 包: $APP_BUNDLE" >&2
+            exit 1
+          fi
+
+          # 1. 将动态库放入 Apple 规范要求的 Contents/Frameworks/（避免 Contents/Resources 内嵌可执行代码导致签名被拒）
+          ORT_DYLIB=".tmp/macos-ort-${{ matrix.asset_arch }}/${{ matrix.ort_dir }}/lib/libonnxruntime.1.23.2.dylib"
+          mkdir -p "$APP_BUNDLE/Contents/Frameworks"
+          rm -rf "$APP_BUNDLE/Contents/Resources/resources/ort" "$APP_BUNDLE/Contents/Resources/ort"
+          cp "$ORT_DYLIB" "$APP_BUNDLE/Contents/Frameworks/libonnxruntime.dylib"
+          chmod 755 "$APP_BUNDLE/Contents/Frameworks/libonnxruntime.dylib"
+          chmod 755 "$APP_BUNDLE/Contents/MacOS/songhuodan-ocr-app"
+
+          # 2. 清理扩展属性并由内而外执行完整 Bundle 级 Ad-hoc 签名（生成并封印 Contents/_CodeSignature/CodeResources）
+          xattr -cr "$APP_BUNDLE"
+          codesign --force --sign - --timestamp=none "$APP_BUNDLE/Contents/Frameworks/libonnxruntime.dylib"
+          codesign --force --sign - --timestamp=none "$APP_BUNDLE/Contents/MacOS/songhuodan-ocr-app"
+          codesign --force --sign - --timestamp=none "$APP_BUNDLE"
+
+          test -f "$APP_BUNDLE/Contents/_CodeSignature/CodeResources"
+          codesign --verify --deep --strict --verbose=4 "$APP_BUNDLE"
+          lipo -info "$APP_BUNDLE/Contents/MacOS/songhuodan-ocr-app"
+          lipo -info "$APP_BUNDLE/Contents/Frameworks/libonnxruntime.dylib"
+
+          # 3. 构建一键图形向导安装包 (.pkg)，强制安装到 /Applications（禁止重定位到下载目录）并在 postinstall 自动清理隔离属性
+          rm -rf .tmp/pkg-root .tmp/pkg-scripts .tmp/component.plist
+          mkdir -p .tmp/pkg-root/Applications .tmp/pkg-scripts
+          ditto "$APP_BUNDLE" ".tmp/pkg-root/Applications/送货单发票识别助手.app"
+          pkgbuild --analyze --root .tmp/pkg-root .tmp/component.plist
+          /usr/libexec/PlistBuddy -c "Set :0:BundleIsRelocatable false" .tmp/component.plist
+
+          cat > .tmp/pkg-scripts/postinstall <<'POSTEOF'
+          #!/bin/bash
+          APP="/Applications/送货单发票识别助手.app"
+          if [ -d "$APP" ]; then
+            /usr/bin/xattr -cr "$APP" >/dev/null 2>&1 || true
+            /usr/bin/codesign --verify --deep --strict "$APP" >/dev/null 2>&1 || \
+              /usr/bin/codesign --force --deep --sign - --timestamp=none "$APP" >/dev/null 2>&1 || true
+          fi
+          exit 0
+          POSTEOF
+          chmod 755 .tmp/pkg-scripts/postinstall
+
+          OUT_PKG="release-macos/songhuodan-ocr-app_${VERSION}_macos_${{ matrix.asset_arch }}.pkg"
+          pkgbuild \
+            --root .tmp/pkg-root \
+            --component-plist .tmp/component.plist \
+            --scripts .tmp/pkg-scripts \
+            --identifier com.zodea.songhuodanocr.pkg \
+            --version "$VERSION" \
+            --install-location / \
+            "$OUT_PKG"
+
+          # 4. 在真实 macOS 环境模拟用户安装 .pkg 并执行启动 + ONNX Runtime / PP-OCRv5 模型加载冒烟测试
+          if [ "${{ matrix.run_smoke_test }}" = "true" ]; then
+            sudo rm -rf "/Applications/送货单发票识别助手.app"
+            sudo installer -pkg "$OUT_PKG" -target /
+            test -d "/Applications/送货单发票识别助手.app/Contents/_CodeSignature"
+            codesign --verify --deep --strict --verbose=2 "/Applications/送货单发票识别助手.app"
+            SONGHUODAN_SMOKE_TEST=1 "/Applications/送货单发票识别助手.app/Contents/MacOS/songhuodan-ocr-app"
+          fi
+
+          # 5. 构建兼容全版本 macOS 的 .dmg 磁盘镜像（附带 Applications 快捷方式与“双击一键安装并打开.command”辅助脚本）
+          rm -rf .tmp/dmg-root .tmp/raw.dmg
+          mkdir -p .tmp/dmg-root
+          ditto "$APP_BUNDLE" ".tmp/dmg-root/送货单发票识别助手.app"
+          ln -s /Applications ".tmp/dmg-root/Applications"
+
+          cat > ".tmp/dmg-root/双击一键安装并打开.command" <<'CMDEOF'
+          #!/bin/bash
+          set -e
+          DIR="$(cd "$(dirname "$0")" && pwd)"
+          SRC="$DIR/送货单发票识别助手.app"
+          DST="/Applications/送货单发票识别助手.app"
+          echo "=========================================="
+          echo "  正在安装【送货单发票识别助手】到 /Applications ..."
+          echo "=========================================="
+          if [ -d "$SRC" ]; then
+            rm -rf "$DST" 2>/dev/null || sudo rm -rf "$DST"
+            ditto "$SRC" "$DST" 2>/dev/null || sudo ditto "$SRC" "$DST"
+          fi
+          if [ ! -d "$DST" ]; then
+            echo "❌ 未找到应用程序包，请确认磁盘映像未损坏。"
+            exit 1
+          fi
+          xattr -cr "$DST" 2>/dev/null || sudo xattr -cr "$DST"
+          codesign --verify --deep --strict "$DST" >/dev/null 2>&1 || \
+            codesign --force --deep --sign - --timestamp=none "$DST" 2>/dev/null || \
+            sudo codesign --force --deep --sign - --timestamp=none "$DST"
+          echo "✅ 安装与权限修复完成，正在打开【送货单发票识别助手】..."
+          open "$DST"
+          CMDEOF
+          chmod 755 ".tmp/dmg-root/双击一键安装并打开.command"
+          xattr -cr .tmp/dmg-root
+
+          OUT_DMG="release-macos/songhuodan-ocr-app_${VERSION}_macos_${{ matrix.asset_arch }}.dmg"
+          hdiutil create \
+            -volname "送货单发票识别助手" \
+            -srcfolder .tmp/dmg-root \
+            -ov \
+            -fs HFS+ \
+            -format UDZO \
+            -imagekey zlib-level=9 \
+            "$OUT_DMG"
+
+          DMG_BYTES=$(stat -f%z "$OUT_DMG")
+          if [ "$DMG_BYTES" -ge 31457280 ]; then
+            mv "$OUT_DMG" .tmp/raw.dmg
+            hdiutil convert .tmp/raw.dmg -format ULFO -o "$OUT_DMG"
+            if [ ! -f "$OUT_DMG" ] && [ -f "${OUT_DMG}.dmg" ]; then
+              mv "${OUT_DMG}.dmg" "$OUT_DMG"
+            fi
+          fi
+          codesign --force --sign - --timestamp=none "$OUT_DMG"
+
+          # 挂载 DMG 二次校验其内部 .app 的完整 Bundle 签名未被破坏
+          MOUNT_DIR=$(mktemp -d)
+          hdiutil attach "$OUT_DMG" -readonly -nobrowse -mountpoint "$MOUNT_DIR"
+          codesign --verify --deep --strict --verbose=2 "$MOUNT_DIR/送货单发票识别助手.app"
+          hdiutil detach "$MOUNT_DIR"
+
+          # 6. 校验所有单文件体积均严格小于 30 MB
+          for FILE in "$OUT_DMG" "$OUT_PKG"; do
+            SIZE_BYTES=$(stat -f%z "$FILE")
+            SIZE_MB=$(python3 -c "print(f'{${SIZE_BYTES}/1048576:.2f}')")
+            echo "$(basename "$FILE") 大小: ${SIZE_MB} MB (${SIZE_BYTES} bytes)"
+            if [ "$SIZE_BYTES" -ge 31457280 ]; then
+              echo "错误：$(basename "$FILE") (${SIZE_MB} MB) 超过 30 MB 体积上限！" >&2
+              exit 1
+            fi
+          done
+
+      - name: Upload macOS installers to Actions Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.asset_arch }}-installers-v${{ env.APP_VERSION }}
+          path: |
+            release-macos/*.dmg
+            release-macos/*.pkg
+          retention-days: 30
+
+      - name: Upload macOS installers to GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="v${APP_VERSION}"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-macos/*.dmg release-macos/*.pkg --clobber
+          else
+            gh release create "$TAG" release-macos/*.dmg release-macos/*.pkg \
+              --title "${TAG} — 送货单发票识别助手 (Windows & macOS)" \
+              --generate-notes
+          fi
+
+  build-windows-x64:
+    name: Windows x64 (NSIS < 30MB)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Check whether Release already has Windows installer
+        id: check-win
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE_REBUILD: ${{ inputs.rebuild_windows }}
+        run: |
+          $version = (Get-Content package.json | ConvertFrom-Json).version
+          "APP_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append
+          $tag = if ($env:GITHUB_REF -like 'refs/tags/*') { $env:GITHUB_REF_NAME } else { "v$version" }
+          "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append
+          if ($env:FORCE_REBUILD -eq 'true') {
+            "need_build=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            exit 0
+          }
+          $res = gh release view $tag --json assets 2>$null
+          if ($LASTEXITCODE -eq 0 -and $res) {
+            $assets = ($res | ConvertFrom-Json).assets
+            $hasExe = $assets | Where-Object { $_.name -like '*-setup.exe' }
+            if ($hasExe) {
+              Write-Host "Release $tag 已包含本地上传的 Windows 安装包 ($($hasExe[0].name))，无需重复编译。"
+              "need_build=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+              exit 0
+            }
+          }
+          "need_build=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Setup Node.js
+        if: steps.check-win.outputs.need_build == 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+
+      - name: Setup pnpm
+        if: steps.check-win.outputs.need_build == 'true'
+        uses: pnpm/action-setup@v6
+
+      - name: Setup Python
+        if: steps.check-win.outputs.need_build == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Setup Rust stable
+        if: steps.check-win.outputs.need_build == 'true'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Node dependencies
+        if: steps.check-win.outputs.need_build == 'true'
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Python ONNX FP16 dependencies
+        if: steps.check-win.outputs.need_build == 'true'
+        run: python -m pip install --upgrade pip onnx onnxconverter-common
+
+      - name: Cache PP-OCRv5 slim FP16 models
+        if: steps.check-win.outputs.need_build == 'true'
+        id: cache-ocr-models
+        uses: actions/cache@v4
+        with:
+          path: ocr-models-v5
+          key: ocr-models-v5-slim-fp16-${{ hashFiles('scripts/prepare-ocr-models.mjs', 'scripts/convert-onnx-fp16.py') }}
+
+      - name: Prepare PP-OCRv5 slim FP16 models
+        if: steps.check-win.outputs.need_build == 'true' && steps.cache-ocr-models.outputs.cache-hit != 'true'
+        run: pnpm ocr:prepare
+
+      - name: Stage slim Tauri OCR resources (Windows x64)
+        if: steps.check-win.outputs.need_build == 'true'
+        run: pnpm ocr:stage-tauri
+
+      - name: Build Windows NSIS installer
+        if: steps.check-win.outputs.need_build == 'true'
+        run: pnpm exec tauri build --bundles nsis
+
+      - name: Enforce < 30 MB budget and upload Windows installer to Release
+        if: steps.check-win.outputs.need_build == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $exe = Get-ChildItem "src-tauri/target/release/bundle/nsis/*-setup.exe" | Select-Object -First 1
+          if (-not $exe) { throw "未找到生成的 Windows NSIS 安装包" }
+          $mb = [math]::Round($exe.Length / 1MB, 2)
+          Write-Host "Windows NSIS 安装包大小: $mb MB ($($exe.Length) bytes)"
+          if ($exe.Length -ge 31457280) {
+            throw "Windows 安装包 ($mb MB) 超过 30 MB 体积上限！"
+          }
+          $tag = $env:RELEASE_TAG
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $exe.FullName --clobber
+          } else {
+            gh release create $tag $exe.FullName --title "$tag — 送货单发票识别助手 (Windows & macOS)" --generate-notes
+          }
+
+  finalize-release:
+    name: Verify Dual-Platform Assets & SHA256SUMS
+    needs: [build-macos, build-windows-x64]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Generate unified SHA256SUMS.txt & update Release notes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./package.json').version")
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="v${VERSION}"
+          fi
+          mkdir -p verify-assets
+          gh release download "$TAG" --pattern '*.exe' --pattern '*.dmg' --pattern '*.pkg' --dir verify-assets --clobber
+          ls -lh verify-assets
+          EXE_COUNT=$(find verify-assets -maxdepth 1 -name '*-setup.exe' | wc -l)
+          DMG_COUNT=$(find verify-assets -maxdepth 1 -name '*.dmg' | wc -l)
+          PKG_COUNT=$(find verify-assets -maxdepth 1 -name '*.pkg' | wc -l)
+          if [ "$EXE_COUNT" -lt 1 ] || [ "$DMG_COUNT" -lt 1 ] || [ "$PKG_COUNT" -lt 1 ]; then
+            echo "错误：Release ${TAG} 缺少双平台安装包 (exe=${EXE_COUNT}, dmg=${DMG_COUNT}, pkg=${PKG_COUNT})" >&2
+            exit 1
+          fi
+          (cd verify-assets && sha256sum * > SHA256SUMS.txt)
+          cat verify-assets/SHA256SUMS.txt
+          gh release upload "$TAG" verify-assets/SHA256SUMS.txt --clobber
+
+          NOTES=$(cat <<EOF
+          ### 桌面端安装包说明 (${TAG})
+
+          - **Windows (64 位)**：下载 \`送货单发票识别助手_${VERSION}_x64-setup.exe\` 双击按向导安装即可。
+          - **macOS (Apple Silicon M1/M2/M3/M4)**：
+            - **推荐一键向导安装**：下载 \`songhuodan-ocr-app_${VERSION}_macos_aarch64.pkg\`，**右键点击 → 打开**（若系统拦截，前往「系统设置 → 隐私与安全性 → 仍要打开」），按安装器提示一键安装到 \`/Applications\`（安装完成自动清理隔离属性并修复本地签名，可直接从启动台打开）。
+            - **DMG 镜像安装**：下载 \`songhuodan-ocr-app_${VERSION}_macos_aarch64.dmg\`，双击挂载后将 \`送货单发票识别助手.app\` 拖入 \`Applications\` 文件夹（或右键打开镜像内的 \`双击一键安装并打开.command\`）。
+          - **macOS (Intel 芯片旧款 Mac)**：请下载文件名带 \`_macos_x64.pkg\` 或 \`_macos_x64.dmg\` 的安装包，安装方式同上。
+          - **macOS 数据目录**：\`~/Library/Application Support/com.zodea.songhuodanocr/数据\`。
+          EOF
+          )
+          gh release edit "$TAG" --notes "$NOTES"

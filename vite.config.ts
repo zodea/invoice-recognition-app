@@ -9,6 +9,29 @@ import UnoCSS from "unocss/vite";
 import { cleanBuildOutput } from "./scripts/lib/clean-build-output.mjs";
 import { ocrSourcePlugin } from "./scripts/lib/ocr-source-reuse.mjs";
 
+const TAURI_OCR_STUB_ID = "\0tauri-browser-ocr-stub";
+
+function stubBrowserOcrInTauri(): Plugin {
+  return {
+    name: "stub-browser-ocr-in-tauri",
+    apply: "build",
+    enforce: "pre",
+    resolveId(id) {
+      if (process.env.TAURI_ENV_PLATFORM && id === "@paddlejs-models/ocr") {
+        return TAURI_OCR_STUB_ID;
+      }
+    },
+    load(id) {
+      if (id === TAURI_OCR_STUB_ID) {
+        return [
+          "export async function init() { throw new Error('桌面端已内置原生 PP-OCRv5 引擎'); }",
+          "export async function recognize() { throw new Error('桌面端已内置原生 PP-OCRv5 引擎'); }",
+        ].join("\n");
+      }
+    },
+  };
+}
+
 function pruneTauriLegacyOcrModels(): Plugin {
   let config: ResolvedConfig | undefined;
   return {
@@ -33,6 +56,7 @@ export default defineConfig({
   base: "./",
   plugins: [
     cleanBuildOutput(),
+    stubBrowserOcrInTauri(),
     pruneTauriLegacyOcrModels(),
     {
       name: "preload-home-workspace",

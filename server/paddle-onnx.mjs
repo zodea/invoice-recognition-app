@@ -27,23 +27,30 @@ export function resolveV5ModelDir() {
     path.join(projectRoot, 'ocr-models-v5'),
     path.resolve(projectRoot, '..', '数据', 'ocr-models-v5'),
   ].filter(Boolean)
+  const pick = (dir, names) => names.map(name => path.join(dir, name)).find(p => existsSync(p)) || null
   for (const dir of candidates) {
-    const det = path.join(dir, 'ch_PP-OCRv5_mobile_det.onnx')
-    const rec = ['ch_PP-OCRv5_rec_server_fp16.onnx', 'ch_PP-OCRv5_rec_server.onnx', 'ch_PP-OCRv5_rec_mobile.onnx']
-      .map(name => path.join(dir, name))
-      .find(p => existsSync(p))
+    const det = pick(dir, ['ch_PP-OCRv5_mobile_det_fp16.onnx', 'ch_PP-OCRv5_mobile_det.onnx'])
+    const rec = pick(dir, [
+      'ch_PP-OCRv5_rec_mobile_fp16.onnx',
+      'ch_PP-OCRv5_rec_mobile.onnx',
+      'ch_PP-OCRv5_rec_server_fp16.onnx',
+      'ch_PP-OCRv5_rec_server.onnx',
+    ])
     const dict = path.join(dir, 'ppocrv5_dict.txt')
-    if (existsSync(det) && rec && existsSync(dict)) {
-      const cls = path.join(dir, 'ch_PP-LCNet_x0_25_textline_ori_cls_mobile.onnx')
-      const docOri = path.join(dir, 'rapid_orientation.onnx')
+    if (det && rec && existsSync(dict)) {
+      const cls = pick(dir, [
+        'ch_PP-LCNet_x0_25_textline_ori_cls_mobile_fp16.onnx',
+        'ch_PP-LCNet_x0_25_textline_ori_cls_mobile.onnx',
+      ])
+      const docOri = pick(dir, ['rapid_orientation_fp16.onnx', 'rapid_orientation.onnx'])
       return {
         version: 'v5',
         dir,
         detectionPath: det,
         recognitionPath: rec,
         dictionaryPath: dict,
-        clsPath: existsSync(cls) ? cls : null,
-        docOriPath: existsSync(docOri) ? docOri : null,
+        clsPath: cls,
+        docOriPath: docOri,
       }
     }
   }

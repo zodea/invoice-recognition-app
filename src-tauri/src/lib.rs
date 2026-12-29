@@ -51,11 +51,12 @@ fn unique_path(dir: &Path, file_name: &str) -> PathBuf {
 }
 
 #[tauri::command]
-fn pick_export_dir() -> Result<Option<String>, String> {
-    Ok(rfd::FileDialog::new()
+async fn pick_export_dir() -> Result<Option<String>, String> {
+    Ok(rfd::AsyncFileDialog::new()
         .set_title("选择发票整理导出目录")
         .pick_folder()
-        .map(|p| p.to_string_lossy().to_string()))
+        .await
+        .map(|p| p.path().to_string_lossy().to_string()))
 }
 
 #[tauri::command]
@@ -345,6 +346,19 @@ fn open_external(url: String) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if std::env::var_os("SONGHUODAN_SMOKE_TEST").is_some() {
+        match local_ocr::smoke_test() {
+            Ok(msg) => {
+                println!("{msg}");
+                return;
+            }
+            Err(err) => {
+                eprintln!("SMOKE_TEST_FAILED: {err}");
+                std::process::exit(1);
+            }
+        }
+    }
+
     // Start opening local data on a background thread before WebView2 initializes
     // so disk I/O + manifest validation overlap with browser startup instead of
     // blocking the main STA thread inside Builder::setup().

@@ -158,11 +158,29 @@ pub fn resolve_model_dir() -> Option<PathBuf> {
     candidates.into_iter().find(|dir| has_required_models(dir))
 }
 
+fn pick_first_existing(dir: &Path, names: &[&str]) -> Option<PathBuf> {
+    names.iter().map(|n| dir.join(n)).find(|p| p.is_file())
+}
+
 fn has_required_models(dir: &Path) -> bool {
-    dir.join("ch_PP-OCRv5_mobile_det.onnx").is_file()
-        && (dir.join("ch_PP-OCRv5_rec_server_fp16.onnx").is_file()
-            || dir.join("ch_PP-OCRv5_rec_server.onnx").is_file()
-            || dir.join("ch_PP-OCRv5_rec_mobile.onnx").is_file())
+    pick_first_existing(
+        dir,
+        &[
+            "ch_PP-OCRv5_mobile_det_fp16.onnx",
+            "ch_PP-OCRv5_mobile_det.onnx",
+        ],
+    )
+    .is_some()
+        && pick_first_existing(
+            dir,
+            &[
+                "ch_PP-OCRv5_rec_mobile_fp16.onnx",
+                "ch_PP-OCRv5_rec_mobile.onnx",
+                "ch_PP-OCRv5_rec_server_fp16.onnx",
+                "ch_PP-OCRv5_rec_server.onnx",
+            ],
+        )
+        .is_some()
         && dir.join("ppocrv5_dict.txt").is_file()
 }
 
@@ -220,14 +238,14 @@ fn resolve_ort_dylib() -> Option<PathBuf> {
     let mut candidate_dirs = Vec::<PathBuf>::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
-            candidate_dirs.push(exe_dir.to_path_buf());
-            candidate_dirs.push(exe_dir.join("resources").join("ort"));
-            // macOS .app bundle layout: Contents/MacOS/app -> Contents/Resources/resources/ort
+            // macOS .app bundle layout: Contents/MacOS/app -> Contents/Frameworks/libonnxruntime.dylib
             if let Some(contents_dir) = exe_dir.parent() {
+                candidate_dirs.push(contents_dir.join("Frameworks"));
                 candidate_dirs.push(contents_dir.join("Resources").join("resources").join("ort"));
                 candidate_dirs.push(contents_dir.join("Resources").join("ort"));
-                candidate_dirs.push(contents_dir.join("Frameworks"));
             }
+            candidate_dirs.push(exe_dir.to_path_buf());
+            candidate_dirs.push(exe_dir.join("resources").join("ort"));
             if let Some(p) = exe_dir.parent().and_then(|p| p.parent()).and_then(|p| p.parent()) {
                 candidate_dirs.push(
                     p.join("node_modules")
@@ -321,16 +339,35 @@ fn build_session(env: &Environment, model_path: &Path, use_dml: bool) -> Result<
 
 fn load_engine(model_dir: &Path) -> Result<LoadedEngine, String> {
     let env = ensure_ort_initialized()?;
-    let det_path = model_dir.join("ch_PP-OCRv5_mobile_det.onnx");
-    let rec_path = if model_dir.join("ch_PP-OCRv5_rec_server_fp16.onnx").is_file() {
-        model_dir.join("ch_PP-OCRv5_rec_server_fp16.onnx")
-    } else if model_dir.join("ch_PP-OCRv5_rec_server.onnx").is_file() {
-        model_dir.join("ch_PP-OCRv5_rec_server.onnx")
-    } else {
-        model_dir.join("ch_PP-OCRv5_rec_mobile.onnx")
-    };
-    let cls_path = model_dir.join("ch_PP-LCNet_x0_25_textline_ori_cls_mobile.onnx");
-    let doc_ori_path = model_dir.join("rapid_orientation.onnx");
+    let det_path = pick_first_existing(
+        model_dir,
+        &[
+            "ch_PP-OCRv5_mobile_det_fp16.onnx",
+            "ch_PP-OCRv5_mobile_det.onnx",
+        ],
+    )
+    .ok_or_else(|| "缺少 PP-OCRv5 检测模型".to_string())?;
+    let rec_path = pick_first_existing(
+        model_dir,
+        &[
+            "ch_PP-OCRv5_rec_mobile_fp16.onnx",
+            "ch_PP-OCRv5_rec_mobile.onnx",
+            "ch_PP-OCRv5_rec_server_fp16.onnx",
+            "ch_PP-OCRv5_rec_server.onnx",
+        ],
+    )
+    .ok_or_else(|| "缺少 PP-OCRv5 识别模型".to_string())?;
+    let cls_path = pick_first_existing(
+        model_dir,
+        &[
+            "ch_PP-LCNet_x0_25_textline_ori_cls_mobile_fp16.onnx",
+            "ch_PP-LCNet_x0_25_textline_ori_cls_mobile.onnx",
+        ],
+    );
+    let doc_ori_path = pick_first_existing(
+        model_dir,
+        &["rapid_orientation_fp16.onnx", "rapid_orientation.onnx"],
+    );
     let dict_path = model_dir.join("ppocrv5_dict.txt");
 
     let dict_raw = fs::read_to_string(&dict_path)
@@ -359,26 +396,22 @@ fn load_engine(model_dir: &Path) -> Result<LoadedEngine, String> {
         ) {
             (Ok(d), Ok(r)) => {
                 let c = cls_path
-                    .is_file()
-                    .then(|| build_session(&env, &cls_path, true).ok())
-                    .flatten();
+                    .as_deref()
+                    .and_then(|p| build_session(&env, p, true).ok());
                 let o = doc_ori_path
-                    .is_file()
-                    .then(|| build_session(&env, &doc_ori_path, true).ok())
-                    .flatten();
+                    .as_deref()
+                    .and_then(|p| build_session(&env, p, true).ok());
                 (d, r, c, o, "directml".to_string())
             }
             _ => {
                 let d = build_session(&env, &det_path, false)?;
                 let r = build_session(&env, &rec_path, false)?;
                 let c = cls_path
-                    .is_file()
-                    .then(|| build_session(&env, &cls_path, false).ok())
-                    .flatten();
+                    .as_deref()
+                    .and_then(|p| build_session(&env, p, false).ok());
                 let o = doc_ori_path
-                    .is_file()
-                    .then(|| build_session(&env, &doc_ori_path, false).ok())
-                    .flatten();
+                    .as_deref()
+                    .and_then(|p| build_session(&env, p, false).ok());
                 (d, r, c, o, "cpu".to_string())
             }
         }
@@ -386,13 +419,11 @@ fn load_engine(model_dir: &Path) -> Result<LoadedEngine, String> {
         let d = build_session(&env, &det_path, false)?;
         let r = build_session(&env, &rec_path, false)?;
         let c = cls_path
-            .is_file()
-            .then(|| build_session(&env, &cls_path, false).ok())
-            .flatten();
+            .as_deref()
+            .and_then(|p| build_session(&env, p, false).ok());
         let o = doc_ori_path
-            .is_file()
-            .then(|| build_session(&env, &doc_ori_path, false).ok())
-            .flatten();
+            .as_deref()
+            .and_then(|p| build_session(&env, p, false).ok());
         (d, r, c, o, "cpu".to_string())
     };
 
@@ -715,6 +746,21 @@ pub fn recognize_bytes(bytes: &[u8], opts: OcrOptions) -> Result<LocalOcrRespons
         write_cache(&key, &response);
     }
     Ok(response)
+}
+
+pub fn smoke_test() -> Result<String, String> {
+    let model_dir = resolve_model_dir()
+        .ok_or_else(|| "未找到 PP-OCRv5 模型目录（ocr-models-v5）".to_string())?;
+    let dylib = resolve_ort_dylib()
+        .ok_or_else(|| format!("未找到 ONNX Runtime 动态库（{}）", ort_dylib_names()[0]))?;
+    let eng = load_engine(&model_dir)?;
+    Ok(format!(
+        "SMOKE_TEST_OK provider={} dict_tokens={} model_dir={} dylib={}",
+        eng.provider,
+        eng.dict.len(),
+        model_dir.display(),
+        dylib.display()
+    ))
 }
 
 #[tauri::command]
