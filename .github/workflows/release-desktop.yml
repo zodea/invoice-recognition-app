@@ -141,6 +141,8 @@ jobs:
           cp "$ORT_DYLIB" "$APP_BUNDLE/Contents/Frameworks/libonnxruntime.dylib"
           chmod 755 "$APP_BUNDLE/Contents/Frameworks/libonnxruntime.dylib"
           chmod 755 "$APP_BUNDLE/Contents/MacOS/songhuodan-ocr-app"
+          strip -x "$APP_BUNDLE/Contents/Frameworks/libonnxruntime.dylib" || true
+          strip -x "$APP_BUNDLE/Contents/MacOS/songhuodan-ocr-app" || true
 
           # 2. 清理扩展属性并由内而外执行完整 Bundle 级 Ad-hoc 签名（生成并封印 Contents/_CodeSignature/CodeResources）
           xattr -cr "$APP_BUNDLE"
@@ -233,6 +235,9 @@ jobs:
             -fs HFS+ \
             -format ULFO \
             "$OUT_DMG"
+          if [ ! -f "$OUT_DMG" ] && [ -f "${OUT_DMG}.dmg" ]; then
+            mv "${OUT_DMG}.dmg" "$OUT_DMG"
+          fi
           codesign --force --sign - --timestamp=none "$OUT_DMG"
 
           # 挂载 DMG 二次校验其内部 .app 的完整 Bundle 签名未被破坏
@@ -375,12 +380,14 @@ jobs:
           if ($exe.Length -ge 31457280) {
             throw "Windows 安装包 ($mb MB) 超过 30 MB 体积上限！"
           }
+          $winOut = Join-Path $exe.DirectoryName "songhuodan-ocr-app_$($env:APP_VERSION)_windows_x64-setup.exe"
+          Copy-Item $exe.FullName $winOut -Force
           $tag = $env:RELEASE_TAG
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag $exe.FullName --clobber
+            gh release upload $tag $winOut --clobber
           } else {
-            gh release create $tag $exe.FullName --title "$tag — 送货单发票识别助手 (Windows & macOS)" --generate-notes
+            gh release create $tag $winOut --title "$tag — 送货单发票识别助手 (Windows & macOS)" --generate-notes
           }
 
   finalize-release:
@@ -420,7 +427,7 @@ jobs:
           NOTES=$(cat <<EOF
           ### 桌面端安装包说明 (${TAG})
 
-          - **Windows (64 位)**：下载 \`送货单发票识别助手_${VERSION}_x64-setup.exe\` 双击按向导安装即可。
+          - **Windows (64 位)**：下载 \`songhuodan-ocr-app_${VERSION}_windows_x64-setup.exe\` 双击按向导安装即可。
           - **macOS (Apple Silicon M1/M2/M3/M4)**：
             - **推荐一键向导安装**：下载 \`songhuodan-ocr-app_${VERSION}_macos_aarch64.pkg\`，**右键点击 → 打开**（若系统拦截，前往「系统设置 → 隐私与安全性 → 仍要打开」），按安装器提示一键安装到 \`/Applications\`（安装完成自动清理隔离属性并修复本地签名，可直接从启动台打开）。
             - **DMG 镜像安装**：下载 \`songhuodan-ocr-app_${VERSION}_macos_aarch64.dmg\`，双击挂载后将 \`送货单发票识别助手.app\` 拖入 \`Applications\` 文件夹（或右键打开镜像内的 \`双击一键安装并打开.command\`）。

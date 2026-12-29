@@ -75,23 +75,39 @@ function runCmd(bin, args, { allowFailure = false, capture = false } = {}) {
 
 const runGh = (args, opts) => runCmd(ghBin, args, opts);
 
+// 将非 ASCII 中文文件名的 Windows 安装包映射为规范 ASCII 发布名，防止 GitHub Release 剥离中文前缀变成 _0.5.1_x64-setup.exe
+const stageUploadDir = path.join(root, '.tmp', 'release-upload');
+fs.rmSync(stageUploadDir, { recursive: true, force: true });
+fs.mkdirSync(stageUploadDir, { recursive: true });
+const uploadAssets = assets.map(asset => {
+  const base = path.basename(asset);
+  if (/[^\x20-\x7E]/.test(base) && base.endsWith('-setup.exe')) {
+    const asciiName = `songhuodan-ocr-app_${version}_windows_x64-setup.exe`;
+    const staged = path.join(stageUploadDir, asciiName);
+    fs.copyFileSync(asset, staged);
+    return staged;
+  }
+  return asset;
+});
+
 // 1. 创建或更新 GitHub Release 并上传本地已构建的安装包（如 Windows *-setup.exe）
 const exists = runGh(['release', 'view', tag], { allowFailure: true }).status === 0;
 if (exists) {
-  runGh(['release', 'upload', tag, ...assets, '--clobber']);
+  runGh(['release', 'upload', tag, ...uploadAssets, '--clobber']);
   const editArgs = ['release', 'edit', tag, '--title', title];
   if (notesFile) editArgs.push('--notes-file', path.resolve(notesFile));
   else if (notes) editArgs.push('--notes', notes);
   runGh(editArgs);
   console.log(`已同步更新 GitHub Release ${tag}`);
 } else {
-  const createArgs = ['release', 'create', tag, ...assets, '--target', 'stable', '--title', title];
+  const createArgs = ['release', 'create', tag, ...uploadAssets, '--target', 'stable', '--title', title];
   if (notesFile) createArgs.push('--notes-file', path.resolve(notesFile));
   else if (notes) createArgs.push('--notes', notes);
   else createArgs.push('--generate-notes');
   runGh(createArgs);
   console.log(`已创建并发布 GitHub Release ${tag}`);
 }
+fs.rmSync(stageUploadDir, { recursive: true, force: true });
 
 // 2. 确保远端 tag 指向当前 HEAD 并触发云端双端（macOS DMG）同步构建
 runCmd('git', ['fetch', 'origin', '--tags'], { allowFailure: true });
@@ -109,16 +125,22 @@ if (noWaitMac) {
   process.exit(0);
 }
 
-// 3. 检查 Release 是否已包含当前版本的 macOS DMG；若正在云端构建则等待并回拉至 ../安装包/
-function hasRemoteMacDmg() {
+// 3. 检查 Release 是否已包含当前版本的 macOS 全套安装包；若正在云端构建则等待并回拉至 ../安装包/
+function hasRemoteMacAssets(expectedTagSha) {
+  if (remoteTagSha !== expectedTagSha) return false;
   const view = runGh(['release', 'view', tag, '--json', 'assets'], { allowFailure: true, capture: true });
   if (view.status !== 0) return false;
   const parsed = JSON.parse(view.stdout || '{}');
   const names = (parsed.assets || []).map(a => (typeof a.name === 'string' ? a.name : ''));
-  return names.some(n => n.endsWith('_macos_aarch64.dmg')) && names.some(n => n.endsWith('_macos_aarch64.pkg'));
+  return (
+    names.some(n => n.endsWith('_macos_aarch64.dmg')) &&
+    names.some(n => n.endsWith('_macos_aarch64.pkg')) &&
+    names.some(n => n.endsWith('_macos_x64.dmg')) &&
+    names.some(n => n.endsWith('_macos_x64.pkg'))
+  );
 }
 
-if (!hasRemoteMacDmg()) {
+if (!hasRemoteMacAssets(headSha)) {
   console.log(`正在定位 ${tag} 的云端 macOS 打包任务 (release-desktop.yml)...`);
   let runId = '';
   for (let attempt = 0; attempt < 10 && !runId; attempt++) {
@@ -141,7 +163,8 @@ if (!hasRemoteMacDmg()) {
   }
 }
 
-if (hasRemoteMacDmg()) {
+const releaseView = runGh(['release', 'view', tag, '--json', 'assets'], { allowFailure: true, capture: true });
+if (releaseView.status === 0 && (JSON.parse(releaseView.stdout || '{}').assets || []).some(a => String(a.name).endsWith('.dmg'))) {
   const tmpDir = path.join(root, '.tmp', 'release-download');
   fs.rmSync(tmpDir, { recursive: true, force: true });
   fs.mkdirSync(tmpDir, { recursive: true });
