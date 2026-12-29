@@ -133,7 +133,17 @@ pub fn resolve_model_dir() -> Option<PathBuf> {
         if let Some(exe_dir) = exe.parent() {
             candidates.push(exe_dir.join("ocr-models-v5"));
             candidates.push(exe_dir.join("resources").join("ocr-models-v5"));
-            // Dev layout: src-tauri/target/{debug,release}/app.exe -> source-stable/ocr-models-v5
+            // macOS .app bundle layout: Contents/MacOS/app -> Contents/Resources/resources/ocr-models-v5
+            if let Some(contents_dir) = exe_dir.parent() {
+                candidates.push(
+                    contents_dir
+                        .join("Resources")
+                        .join("resources")
+                        .join("ocr-models-v5"),
+                );
+                candidates.push(contents_dir.join("Resources").join("ocr-models-v5"));
+            }
+            // Dev layout: src-tauri/target/{debug,release}/app -> source-stable/ocr-models-v5
             if let Some(p) = exe_dir.parent().and_then(|p| p.parent()).and_then(|p| p.parent()) {
                 candidates.push(p.join("ocr-models-v5"));
             }
@@ -156,33 +166,76 @@ fn has_required_models(dir: &Path) -> bool {
         && dir.join("ppocrv5_dict.txt").is_file()
 }
 
-fn resolve_ort_dylib() -> Option<PathBuf> {
-    let dll_name = if cfg!(target_os = "windows") {
-        "onnxruntime.dll"
+fn ort_dylib_names() -> &'static [&'static str] {
+    if cfg!(target_os = "windows") {
+        &["onnxruntime.dll"]
     } else if cfg!(target_os = "macos") {
-        "libonnxruntime.dylib"
+        &["libonnxruntime.dylib", "libonnxruntime.1.dylib"]
     } else {
-        "libonnxruntime.so.1"
-    };
-    let mut candidates = Vec::<PathBuf>::new();
-    if let Ok(env_path) = std::env::var("ORT_DYLIB_PATH") {
-        if !env_path.trim().is_empty() {
-            candidates.push(PathBuf::from(env_path));
+        &["libonnxruntime.so.1", "libonnxruntime.so"]
+    }
+}
+
+fn find_ort_in_dir(dir: &Path) -> Option<PathBuf> {
+    for name in ort_dylib_names() {
+        let p = dir.join(name);
+        if p.is_file() {
+            return Some(p);
         }
     }
+    if cfg!(target_os = "macos") {
+        if let Ok(entries) = fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_file() {
+                    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                        if name.starts_with("libonnxruntime") && name.ends_with(".dylib") {
+                            return Some(path);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn resolve_ort_dylib() -> Option<PathBuf> {
+    if let Ok(env_path) = std::env::var("ORT_DYLIB_PATH") {
+        let trimmed = env_path.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    let (node_platform, node_arch) = if cfg!(target_os = "windows") {
+        ("win32", if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" })
+    } else if cfg!(target_os = "macos") {
+        ("darwin", if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" })
+    } else {
+        ("linux", if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" })
+    };
+    let mut candidate_dirs = Vec::<PathBuf>::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
-            candidates.push(exe_dir.join(dll_name));
-            candidates.push(exe_dir.join("resources").join("ort").join(dll_name));
+            candidate_dirs.push(exe_dir.to_path_buf());
+            candidate_dirs.push(exe_dir.join("resources").join("ort"));
+            // macOS .app bundle layout: Contents/MacOS/app -> Contents/Resources/resources/ort
+            if let Some(contents_dir) = exe_dir.parent() {
+                candidate_dirs.push(contents_dir.join("Resources").join("resources").join("ort"));
+                candidate_dirs.push(contents_dir.join("Resources").join("ort"));
+                candidate_dirs.push(contents_dir.join("Frameworks"));
+            }
             if let Some(p) = exe_dir.parent().and_then(|p| p.parent()).and_then(|p| p.parent()) {
-                candidates.push(
+                candidate_dirs.push(
                     p.join("node_modules")
                         .join("onnxruntime-node")
                         .join("bin")
                         .join("napi-v6")
-                        .join("win32")
-                        .join("x64")
-                        .join(dll_name),
+                        .join(node_platform)
+                        .join(node_arch),
                 );
             }
         }
@@ -190,27 +243,27 @@ fn resolve_ort_dylib() -> Option<PathBuf> {
     if let Ok(cwd) = std::env::current_dir() {
         for base in [Some(cwd.as_path()), cwd.parent()] {
             if let Some(b) = base {
-                candidates.push(b.join(dll_name));
-                candidates.push(
+                candidate_dirs.push(b.to_path_buf());
+                candidate_dirs.push(
                     b.join("node_modules")
                         .join("onnxruntime-node")
                         .join("bin")
                         .join("napi-v6")
-                        .join("win32")
-                        .join("x64")
-                        .join(dll_name),
+                        .join(node_platform)
+                        .join(node_arch),
                 );
             }
         }
     }
-    candidates.into_iter().find(|p| p.is_file())
+    candidate_dirs.into_iter().find_map(|d| find_ort_in_dir(&d))
 }
 
 fn ensure_ort_initialized() -> Result<Environment, String> {
     ORT_INIT
         .get_or_init(|| {
+            let expected = ort_dylib_names()[0];
             let dylib = resolve_ort_dylib()
-                .ok_or_else(|| "找不到 onnxruntime 动态库（onnxruntime.dll）".to_string())?;
+                .ok_or_else(|| format!("找不到 onnxruntime 动态库（{expected}）"))?;
             let env = ort::init_from(dylib.to_string_lossy().as_ref())
                 .map_err(|e| format!("初始化 ONNX Runtime 失败：{e}"))?
                 .with_name("songhuodan-local-ocr")
@@ -227,6 +280,7 @@ fn build_session(env: &Environment, model_path: &Path, use_dml: bool) -> Result<
         .with_optimization_level(GraphOptimizationLevel::Level3)
         .map_err(|e| format!("设置 ORT 优化级别失败：{e}"))?;
 
+    #[cfg(target_os = "windows")]
     let mut builder = if use_dml {
         builder
             .with_memory_pattern(false)
@@ -237,6 +291,19 @@ fn build_session(env: &Environment, model_path: &Path, use_dml: bool) -> Result<
             ])
             .map_err(|e| format!("配置 DirectML EP 失败：{e}"))?
     } else {
+        let threads = std::thread::available_parallelism()
+            .map(|n| n.get().clamp(2, 6))
+            .unwrap_or(4);
+        builder
+            .with_intra_threads(threads)
+            .map_err(|e| format!("设置 ORT 线程数失败：{e}"))?
+            .with_execution_providers([ep::CPU::default().build()])
+            .map_err(|e| format!("配置 CPU EP 失败：{e}"))?
+    };
+
+    #[cfg(not(target_os = "windows"))]
+    let mut builder = {
+        let _ = use_dml;
         let threads = std::thread::available_parallelism()
             .map(|n| n.get().clamp(2, 6))
             .unwrap_or(4);
@@ -658,11 +725,16 @@ pub fn local_ocr_status() -> LocalOcrStatus {
         .lock()
         .ok()
         .and_then(|g| g.as_ref().map(|e| e.provider.clone()));
+    let default_provider = if cfg!(target_os = "windows") {
+        "directml-auto"
+    } else {
+        "cpu"
+    };
     match (model_dir, dylib) {
         (Some(dir), Some(_)) => LocalOcrStatus {
             available: true,
             engine: "local-rust-ppocrv5".to_string(),
-            provider: loaded.clone().unwrap_or_else(|| "directml-auto".to_string()),
+            provider: loaded.clone().unwrap_or_else(|| default_provider.to_string()),
             model_dir: Some(dir.to_string_lossy().to_string()),
             models_loaded: loaded.is_some(),
             error: None,
@@ -681,7 +753,7 @@ pub fn local_ocr_status() -> LocalOcrStatus {
             provider: "none".to_string(),
             model_dir: Some(dir.to_string_lossy().to_string()),
             models_loaded: false,
-            error: Some("未找到 onnxruntime.dll".to_string()),
+            error: Some(format!("未找到 {}", ort_dylib_names()[0])),
         },
     }
 }

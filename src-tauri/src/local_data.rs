@@ -750,14 +750,28 @@ where
 }
 
 fn resolve_data_root() -> Result<PathBuf> {
-    let exe = std::env::current_exe().map_err(io)?;
-    let directory = exe.parent().ok_or("无法找到软件目录")?;
-    // Debug builds have a separate synthetic workspace, never the installed data.
-    Ok(if cfg!(debug_assertions) {
-        directory.join("调试数据")
+    let folder_name = if cfg!(debug_assertions) {
+        "调试数据"
     } else {
-        directory.join("数据")
-    })
+        "数据"
+    };
+    #[cfg(target_os = "macos")]
+    {
+        // macOS .app 包位于只读或受保护的 /Applications，数据目录放到用户 Application Support 下。
+        let home = std::env::var_os("HOME").ok_or("无法获取用户主目录")?;
+        return Ok(PathBuf::from(home)
+            .join("Library")
+            .join("Application Support")
+            .join("com.zodea.songhuodanocr")
+            .join(folder_name));
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let exe = std::env::current_exe().map_err(io)?;
+        let directory = exe.parent().ok_or("无法找到软件目录")?;
+        // Debug builds have a separate synthetic workspace, never the installed data.
+        Ok(directory.join(folder_name))
+    }
 }
 
 pub fn start_opening() -> LocalData {
@@ -1000,15 +1014,17 @@ pub async fn local_data_delete_attachments(app: tauri::AppHandle, keys: Vec<Stri
 
 #[tauri::command]
 pub async fn local_data_backup(app: tauri::AppHandle) -> Result<Option<String>> {
-    access(app, |s| {
-        let Some(path) = rfd::FileDialog::new()
-            .set_title("保存完整数据备份")
-            .add_filter("完整数据备份", &["sdbak"])
-            .set_file_name(format!("送货单完整备份-{}.sdbak", nonce()))
-            .save_file()
-        else {
-            return Ok(None);
-        };
+    let Some(file) = rfd::AsyncFileDialog::new()
+        .set_title("保存完整数据备份")
+        .add_filter("完整数据备份", &["sdbak"])
+        .set_file_name(format!("送货单完整备份-{}.sdbak", nonce()))
+        .save_file()
+        .await
+    else {
+        return Ok(None);
+    };
+    let path = file.path().to_path_buf();
+    access(app, move |s| {
         s.backup(s.current()?, &path)?;
         Ok(Some(path.to_string_lossy().into()))
     })
@@ -1017,14 +1033,16 @@ pub async fn local_data_backup(app: tauri::AppHandle) -> Result<Option<String>> 
 
 #[tauri::command]
 pub async fn local_data_prepare_restore(app: tauri::AppHandle) -> Result<Option<Value>> {
-    access(app, |s| {
-        let Some(path) = rfd::FileDialog::new()
-            .set_title("选择完整数据备份")
-            .add_filter("完整数据备份", &["sdbak"])
-            .pick_file()
-        else {
-            return Ok(None);
-        };
+    let Some(file) = rfd::AsyncFileDialog::new()
+        .set_title("选择完整数据备份")
+        .add_filter("完整数据备份", &["sdbak"])
+        .pick_file()
+        .await
+    else {
+        return Ok(None);
+    };
+    let path = file.path().to_path_buf();
+    access(app, move |s| {
         let preview = s.prepare_restore(&path)?;
         Ok(Some(json!({ "path": path, "summary": preview })))
     })
@@ -1047,15 +1065,38 @@ pub async fn local_data_cancel_restore(app: tauri::AppHandle) -> Result<()> {
 
 #[tauri::command]
 pub async fn local_data_recover(app: tauri::AppHandle) -> Result<bool> {
+    let Some(file) = rfd::AsyncFileDialog::new()
+        .set_title("从完整备份恢复本地数据")
+        .add_filter("完整数据备份", &["sdbak"])
+        .pick_file()
+        .await
+    else {
+        return Ok(false);
+    };
+    let path = file.path().to_path_buf();
+    let info = access(app.clone(), move |s| s.prepare_restore(&path)).await?;
+    let accepted = rfd::AsyncMessageDialog::new()
+        .set_title("确认恢复整套数据")
+        .set_description(format!(
+            "备份含 {} 张发票、{} 笔付款和 {} 份原件及附件。\n将替换本地数据，不合并；恢复前会保留当前数据副本。",
+            info["ledger"], info["payments"], info["files"]
+        ))
+        .set_buttons(rfd::MessageButtons::YesNo)
+        .show()
+        .await;
+    if accepted != rfd::MessageDialogResult::Yes {
+        access(app, |s| {
+            s.cancel_restore();
+            Ok(())
+        })
+        .await?;
+        return Ok(false);
+    }
     access(app, |s| {
-        let Some(path) = rfd::FileDialog::new().set_title("从完整备份恢复本地数据").add_filter("完整数据备份", &["sdbak"]).pick_file() else { return Ok(false); };
-        let info = s.prepare_restore(&path)?;
-        let accepted = rfd::MessageDialog::new().set_title("确认恢复整套数据")
-            .set_description(format!("备份含 {} 张发票、{} 笔付款和 {} 份原件及附件。\n将替换本地数据，不合并；恢复前会保留当前数据副本。", info["ledger"], info["payments"], info["files"]))
-            .set_buttons(rfd::MessageButtons::YesNo).show();
-        if accepted != rfd::MessageDialogResult::Yes { s.cancel_restore(); return Ok(false); }
-        s.restore()?; Ok(true)
-    }).await
+        s.restore()?;
+        Ok(true)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1063,6 +1104,16 @@ pub async fn local_data_open_folder(app: tauri::AppHandle) -> Result<()> {
     access(app, |s| {
         #[cfg(target_os = "windows")]
         std::process::Command::new("explorer.exe")
+            .arg(&s.root)
+            .spawn()
+            .map_err(io)?;
+        #[cfg(target_os = "macos")]
+        std::process::Command::new("open")
+            .arg(&s.root)
+            .spawn()
+            .map_err(io)?;
+        #[cfg(all(unix, not(target_os = "macos")))]
+        std::process::Command::new("xdg-open")
             .arg(&s.root)
             .spawn()
             .map_err(io)?;

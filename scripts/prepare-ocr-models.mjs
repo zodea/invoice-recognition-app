@@ -74,7 +74,8 @@ async function main() {
   if (force || !existsSync(fp16Rec)) {
     console.log('Converting ch_PP-OCRv5_rec_server.onnx to FP16 (keep_io_types=True)...')
     const pyScript = path.join(root, 'scripts', 'convert-onnx-fp16.py')
-    execFileSync('python', [pyScript, fp32Rec, fp16Rec], { stdio: 'inherit' })
+    const pyBin = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3')
+    execFileSync(pyBin, [pyScript, fp32Rec, fp16Rec], { stdio: 'inherit' })
   }
 
   // Normalize dictionary line endings to LF and strip trailing empty lines

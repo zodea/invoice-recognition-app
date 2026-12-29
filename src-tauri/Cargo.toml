@@ -20,12 +20,15 @@ rfd = "0.18"
 base64 = "0.23"
 # 云识别（PaddleOCR 官方 API 无 CORS 头，需在 Rust 侧发请求）
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "multipart", "json"] }
-# 本地 PP-OCRv5 推理引擎（动态加载 onnxruntime.dll，优先 DirectML GPU，自动回退 CPU）
-ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "load-dynamic", "directml"] }
+# 本地 PP-OCRv5 推理引擎（动态加载 onnxruntime，Windows 优先 DirectML GPU，自动回退 CPU）
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "load-dynamic"] }
 ndarray = "0.17"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
 sha2 = "0.10"
 hex = "0.4"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["directml"] }
 
 [profile.release]
 opt-level = 3
