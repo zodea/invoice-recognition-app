@@ -60,6 +60,12 @@ jobs:
         with:
           targets: ${{ matrix.rust_target }}
 
+      - name: Cache Rust Cargo dependencies (${{ matrix.rust_target }})
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: ${{ matrix.rust_target }}
+
       - name: Install Node dependencies
         run: pnpm install --frozen-lockfile
 
@@ -171,6 +177,7 @@ jobs:
             --root .tmp/pkg-root \
             --component-plist .tmp/component.plist \
             --scripts .tmp/pkg-scripts \
+            --compression latest \
             --identifier com.zodea.songhuodanocr.pkg \
             --version "$VERSION" \
             --install-location / \
@@ -224,18 +231,8 @@ jobs:
             -srcfolder .tmp/dmg-root \
             -ov \
             -fs HFS+ \
-            -format UDZO \
-            -imagekey zlib-level=9 \
+            -format ULFO \
             "$OUT_DMG"
-
-          DMG_BYTES=$(stat -f%z "$OUT_DMG")
-          if [ "$DMG_BYTES" -ge 31457280 ]; then
-            mv "$OUT_DMG" .tmp/raw.dmg
-            hdiutil convert .tmp/raw.dmg -format ULFO -o "$OUT_DMG"
-            if [ ! -f "$OUT_DMG" ] && [ -f "${OUT_DMG}.dmg" ]; then
-              mv "${OUT_DMG}.dmg" "$OUT_DMG"
-            fi
-          fi
           codesign --force --sign - --timestamp=none "$OUT_DMG"
 
           # 挂载 DMG 二次校验其内部 .app 的完整 Bundle 签名未被破坏
