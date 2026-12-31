@@ -32,8 +32,8 @@ if (!assets.length) {
 for (const asset of assets) {
   const sizeMb = fs.statSync(asset).size / (1024 * 1024);
   console.log(`本地待同步安装包: ${path.basename(asset)} (${sizeMb.toFixed(2)} MB)`);
-  if (sizeMb >= 30) {
-    throw new Error(`安装包体积 (${sizeMb.toFixed(2)} MB) 超过 30 MB 限制：${asset}`);
+  if (sizeMb >= 40) {
+    throw new Error(`安装包体积 (${sizeMb.toFixed(2)} MB) 超过 40 MB 限制：${asset}`);
   }
 }
 

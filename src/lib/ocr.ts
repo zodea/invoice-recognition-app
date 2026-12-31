@@ -32,6 +32,8 @@ interface FastOcrOptions {
   autoRotate?: boolean;
   detectFrames?: boolean;
   maxEdge?: number;
+  boxThresh?: number;
+  unclipRatio?: number;
 }
 
 interface FastOcrPayload {
@@ -187,6 +189,8 @@ async function recognizeViaTauri(source: HTMLCanvasElement | HTMLImageElement, o
           enhance: options?.enhance ?? 'none',
           autoRotate: options?.autoRotate ?? true,
           detectFrames: options?.detectFrames ?? true,
+          ...(typeof options?.boxThresh === 'number' && Number.isFinite(options.boxThresh) ? { boxThresh: options.boxThresh } : {}),
+          ...(typeof options?.unclipRatio === 'number' && Number.isFinite(options.unclipRatio) ? { unclipRatio: options.unclipRatio } : {}),
         },
       }),
       RECOGNIZE_TIMEOUT_MS,
@@ -214,6 +218,12 @@ async function recognizeViaServer(source: HTMLCanvasElement | HTMLImageElement, 
     if (options?.enhance && options.enhance !== 'none') headers['X-OCR-Enhance'] = options.enhance;
     if (options?.autoRotate === false) headers['X-OCR-Auto-Rotate'] = 'false';
     if (options?.detectFrames === false) headers['X-OCR-Frames'] = 'false';
+    if (typeof options?.boxThresh === 'number' && Number.isFinite(options.boxThresh)) {
+      headers['X-OCR-Box-Thresh'] = String(options.boxThresh);
+    }
+    if (typeof options?.unclipRatio === 'number' && Number.isFinite(options.unclipRatio)) {
+      headers['X-OCR-Unclip-Ratio'] = String(options.unclipRatio);
+    }
     const response = await fetch('/api/v1/ocr', {
       method: 'POST', body: blob, headers, credentials: 'same-origin',
       mode: 'same-origin', redirect: 'error', cache: 'no-store', signal: controller.signal,
@@ -286,7 +296,7 @@ export async function recognizePageRegion(
   page: OcrPage,
   crop: Pick<OcrRegion, 'x' | 'y' | 'width' | 'height'>,
   onPageRegions?: OnRegions,
-  options?: { enhance?: OcrEnhanceMode }
+  options?: { enhance?: OcrEnhanceMode; boxThresh?: number; unclipRatio?: number }
 ) {
   const image = page.canvas ?? await loadImage(page.dataUrl);
   const w = image instanceof HTMLCanvasElement ? image.width : image.naturalWidth;
@@ -312,7 +322,14 @@ export async function recognizePageRegion(
         height: region.height * height / h,
         page: page.pageIndex ?? 0,
       })))),
-      { enhance: options?.enhance ?? 'none', autoRotate: false, detectFrames: false, pageIndex: page.pageIndex ?? 0 }
+      {
+        enhance: options?.enhance ?? 'none',
+        autoRotate: false,
+        detectFrames: false,
+        pageIndex: page.pageIndex ?? 0,
+        boxThresh: options?.boxThresh ?? 0.45,
+        unclipRatio: options?.unclipRatio ?? 1.8,
+      }
     );
   } finally {
     canvas.width = canvas.height = 0;
@@ -325,13 +342,15 @@ export async function recognizePageRegion(
 export async function recognizePages(
   pages: OcrPage[],
   onProgress?: (message:string)=>void,
-  { onPageRegions, onPageLayout, maxEdge, enhance, autoRotate, detectFrames }: {
+  { onPageRegions, onPageLayout, maxEdge, enhance, autoRotate, detectFrames, boxThresh, unclipRatio }: {
     onPageRegions?: OnRegions;
     onPageLayout?: OnLayout;
     maxEdge?: number;
     enhance?: OcrEnhanceMode;
     autoRotate?: boolean;
     detectFrames?: boolean;
+    boxThresh?: number;
+    unclipRatio?: number;
   } = {}
 ) {
   const all = [];
@@ -344,7 +363,7 @@ export async function recognizePages(
         page.canvas ?? page.dataUrl,
         onPageRegions ? regions => onPageRegions(regions.map(region => ({ ...region, page: pageIdx }))) : undefined,
         maxEdge,
-        { enhance, autoRotate, detectFrames, onLayout: onPageLayout, pageIndex: pageIdx }
+        { enhance, autoRotate, detectFrames, boxThresh, unclipRatio, onLayout: onPageLayout, pageIndex: pageIdx }
       );
       all.push(...lines);
     } catch (e) {

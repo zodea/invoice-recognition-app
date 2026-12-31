@@ -130,7 +130,7 @@ pub fn unclip_rect(rect: Quad, unclip_ratio: f32) -> Quad {
 }
 
 /// DBNet post-processing: binarization (thresh=0.30), connected components,
-/// box_score_fast (>= 0.60), minAreaRect, analytical unclip (1.6), coordinate scaling.
+/// foreground-only box score (>= box_thresh), minAreaRect, analytical unclip, coordinate scaling.
 pub fn extract_det_boxes(
     prob_map: &[f32],
     map_w: usize,
@@ -167,9 +167,12 @@ pub fn extract_det_boxes(
             let mut min_y = sy;
             let mut max_y = sy;
             let mut count = 0usize;
+            let mut comp_prob_sum = 0.0f32;
 
             while let Some((x, y)) = queue.pop_front() {
+                let cur = y * map_w + x;
                 count += 1;
+                comp_prob_sum += prob_map[cur];
                 min_x = min_x.min(x);
                 max_x = max_x.max(x);
                 min_y = min_y.min(y);
@@ -204,17 +207,8 @@ pub fn extract_det_boxes(
                 continue;
             }
 
-            // box_score_fast: mean probability inside axis-aligned bbox of component
-            let mut prob_sum = 0.0f32;
-            let mut area_cnt = 0usize;
-            for py in min_y..=max_y {
-                let row = py * map_w;
-                for px in min_x..=max_x {
-                    prob_sum += prob_map[row + px];
-                    area_cnt += 1;
-                }
-            }
-            if area_cnt == 0 || (prob_sum / area_cnt as f32) < box_thresh {
+            // box_score_fast: mean probability strictly over connected-component foreground pixels
+            if (comp_prob_sum / count as f32) < box_thresh {
                 continue;
             }
 

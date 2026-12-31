@@ -57,11 +57,15 @@ async function recognizeImage(req, res, service) {
     : image[0] === 0xff && image[1] === 0xd8 && image[2] === 0xff
   requireThat(valid, '图片为空或与声明的格式不符')
   const enhanceHeader = String(req.headers['x-ocr-enhance'] ?? 'none').trim()
+  const rawBoxThresh = Number(req.headers['x-ocr-box-thresh'])
+  const rawUnclipRatio = Number(req.headers['x-ocr-unclip-ratio'])
   const options = {
     enhance: ['none', 'red_stamp_suppress', 'contrast_upscale'].includes(enhanceHeader) ? enhanceHeader : 'none',
     autoRotate: req.headers['x-ocr-auto-rotate'] !== 'false',
     detectFrames: req.headers['x-ocr-frames'] !== 'false',
     ...(Number(req.headers['x-ocr-max-edge']) > 0 ? { maxEdge: Number(req.headers['x-ocr-max-edge']) } : {}),
+    ...(Number.isFinite(rawBoxThresh) && rawBoxThresh > 0 && rawBoxThresh < 1 ? { boxThresh: rawBoxThresh } : {}),
+    ...(Number.isFinite(rawUnclipRatio) && rawUnclipRatio >= 1 && rawUnclipRatio <= 4 ? { unclipRatio: rawUnclipRatio } : {}),
   }
   try {
     const { lines, regions, frames, tables, rotation, provider, engine, cached = false } = await service.recognize(image, type, options)

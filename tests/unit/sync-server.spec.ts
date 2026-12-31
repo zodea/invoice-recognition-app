@@ -13,7 +13,7 @@ import { HttpStorageAdapter } from '../../src/storage/http'
 
 // The zero-dependency server is native ESM. Exercise its public http.Server interface.
 interface OcrResult { engine: string, lines: string[], regions: object[], cached?: boolean }
-interface LocalOcr { recognize: (body: Buffer, type: string) => Promise<OcrResult>, close: () => void | Promise<unknown> }
+interface LocalOcr { recognize: (body: Buffer, type: string, options?: Record<string, unknown>) => Promise<OcrResult>, close: () => void | Promise<unknown> }
 interface Options { dataDir: string, distDir: string, allowLocalNoAuth?: boolean, password?: string, ocrRequest?: typeof http.request, localOcr?: LocalOcr }
 type CreateLocalOcrService = (options: {
   dataDir: string, maxWorkers?: number, maxJobsPerWorker?: number, maxCacheEntries?: number, recognizeOverride?: LocalOcr['recognize'],
@@ -98,12 +98,28 @@ it('本机 OCR 检查鉴权及来源，重复图片和重启后直接命中磁�
   const key = createHash('sha256').update(png).digest('hex')
   expect(fs.readdirSync(cacheDir)).toEqual([key + '.json'])
   expect(JSON.parse(fs.readFileSync(path.join(cacheDir, key + '.json'), 'utf8'))).toEqual({ ...result, version: 2 })
+  const relaxed = await post({
+    cookie,
+    'X-OCR-Enhance': 'contrast_upscale',
+    'X-OCR-Box-Thresh': '0.45',
+    'X-OCR-Unclip-Ratio': '1.8',
+  })
+  expect(relaxed.status).toBe(200)
+  expect(await relaxed.json()).toEqual({ ...result, cached: false })
+  expect(recognizeOverride).toHaveBeenLastCalledWith(png, 'image/png', {
+    enhance: 'contrast_upscale',
+    autoRotate: true,
+    detectFrames: true,
+    boxThresh: 0.45,
+    unclipRatio: 1.8,
+  })
+  expect(fs.readdirSync(cacheDir)).toHaveLength(2)
   await close(app.server)
   expect(closed).toHaveBeenCalledOnce()
   const restored = createLocalOcrService({ ...dirs, recognizeOverride })
   try {
     expect(await restored.recognize(png, 'image/png')).toEqual({ ...result, cached: true })
-    expect(recognizeOverride).toHaveBeenCalledExactlyOnceWith(png, 'image/png')
+    expect(recognizeOverride).toHaveBeenCalledTimes(2)
   } finally { await restored.close() }
 })
 

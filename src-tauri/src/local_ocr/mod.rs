@@ -31,6 +31,12 @@ use crate::local_ocr::{
 const CACHE_VERSION: u32 = 2;
 const IDLE_UNLOAD_SECS: u64 = 180;
 const REC_BATCH_SIZE: usize = 16;
+const DEFAULT_DET_THRESH: f32 = 0.30;
+const DEFAULT_BOX_THRESH: f32 = 0.60;
+const DEFAULT_UNCLIP_RATIO: f32 = 1.6;
+const RELAXED_BOX_THRESH: f32 = 0.45;
+const RELAXED_UNCLIP_RATIO: f32 = 1.8;
+const SPARSE_DET_BOX_THRESHOLD: usize = 3;
 
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -41,6 +47,45 @@ pub struct OcrOptions {
     pub detect_frames: Option<bool>,
     pub auto_rotate: Option<bool>,
     pub skip_cache: Option<bool>,
+    pub box_thresh: Option<f32>,
+    pub unclip_ratio: Option<f32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct DetParams {
+    box_thresh: f32,
+    unclip_ratio: f32,
+    allow_auto_relax: bool,
+}
+
+fn resolve_det_params(opts: &OcrOptions) -> DetParams {
+    let is_enhanced = opts.enhance != EnhanceMode::None;
+    let explicit_box = opts
+        .box_thresh
+        .filter(|v| v.is_finite() && *v > 0.0 && *v < 1.0);
+    let explicit_unclip = opts
+        .unclip_ratio
+        .filter(|v| v.is_finite() && *v >= 1.0 && *v <= 4.0);
+    let box_thresh = explicit_box
+        .map(|v| v.clamp(0.1, 0.95))
+        .unwrap_or(if is_enhanced {
+            RELAXED_BOX_THRESH
+        } else {
+            DEFAULT_BOX_THRESH
+        });
+    let unclip_ratio = explicit_unclip
+        .map(|v| v.clamp(1.0, 3.0))
+        .unwrap_or(if is_enhanced {
+            RELAXED_UNCLIP_RATIO
+        } else {
+            DEFAULT_UNCLIP_RATIO
+        });
+    let allow_auto_relax = explicit_box.is_none() && box_thresh > RELAXED_BOX_THRESH;
+    DetParams {
+        box_thresh,
+        unclip_ratio,
+        allow_auto_relax,
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -162,6 +207,53 @@ fn pick_first_existing(dir: &Path, names: &[&str]) -> Option<PathBuf> {
     names.iter().map(|n| dir.join(n)).find(|p| p.is_file())
 }
 
+fn rec_model_candidates_for_mode(mode: Option<&str>) -> Vec<String> {
+    const SERVER_FIRST: [&str; 4] = [
+        "ch_PP-OCRv5_rec_server_fp16.onnx",
+        "ch_PP-OCRv5_rec_server.onnx",
+        "ch_PP-OCRv5_rec_mobile_fp16.onnx",
+        "ch_PP-OCRv5_rec_mobile.onnx",
+    ];
+    const MOBILE_FIRST: [&str; 4] = [
+        "ch_PP-OCRv5_rec_mobile_fp16.onnx",
+        "ch_PP-OCRv5_rec_mobile.onnx",
+        "ch_PP-OCRv5_rec_server_fp16.onnx",
+        "ch_PP-OCRv5_rec_server.onnx",
+    ];
+    let trimmed = mode.unwrap_or("").trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("auto")
+        || trimmed.eq_ignore_ascii_case("server")
+    {
+        return SERVER_FIRST.iter().map(|s| (*s).to_string()).collect();
+    }
+    if trimmed.eq_ignore_ascii_case("mobile") {
+        return MOBILE_FIRST.iter().map(|s| (*s).to_string()).collect();
+    }
+    let mut list = Vec::with_capacity(SERVER_FIRST.len() + 1);
+    if !trimmed.contains('/') && !trimmed.contains('\\') && !trimmed.contains("..") {
+        list.push(trimmed.to_string());
+    }
+    for name in SERVER_FIRST {
+        if !list.iter().any(|existing| existing == name) {
+            list.push(name.to_string());
+        }
+    }
+    list
+}
+
+fn pick_rec_model_in_dir(dir: &Path, mode: Option<&str>) -> Option<PathBuf> {
+    rec_model_candidates_for_mode(mode)
+        .into_iter()
+        .map(|name| dir.join(name))
+        .find(|p| p.is_file())
+}
+
+fn pick_rec_model(dir: &Path) -> Option<PathBuf> {
+    let env_mode = std::env::var("OCR_REC_MODEL").ok();
+    pick_rec_model_in_dir(dir, env_mode.as_deref())
+}
+
 fn has_required_models(dir: &Path) -> bool {
     pick_first_existing(
         dir,
@@ -171,16 +263,7 @@ fn has_required_models(dir: &Path) -> bool {
         ],
     )
     .is_some()
-        && pick_first_existing(
-            dir,
-            &[
-                "ch_PP-OCRv5_rec_mobile_fp16.onnx",
-                "ch_PP-OCRv5_rec_mobile.onnx",
-                "ch_PP-OCRv5_rec_server_fp16.onnx",
-                "ch_PP-OCRv5_rec_server.onnx",
-            ],
-        )
-        .is_some()
+        && pick_rec_model(dir).is_some()
         && dir.join("ppocrv5_dict.txt").is_file()
 }
 
@@ -347,16 +430,8 @@ fn load_engine(model_dir: &Path) -> Result<LoadedEngine, String> {
         ],
     )
     .ok_or_else(|| "缺少 PP-OCRv5 检测模型".to_string())?;
-    let rec_path = pick_first_existing(
-        model_dir,
-        &[
-            "ch_PP-OCRv5_rec_mobile_fp16.onnx",
-            "ch_PP-OCRv5_rec_mobile.onnx",
-            "ch_PP-OCRv5_rec_server_fp16.onnx",
-            "ch_PP-OCRv5_rec_server.onnx",
-        ],
-    )
-    .ok_or_else(|| "缺少 PP-OCRv5 识别模型".to_string())?;
+    let rec_path = pick_rec_model(model_dir)
+        .ok_or_else(|| "缺少 PP-OCRv5 识别模型".to_string())?;
     let cls_path = pick_first_existing(
         model_dir,
         &[
@@ -444,13 +519,17 @@ fn cache_dir() -> Option<PathBuf> {
 }
 
 fn cache_key(bytes: &[u8], opts: &OcrOptions) -> String {
+    let det_params = resolve_det_params(opts);
     let mut h = Sha256::new();
-    h.update(b"ppocrv5-golden-v2|");
+    h.update(b"ppocrv5-golden-v3|");
     h.update(opts.max_edge.unwrap_or(2400).to_le_bytes());
     h.update(opts.enhance.as_str().as_bytes());
+    h.update(det_params.box_thresh.to_le_bytes());
+    h.update(det_params.unclip_ratio.to_le_bytes());
     h.update([
         opts.detect_frames.unwrap_or(true) as u8,
         opts.auto_rotate.unwrap_or(true) as u8,
+        det_params.allow_auto_relax as u8,
     ]);
     h.update(bytes);
     hex::encode(h.finalize())
@@ -520,16 +599,19 @@ fn detect_doc_rotation(session: &mut Session, img: &image::RgbImage) -> u16 {
     }
 }
 
-fn run_det_on_image(
+fn run_det_tiles(
     det: &mut Session,
     img: &image::RgbImage,
+    tiles: &[(u32, u32, u32, u32)],
     limit_side_len: u32,
+    box_thresh: f32,
+    unclip_ratio: f32,
+    single_tile_auto_relax: bool,
 ) -> Result<Vec<Quad>, String> {
     let (w, h) = img.dimensions();
-    let tiles = compute_tiles(w, h, 1600, 160);
     let mut all_quads = Vec::<Quad>::new();
 
-    for (tx, ty, tw, th) in tiles {
+    for &(tx, ty, tw, th) in tiles {
         let tile_img = if tx == 0 && ty == 0 && tw == w && th == h {
             img.clone()
         } else {
@@ -549,7 +631,7 @@ fn run_det_on_image(
         }
         let map_h = shape[2] as usize;
         let map_w = shape[3] as usize;
-        let tile_quads = extract_det_boxes(
+        let mut tile_quads = extract_det_boxes(
             data,
             map_w,
             map_h,
@@ -557,10 +639,27 @@ fn run_det_on_image(
             th,
             det_in.scale_x,
             det_in.scale_y,
-            0.30,
-            0.60,
-            1.6,
+            DEFAULT_DET_THRESH,
+            box_thresh,
+            unclip_ratio,
         );
+        if single_tile_auto_relax && tile_quads.len() < SPARSE_DET_BOX_THRESHOLD {
+            let relaxed = extract_det_boxes(
+                data,
+                map_w,
+                map_h,
+                tw,
+                th,
+                det_in.scale_x,
+                det_in.scale_y,
+                DEFAULT_DET_THRESH,
+                RELAXED_BOX_THRESH,
+                unclip_ratio.max(RELAXED_UNCLIP_RATIO),
+            );
+            if relaxed.len() > tile_quads.len() {
+                tile_quads = relaxed;
+            }
+        }
         for mut q in tile_quads {
             for p in &mut q {
                 p[0] += tx as f32;
@@ -570,6 +669,40 @@ fn run_det_on_image(
         }
     }
     Ok(nms_quads(all_quads, 0.45))
+}
+
+fn run_det_on_image(
+    det: &mut Session,
+    img: &image::RgbImage,
+    limit_side_len: u32,
+    det_params: DetParams,
+) -> Result<Vec<Quad>, String> {
+    let (w, h) = img.dimensions();
+    let tiles = compute_tiles(w, h, 1600, 160);
+    let mut quads = run_det_tiles(
+        det,
+        img,
+        &tiles,
+        limit_side_len,
+        det_params.box_thresh,
+        det_params.unclip_ratio,
+        det_params.allow_auto_relax && tiles.len() == 1,
+    )?;
+    if det_params.allow_auto_relax && tiles.len() > 1 && quads.len() < SPARSE_DET_BOX_THRESHOLD {
+        let relaxed = run_det_tiles(
+            det,
+            img,
+            &tiles,
+            limit_side_len,
+            RELAXED_BOX_THRESH,
+            det_params.unclip_ratio.max(RELAXED_UNCLIP_RATIO),
+            false,
+        )?;
+        if relaxed.len() > quads.len() {
+            quads = relaxed;
+        }
+    }
+    Ok(quads)
 }
 
 fn run_cls_and_rec(
@@ -705,7 +838,8 @@ pub fn recognize_bytes(bytes: &[u8], opts: OcrOptions) -> Result<LocalOcrRespons
     };
 
     let limit_side = opts.max_edge.unwrap_or(2400).clamp(640, 3200);
-    let quads = run_det_on_image(&mut eng.det, &upright, limit_side)?;
+    let det_params = resolve_det_params(&opts);
+    let quads = run_det_on_image(&mut eng.det, &upright, limit_side, det_params)?;
     let raw_boxes = run_cls_and_rec(
         &mut eng.rec,
         eng.cls.as_mut(),
@@ -955,5 +1089,169 @@ mod tests {
         .expect("PP-OCRv5 Rust engine should run cleanly");
         assert_eq!(resp.engine, "local-rust-ppocrv5");
         assert!(resp.provider == "directml" || resp.provider == "cpu");
+    }
+
+    fn build_tilted_line_prob_map(
+        w: usize,
+        h: usize,
+        x_start: f32,
+        x_end: f32,
+        y_center: f32,
+        half_thickness: f32,
+        angle_deg: f32,
+        value: f32,
+    ) -> (Vec<f32>, f32) {
+        let mut prob = vec![0.0f32; w * h];
+        let rad = angle_deg.to_radians();
+        let cos_a = rad.cos();
+        let sin_a = rad.sin();
+        let cx = 0.5 * (x_start + x_end);
+        let half_len = 0.5 * (x_end - x_start);
+        let mut min_x = w;
+        let mut max_x = 0usize;
+        let mut min_y = h;
+        let mut max_y = 0usize;
+        let mut found = false;
+        for y in 0..h {
+            for x in 0..w {
+                let dx = x as f32 - cx;
+                let dy = y as f32 - y_center;
+                let u = dx * cos_a + dy * sin_a;
+                let v = -dx * sin_a + dy * cos_a;
+                if u.abs() <= half_len && v.abs() <= half_thickness {
+                    prob[y * w + x] = value;
+                    min_x = min_x.min(x);
+                    max_x = max_x.max(x);
+                    min_y = min_y.min(y);
+                    max_y = max_y.max(y);
+                    found = true;
+                }
+            }
+        }
+        let aabb_mean = if found {
+            let mut sum = 0.0f32;
+            let mut area = 0usize;
+            for py in min_y..=max_y {
+                for px in min_x..=max_x {
+                    sum += prob[py * w + px];
+                    area += 1;
+                }
+            }
+            sum / area as f32
+        } else {
+            0.0
+        };
+        (prob, aabb_mean)
+    }
+
+    #[test]
+    fn test_dbnet_tilted_line_not_dropped_and_noise_filtered() {
+        let w = 220usize;
+        let h = 60usize;
+        let (mut prob, aabb_mean) =
+            build_tilted_line_prob_map(w, h, 20.0, 196.0, 30.0, 3.0, 4.0, 0.85);
+        assert!(
+            aabb_mean < 0.60,
+            "tilted line AABB mean should fall below 0.60 (proving old bug): {aabb_mean}"
+        );
+        // Add a low-score noise patch (0.42) that exceeds thresh=0.30 but stays below box_thresh=0.60.
+        for y in 4..16 {
+            for x in 180..204 {
+                prob[y * w + x] = 0.42;
+            }
+        }
+        let boxes = extract_det_boxes(&prob, w, h, 440, 120, 2.0, 2.0, 0.30, 0.60, 1.6);
+        assert_eq!(
+            boxes.len(),
+            1,
+            "4-deg tilted line should be detected and low-score noise filtered"
+        );
+
+        // Pure noise probability map must produce zero boxes.
+        let mut noise = vec![0.0f32; w * h];
+        for y in 18..30 {
+            for x in 40..64 {
+                noise[y * w + x] = 0.42;
+            }
+        }
+        let noise_boxes = extract_det_boxes(&noise, w, h, 440, 120, 2.0, 2.0, 0.30, 0.60, 1.6);
+        assert!(noise_boxes.is_empty(), "pure noise region should be filtered");
+    }
+
+    #[test]
+    fn test_resolve_det_params_and_faint_text_recovery() {
+        let default_params = resolve_det_params(&OcrOptions::default());
+        assert_eq!(default_params.box_thresh, 0.60);
+        assert_eq!(default_params.unclip_ratio, 1.6);
+        assert!(default_params.allow_auto_relax);
+
+        for mode in [EnhanceMode::RedStampSuppress, EnhanceMode::ContrastUpscale] {
+            let enhanced = resolve_det_params(&OcrOptions {
+                enhance: mode,
+                ..Default::default()
+            });
+            assert_eq!(enhanced.box_thresh, 0.45);
+            assert_eq!(enhanced.unclip_ratio, 1.8);
+            assert!(!enhanced.allow_auto_relax);
+        }
+
+        let explicit = resolve_det_params(&OcrOptions {
+            enhance: EnhanceMode::RedStampSuppress,
+            box_thresh: Some(0.55),
+            unclip_ratio: Some(2.0),
+            ..Default::default()
+        });
+        assert_eq!(explicit.box_thresh, 0.55);
+        assert_eq!(explicit.unclip_ratio, 2.0);
+        assert!(!explicit.allow_auto_relax);
+
+        // Faint text row (0.52) is dropped at default 0.60 and recovered at relaxed 0.45 / 1.8.
+        let w = 100usize;
+        let h = 40usize;
+        let mut prob = vec![0.0f32; w * h];
+        for y in 14..24 {
+            for x in 15..85 {
+                prob[y * w + x] = 0.52;
+            }
+        }
+        assert!(extract_det_boxes(&prob, w, h, 200, 80, 2.0, 2.0, 0.30, 0.60, 1.6).is_empty());
+        let recovered = extract_det_boxes(&prob, w, h, 200, 80, 2.0, 2.0, 0.30, 0.45, 1.8);
+        assert_eq!(recovered.len(), 1);
+        let q = recovered[0];
+        let recovered_w = q[1][0] - q[0][0];
+        let tight = extract_det_boxes(&prob, w, h, 200, 80, 2.0, 2.0, 0.30, 0.45, 1.6);
+        assert_eq!(tight.len(), 1);
+        assert!(
+            recovered_w > tight[0][1][0] - tight[0][0][0],
+            "unclip_ratio=1.8 should expand wider than 1.6"
+        );
+    }
+
+    #[test]
+    fn test_pick_rec_model_priority_and_env_override() {
+        let dir = std::env::temp_dir().join(format!(
+            "shd-rec-priority-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let server_fp16 = dir.join("ch_PP-OCRv5_rec_server_fp16.onnx");
+        let mobile_fp16 = dir.join("ch_PP-OCRv5_rec_mobile_fp16.onnx");
+        fs::write(&server_fp16, b"server").unwrap();
+        fs::write(&mobile_fp16, b"mobile").unwrap();
+
+        assert_eq!(pick_rec_model_in_dir(&dir, None), Some(server_fp16.clone()));
+        assert_eq!(
+            pick_rec_model_in_dir(&dir, Some("auto")),
+            Some(server_fp16.clone())
+        );
+        assert_eq!(
+            pick_rec_model_in_dir(&dir, Some("mobile")),
+            Some(mobile_fp16.clone())
+        );
+
+        fs::remove_file(&server_fp16).unwrap();
+        assert_eq!(pick_rec_model_in_dir(&dir, None), Some(mobile_fp16));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

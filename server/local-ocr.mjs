@@ -137,6 +137,8 @@ export function createLocalOcrService({ dataDir, maxWorkers = process.env.SYNC_O
       && options?.autoRotate !== false
       && options?.detectFrames !== false
       && !options?.maxEdge
+      && options?.boxThresh === undefined
+      && options?.unclipRatio === undefined
     const hash = createHash('sha256')
     if (!isDefaultOpts) {
       hash.update('v2|').update(JSON.stringify({
@@ -144,6 +146,8 @@ export function createLocalOcrService({ dataDir, maxWorkers = process.env.SYNC_O
         autoRotate: options?.autoRotate !== false,
         detectFrames: options?.detectFrames !== false,
         maxEdge: options?.maxEdge || 2400,
+        ...(options?.boxThresh !== undefined ? { boxThresh: options.boxThresh } : {}),
+        ...(options?.unclipRatio !== undefined ? { unclipRatio: options.unclipRatio } : {}),
       })).update('|')
     }
     const key = hash.update(bytes).digest('hex')

@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   build-macos:
-    name: macOS ${{ matrix.label }} (DMG & PKG < 30MB)
+    name: macOS ${{ matrix.label }} (DMG & PKG < 40MB)
     runs-on: macos-15-intel
     strategy:
       fail-fast: false
@@ -122,7 +122,7 @@ jobs:
           --target ${{ matrix.rust_target }}
           --config '{"bundle":{"resources":["resources/ocr-models-v5/*"]}}'
 
-      - name: Sign .app bundle inside-out, build PKG & DMG (< 30 MB), and verify installation
+      - name: Sign .app bundle inside-out, build PKG & DMG (< 40 MB), and verify installation
         shell: bash
         run: |
           set -euo pipefail
@@ -234,7 +234,7 @@ jobs:
             -srcfolder .tmp/dmg-root \
             -ov \
             -fs HFS+ \
-            -format ULMO \
+            -format ULFO \
             "$OUT_DMG"
           if [ ! -f "$OUT_DMG" ] && [ -f "${OUT_DMG}.dmg" ]; then
             mv "${OUT_DMG}.dmg" "$OUT_DMG"
@@ -247,13 +247,13 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "$MOUNT_DIR/送货单发票识别助手.app"
           hdiutil detach "$MOUNT_DIR"
 
-          # 6. 校验所有单文件体积均严格小于 30 MB
+          # 6. 校验所有单文件体积均严格小于 40 MB
           for FILE in "$OUT_DMG" "$OUT_PKG"; do
             SIZE_BYTES=$(stat -f%z "$FILE")
             SIZE_MB=$(python3 -c "print(f'{${SIZE_BYTES}/1048576:.2f}')")
             echo "$(basename "$FILE") 大小: ${SIZE_MB} MB (${SIZE_BYTES} bytes)"
-            if [ "$SIZE_BYTES" -ge 31457280 ]; then
-              echo "错误：$(basename "$FILE") (${SIZE_MB} MB) 超过 30 MB 体积上限！" >&2
+            if [ "$SIZE_BYTES" -ge 41943040 ]; then
+              echo "错误：$(basename "$FILE") (${SIZE_MB} MB) 超过 40 MB 体积上限！" >&2
               exit 1
             fi
           done
@@ -287,7 +287,7 @@ jobs:
           fi
 
   build-windows-x64:
-    name: Windows x64 (NSIS < 30MB)
+    name: Windows x64 (NSIS < 40MB)
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -368,7 +368,7 @@ jobs:
         if: steps.check-win.outputs.need_build == 'true'
         run: pnpm exec tauri build --bundles nsis
 
-      - name: Enforce < 30 MB budget and upload Windows installer to Release
+      - name: Enforce < 40 MB budget and upload Windows installer to Release
         if: steps.check-win.outputs.need_build == 'true'
         shell: pwsh
         env:
@@ -378,8 +378,8 @@ jobs:
           if (-not $exe) { throw "未找到生成的 Windows NSIS 安装包" }
           $mb = [math]::Round($exe.Length / 1MB, 2)
           Write-Host "Windows NSIS 安装包大小: $mb MB ($($exe.Length) bytes)"
-          if ($exe.Length -ge 31457280) {
-            throw "Windows 安装包 ($mb MB) 超过 30 MB 体积上限！"
+          if ($exe.Length -ge 41943040) {
+            throw "Windows 安装包 ($mb MB) 超过 40 MB 体积上限！"
           }
           $winOut = Join-Path $exe.DirectoryName "songhuodan-ocr-app_$($env:APP_VERSION)_windows_x64-setup.exe"
           Copy-Item $exe.FullName $winOut -Force

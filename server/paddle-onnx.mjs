@@ -2,15 +2,28 @@ import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import cv from '@techstark/opencv-js'
+import cvImport from '@techstark/opencv-js'
 import clipper from 'js-clipper'
 import { InferenceSession, Tensor } from 'onnxruntime-node'
 import sharp from 'sharp'
 import bundledModels from '@gutenye/ocr-models/node'
 
-// OpenCV 4.9 exposes a self-resolving Emscripten thenable. Resolve readiness
-// without passing the module itself into a native Promise.
-const cvReady = new Promise(resolve => cv.then(() => resolve()))
+// OpenCV 4.9 exposes a self-resolving Emscripten thenable, while 5.x may resolve
+// to a new module instance. Resolve readiness without leaking the thenable into Promise.
+let cv = cvImport
+export function createCvReady(source, onResolved) {
+  if (typeof source?.then !== 'function') {
+    if (source?.Mat) onResolved(source)
+    return Promise.resolve()
+  }
+  return new Promise((resolve, reject) => {
+    source.then((mod) => {
+      if (mod?.Mat) onResolved(mod)
+      resolve()
+    }, reject)
+  })
+}
+export const cvReady = createCvReady(cvImport, (mod) => { cv = mod })
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1])
 const clamp = (v, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v))
 const projectRoot = fileURLToPath(new URL('../', import.meta.url))
@@ -20,22 +33,69 @@ const IMAGENET_STD = [0.229, 0.224, 0.225]
 const REC_BUCKETS = [128, 192, 256, 320, 480, 640, 800, 960, 1280, 1920]
 const REC_BATCH_SIZE = 16
 const LOW_CONFIDENCE_THRESHOLD = 0.85
+export const DEFAULT_DET_THRESH = 0.30
+export const DEFAULT_BOX_THRESH = 0.60
+export const DEFAULT_UNCLIP_RATIO = 1.6
+export const RELAXED_BOX_THRESH = 0.45
+export const RELAXED_UNCLIP_RATIO = 1.8
+const SPARSE_DET_BOX_THRESHOLD = 3
 
-export function resolveV5ModelDir() {
-  const candidates = [
+const REC_SERVER_FIRST = [
+  'ch_PP-OCRv5_rec_server_fp16.onnx',
+  'ch_PP-OCRv5_rec_server.onnx',
+  'ch_PP-OCRv5_rec_mobile_fp16.onnx',
+  'ch_PP-OCRv5_rec_mobile.onnx',
+]
+const REC_MOBILE_FIRST = [
+  'ch_PP-OCRv5_rec_mobile_fp16.onnx',
+  'ch_PP-OCRv5_rec_mobile.onnx',
+  'ch_PP-OCRv5_rec_server_fp16.onnx',
+  'ch_PP-OCRv5_rec_server.onnx',
+]
+
+export function getRecModelCandidates(mode = process.env.OCR_REC_MODEL) {
+  const trimmed = String(mode ?? '').trim()
+  const lower = trimmed.toLowerCase()
+  if (!trimmed || lower === 'auto' || lower === 'server') return [...REC_SERVER_FIRST]
+  if (lower === 'mobile') return [...REC_MOBILE_FIRST]
+  const list = []
+  if (!trimmed.includes('/') && !trimmed.includes('\\') && !trimmed.includes('..')) {
+    list.push(trimmed)
+  }
+  for (const name of REC_SERVER_FIRST) {
+    if (!list.includes(name)) list.push(name)
+  }
+  return list
+}
+
+export function resolveDetParams(options = {}) {
+  const enhance = options?.enhance || 'none'
+  const isEnhanced = enhance === 'red_stamp_suppress' || enhance === 'contrast_upscale'
+  const rawBox = options?.boxThresh
+  const hasExplicitBox = typeof rawBox === 'number' && Number.isFinite(rawBox) && rawBox > 0 && rawBox < 1
+  const rawUnclip = options?.unclipRatio
+  const hasExplicitUnclip = typeof rawUnclip === 'number' && Number.isFinite(rawUnclip) && rawUnclip >= 1 && rawUnclip <= 4
+  const boxThresh = hasExplicitBox
+    ? clamp(rawBox, 0.1, 0.95)
+    : (isEnhanced ? RELAXED_BOX_THRESH : DEFAULT_BOX_THRESH)
+  const unclipRatio = hasExplicitUnclip
+    ? clamp(rawUnclip, 1.0, 3.0)
+    : (isEnhanced ? RELAXED_UNCLIP_RATIO : DEFAULT_UNCLIP_RATIO)
+  const allowAutoRelax = !hasExplicitBox && boxThresh > RELAXED_BOX_THRESH
+  return { boxThresh, unclipRatio, allowAutoRelax }
+}
+
+export function resolveV5ModelDir({ candidates: customCandidates, recModel } = {}) {
+  const candidates = (customCandidates ?? [
     process.env.OCR_MODELS_DIR,
     path.join(projectRoot, 'ocr-models-v5'),
     path.resolve(projectRoot, '..', '数据', 'ocr-models-v5'),
-  ].filter(Boolean)
+  ]).filter(Boolean)
+  const recCandidates = getRecModelCandidates(recModel)
   const pick = (dir, names) => names.map(name => path.join(dir, name)).find(p => existsSync(p)) || null
   for (const dir of candidates) {
     const det = pick(dir, ['ch_PP-OCRv5_mobile_det_fp16.onnx', 'ch_PP-OCRv5_mobile_det.onnx'])
-    const rec = pick(dir, [
-      'ch_PP-OCRv5_rec_mobile_fp16.onnx',
-      'ch_PP-OCRv5_rec_mobile.onnx',
-      'ch_PP-OCRv5_rec_server_fp16.onnx',
-      'ch_PP-OCRv5_rec_server.onnx',
-    ])
+    const rec = pick(dir, recCandidates)
     const dict = path.join(dir, 'ppocrv5_dict.txt')
     if (det && rec && existsSync(dict)) {
       const cls = pick(dir, [
@@ -174,7 +234,8 @@ function expand(box, unclipRatio = 1.6) {
   return polygons[0]
 }
 
-function boxScoreFast(probabilities, mapW, mapH, pts) {
+export function boxScoreFast(probabilities, mapW, mapH, pts) {
+  if (!Array.isArray(pts) || pts.length < 3 || mapW <= 0 || mapH <= 0) return 0
   let minX = mapW, maxX = 0, minY = mapH, maxY = 0
   for (const [x, y] of pts) {
     if (x < minX) minX = x
@@ -187,25 +248,51 @@ function boxScoreFast(probabilities, mapW, mapH, pts) {
   const y0 = Math.max(0, Math.floor(minY))
   const y1 = Math.min(mapH - 1, Math.ceil(maxY))
   if (x1 < x0 || y1 < y0) return 0
-  let sum = 0, count = 0
-  for (let y = y0; y <= y1; y++) {
-    const row = y * mapW
-    for (let x = x0; x <= x1; x++) {
-      sum += probabilities[row + x]
-      count++
+  const rw = x1 - x0 + 1
+  const rh = y1 - y0 + 1
+  return withMats(own => {
+    const mask = own(cv.Mat.zeros(rh, rw, cv.CV_8UC1))
+    const polyData = pts.flatMap(([x, y]) => [Math.round(x - x0), Math.round(y - y0)])
+    const poly = own(cv.matFromArray(pts.length, 1, cv.CV_32SC2, polyData))
+    const polys = own(new cv.MatVector())
+    polys.push_back(poly)
+    cv.fillPoly(mask, polys, new cv.Scalar(1))
+    const maskData = mask.data
+    let sum = 0, count = 0
+    for (let ly = 0; ly < rh; ly++) {
+      const mRow = ly * rw
+      const pRow = (y0 + ly) * mapW + x0
+      for (let lx = 0; lx < rw; lx++) {
+        if (maskData[mRow + lx]) {
+          sum += probabilities[pRow + lx]
+          count++
+        }
+      }
     }
-  }
-  return count ? sum / count : 0
+    return count ? sum / count : 0
+  })
 }
 
-function contourBox(contours, index, probabilities, mapWidth, mapHeight, srcWidth, srcHeight, scaleX, scaleY) {
+function contourBox(
+  contours,
+  index,
+  probabilities,
+  mapWidth,
+  mapHeight,
+  srcWidth,
+  srcHeight,
+  scaleX,
+  scaleY,
+  boxThresh = DEFAULT_BOX_THRESH,
+  unclipRatio = DEFAULT_UNCLIP_RATIO,
+) {
   return withMats(own => {
     const contour = own(contours.get(index))
     const rect = cv.minAreaRect(contour)
     if (Math.min(rect.size.width, rect.size.height) < 3) return
     const pts = corners(rect)
-    if (boxScoreFast(probabilities, mapWidth, mapHeight, pts) < 0.60) return
-    const polygon = expand(pts, 1.6)
+    if (boxScoreFast(probabilities, mapWidth, mapHeight, pts) < boxThresh) return
+    const polygon = expand(pts, unclipRatio)
     if (!polygon || polygon.length < 3) return
     const expanded = own(cv.matFromArray(polygon.length, 1, cv.CV_32SC2, polygon.flatMap(({ X, Y }) => [X, Y])))
     const outer = cv.minAreaRect(expanded)
@@ -220,17 +307,24 @@ function contourBox(contours, index, probabilities, mapWidth, mapHeight, srcWidt
   })
 }
 
-function detectionBoxes(output, srcWidth, srcHeight, scaleX, scaleY) {
+export function detectionBoxes(
+  output,
+  srcWidth,
+  srcHeight,
+  scaleX,
+  scaleY,
+  { thresh = DEFAULT_DET_THRESH, boxThresh = DEFAULT_BOX_THRESH, unclipRatio = DEFAULT_UNCLIP_RATIO } = {},
+) {
   return withMats(own => {
     const [, , h, w] = output.dims
     const mask = own(new cv.Mat(h, w, cv.CV_8UC1))
     const dst = mask.data, probabilities = output.data
-    for (let i = 0; i < dst.length; i++) dst[i] = probabilities[i] > 0.30 ? 255 : 0
+    for (let i = 0; i < dst.length; i++) dst[i] = probabilities[i] > thresh ? 255 : 0
     const contours = own(new cv.MatVector()), hierarchy = own(new cv.Mat())
     cv.findContours(mask, contours, hierarchy, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE)
     const boxes = []
     for (let i = 0; i < contours.size(); i++) {
-      const box = contourBox(contours, i, probabilities, w, h, srcWidth, srcHeight, scaleX, scaleY)
+      const box = contourBox(contours, i, probabilities, w, h, srcWidth, srcHeight, scaleX, scaleY, boxThresh, unclipRatio)
       if (box) boxes.push(box)
     }
     return boxes
@@ -720,30 +814,56 @@ export async function createPaddleOnnxOcr({ models } = {}) {
     }
 
     const srcW = rgba.info.width, srcH = rgba.info.height
+    const { boxThresh, unclipRatio, allowAutoRelax } = resolveDetParams(options)
     const tiles = computeTiles(srcW, srcH, 1600, 160)
-    const allBoxes = []
-    for (const [tx, ty, tw, th] of tiles) {
-      const tileBuf = (tx === 0 && ty === 0 && tw === srcW && th === srcH)
-        ? rgba
-        : await sharp(rgba.data, { raw: rgba.info }).extract({ left: tx, top: ty, width: tw, height: th }).raw().toBuffer({ resolveWithObject: true })
-      const ratio = Math.max(tw, th) > limitSide ? limitSide / Math.max(tw, th) : 1
-      const rw = Math.max(1, Math.round(tw * ratio))
-      const rh = Math.max(1, Math.round(th * ratio))
-      const padW = Math.max(32, Math.ceil(rw / 32) * 32)
-      const padH = Math.max(32, Math.ceil(rh / 32) * 32)
-      const detImg = await sharp(tileBuf.data, { raw: tileBuf.info })
-        .resize(rw, rh, { fit: 'fill' })
-        .extend({ top: 0, left: 0, bottom: padH - rh, right: padW - rw, background: { r: 255, g: 255, b: 255, alpha: 1 } })
-        .raw()
-        .toBuffer({ resolveWithObject: true })
-      const scaleX = tw / rw, scaleY = th / rh
-      const tileBoxes = await runTensor(detector, detImageTensor(detImg), output =>
-        detectionBoxes(output, tw, th, scaleX, scaleY))
-      for (const b of tileBoxes) {
-        allBoxes.push(b.map(([x, y]) => [x + tx, y + ty]))
+    const detectTiles = async (detBoxThresh, detUnclipRatio, singleTileAutoRelax) => {
+      const collected = []
+      for (const [tx, ty, tw, th] of tiles) {
+        const tileBuf = (tx === 0 && ty === 0 && tw === srcW && th === srcH)
+          ? rgba
+          : await sharp(rgba.data, { raw: rgba.info }).extract({ left: tx, top: ty, width: tw, height: th }).raw().toBuffer({ resolveWithObject: true })
+        const ratio = Math.max(tw, th) > limitSide ? limitSide / Math.max(tw, th) : 1
+        const rw = Math.max(1, Math.round(tw * ratio))
+        const rh = Math.max(1, Math.round(th * ratio))
+        const padW = Math.max(32, Math.ceil(rw / 32) * 32)
+        const padH = Math.max(32, Math.ceil(rh / 32) * 32)
+        const detImg = await sharp(tileBuf.data, { raw: tileBuf.info })
+          .resize(rw, rh, { fit: 'fill' })
+          .extend({ top: 0, left: 0, bottom: padH - rh, right: padW - rw, background: { r: 255, g: 255, b: 255, alpha: 1 } })
+          .raw()
+          .toBuffer({ resolveWithObject: true })
+        const scaleX = tw / rw, scaleY = th / rh
+        const tileBoxes = await runTensor(detector, detImageTensor(detImg), output => {
+          let detected = detectionBoxes(output, tw, th, scaleX, scaleY, {
+            thresh: DEFAULT_DET_THRESH,
+            boxThresh: detBoxThresh,
+            unclipRatio: detUnclipRatio,
+          })
+          if (singleTileAutoRelax && detected.length < SPARSE_DET_BOX_THRESHOLD) {
+            const relaxed = detectionBoxes(output, tw, th, scaleX, scaleY, {
+              thresh: DEFAULT_DET_THRESH,
+              boxThresh: RELAXED_BOX_THRESH,
+              unclipRatio: Math.max(detUnclipRatio, RELAXED_UNCLIP_RATIO),
+            })
+            if (relaxed.length > detected.length) detected = relaxed
+          }
+          return detected
+        })
+        for (const b of tileBoxes) {
+          collected.push(b.map(([x, y]) => [x + tx, y + ty]))
+        }
       }
+      return nmsBoxes(collected, 0.45)
     }
-    const boxes = nmsBoxes(allBoxes, 0.45)
+    let boxes = await detectTiles(boxThresh, unclipRatio, allowAutoRelax && tiles.length === 1)
+    if (allowAutoRelax && tiles.length > 1 && boxes.length < SPARSE_DET_BOX_THRESHOLD) {
+      const relaxedBoxes = await detectTiles(
+        RELAXED_BOX_THRESH,
+        Math.max(unclipRatio, RELAXED_UNCLIP_RATIO),
+        false,
+      )
+      if (relaxedBoxes.length > boxes.length) boxes = relaxedBoxes
+    }
 
     const rawLines = []
     if (boxes.length) {

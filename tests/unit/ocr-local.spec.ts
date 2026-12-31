@@ -165,3 +165,27 @@ it('裁剪结果按原图坐标与原始页码映回，推理失败也会清空�
   expect(engine.recognize.mock.calls.map(([input])=>[input.width,input.height])).toEqual([[0,0],[0,0]])
   expect(release).toHaveBeenCalledTimes(2)
 })
+
+it('局部框选重识默认向服务端透传放宽阈值请求头', async () => {
+  remote.mockReturnValue({})
+  const post = vi.fn<typeof fetch>(async () => Response.json({
+    engine: 'local-onnx-ppocrv5',
+    lines: ['税号 91440101'],
+    regions: [{ text: '税号 91440101', x: 0.1, y: 0.1, width: 0.8, height: 0.8, score: 0.96 }],
+  }))
+  vi.stubGlobal('fetch', post)
+  const { recognizePageRegion } = await import('../../src/lib/ocr')
+  const crop = { x: 0.1, y: 0.2, width: 0.4, height: 0.2 }
+  expect(await recognizePageRegion({ dataUrl: 'small', pageIndex: 1 }, crop, undefined, { enhance: 'red_stamp_suppress' })).toEqual(['税号 91440101'])
+  expect(post).toHaveBeenCalledWith('/api/v1/ocr', expect.objectContaining({
+    method: 'POST',
+    headers: {
+      'Content-Type': 'image/png',
+      'X-OCR-Enhance': 'red_stamp_suppress',
+      'X-OCR-Auto-Rotate': 'false',
+      'X-OCR-Frames': 'false',
+      'X-OCR-Box-Thresh': '0.45',
+      'X-OCR-Unclip-Ratio': '1.8',
+    },
+  }))
+})
